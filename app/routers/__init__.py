@@ -27,6 +27,7 @@ from app.routers import (
     fixed_approvals,
     guest_fixed_approvals,
     guest_invitations,
+    guest_requirement_workflow,
     health,
     home,
     mcp,
@@ -39,6 +40,7 @@ from app.routers import (
     requirement_schedule,
     requirement_trace,
     requirement_verifications,
+    requirement_workflow,
     requirements,
     search,
     shared_notifications,
@@ -62,6 +64,7 @@ def include_business_routers(api: APIRouter) -> None:
     api.include_router(notification_email.router)
     api.include_router(shared_notifications.router)
     api.include_router(guest_fixed_approvals.shared_router)
+    api.include_router(guest_requirement_workflow.shared_router)
     api.include_router(artifact_publication_access.shared_router)
     api.include_router(body_images.shared_router)
     api.include_router(guest_invitations.recipient_router)
@@ -80,6 +83,8 @@ def include_business_routers(api: APIRouter) -> None:
         fixed_approvals.router,
         guest_fixed_approvals.router,
         guest_invitations.router,
+        guest_requirement_workflow.router,
+        guest_requirement_workflow.approval_router,
         home.router,
         search.router,
         trash.router,
@@ -90,6 +95,7 @@ def include_business_routers(api: APIRouter) -> None:
         requirement_schedule.router,
         requirement_agreements.router,
         requirement_verifications.router,
+        requirement_workflow.router,
         verification_evidence.router,
         verification_verdicts.router,
         documents.router,

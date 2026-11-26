@@ -26,6 +26,7 @@ class ProjectUpdate(BaseModel):
     """プロジェクト更新リクエストで受け取るschema。"""
 
     version: int
+    requirement_review_required: bool | None = None
     project_code: str | None = None
     name: str | None = None
     description: str | None = None
@@ -39,6 +40,7 @@ class ProjectRead(ProjectBase):
 
     id: int
     version: int
+    requirement_review_required: bool = True
     created_by: int | None = None
     updated_by: int | None = None
     created_at: datetime
