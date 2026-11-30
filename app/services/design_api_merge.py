@@ -212,11 +212,13 @@ def apply_merge(
         SERVICE.stage_update(
             db,
             row,
-            SpecificationUpdate(
-                title=row.title,
-                summary=row.summary,
-                version=row.version,
-                content=content,
+            SpecificationUpdate.model_validate(
+                {
+                    "title": row.title,
+                    "summary": row.summary,
+                    "version": row.version,
+                    "content": content,
+                }
             ),
             actor,
         )
