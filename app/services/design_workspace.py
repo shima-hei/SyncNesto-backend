@@ -54,6 +54,22 @@ SCREEN_UNLINKED_BUTTONS = (
 )
 
 
+def screen_pending_count(
+    unlinked_buttons: int | None, actions: list[dict] | None
+) -> int:
+    count = unlinked_buttons or 0
+    for action in actions or []:
+        steps = action.get("steps") or []
+        count += not steps
+        for step in steps:
+            count += step.get("kind") == "api" and not step.get("specification_id")
+            count += sum(
+                not item.get("contract_path")
+                for item in (step.get("api_use") or {}).get("items", [])
+            )
+    return count
+
+
 def lock_project(
     db: Session, project_id: int, *, allow_references: bool = False
 ) -> None:
@@ -136,6 +152,8 @@ class DesignWorkspaceService:
         project_id: int,
         identifier: UUID | None,
         data: CollectionInput,
+        *,
+        commit: bool = True,
     ) -> DesignCollection:
         """版と祖先を確認し、循環しない機能グループを保存する。"""
         lock_project(db, project_id)
@@ -177,7 +195,10 @@ class DesignWorkspaceService:
         row.configuration = data.configuration
         row.parent_id = data.parent_id
         row.version += 1
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
         return row
 
     def memberships(
@@ -587,6 +608,17 @@ class DesignWorkspaceService:
             Specification.deleted_at.is_(None),
             Specification.kind == kind,
         )
+        summarize_screens = kind == "screen" and group_id is None and screen_id is None
+        if summarize_screens:
+            projection = projection.add_columns(
+                Specification.content["actions"].label("actions"),
+                func.jsonb_array_length(
+                    func.jsonb_path_query_array(
+                        Specification.content,
+                        sql_cast(SCREEN_UNLINKED_BUTTONS, JSONPATH),
+                    )
+                ).label("unlinked_buttons"),
+            )
         if kind == "screen" and thumbnails:
             reference = Specification.content["representative_preview"]
             projection = projection.add_columns(
@@ -766,6 +798,11 @@ class DesignWorkspaceService:
                         "subtype": row["subtype"] or "",
                         "group_ids": memberships[source],
                         "placement": placements.get(source),
+                        "pending_count": screen_pending_count(
+                            row["unlinked_buttons"], row["actions"]
+                        )
+                        if summarize_screens
+                        else 0,
                         "field_labels": [
                             " · ".join(
                                 [

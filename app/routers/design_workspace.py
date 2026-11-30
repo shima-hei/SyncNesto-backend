@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query
+from pydantic import Field
 
 from app.core.exceptions import ForbiddenError
 from app.routers.specifications import Creator, Db, Editor, Reader
@@ -258,8 +259,12 @@ def design_api_candidates(
     maturity: Literal["all", "provisional", "contract"] = "all",
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    api_ids: Annotated[
+        list[Annotated[int, Field(ge=1, le=2_147_483_647)]] | None,
+        Query(max_length=100),
+    ] = None,
 ):
-    return search_apis(db, project_id, q, page, page_size, group_id, maturity)
+    return search_apis(db, project_id, q, page, page_size, group_id, maturity, api_ids)
 
 
 @router.get("/api-uses/{api_id}", response_model=ApiUses)

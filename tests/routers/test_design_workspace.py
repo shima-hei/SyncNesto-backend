@@ -495,7 +495,8 @@ def test_screen_list_batches_match_versions_and_do_not_duplicate_on_retry(
     api = create(client, specifications, "api")
     details = update_data(original)
     details["content"]["actions"] = [
-        {"steps": [{"kind": "api", "specification_id": api["id"]}]}
+        {"steps": [{"kind": "api", "specification_id": api["id"]}]},
+        {"name": "処理未定"},
     ]
     edited = client.patch(f"{specifications}/{original['id']}", json=details)
     assert edited.status_code == 200, edited.text
@@ -529,6 +530,14 @@ def test_screen_list_batches_match_versions_and_do_not_duplicate_on_retry(
     assert row["id"] == first["id"]
     assert row["assignee"]["id"] == actor.id
     assert row["related_apis"][0]["id"] == api["id"]
+    graph = diagram(client, project, "screen")
+    assert (
+        row["pending_count"]
+        == next(
+            node["pending_count"] for node in graph["nodes"] if node["id"] == row["id"]
+        )
+        == 1
+    )
     assert (
         client.get(base, params={"group_id": group["id"]}).json()["items"][0]["id"]
         == second["id"]
@@ -547,6 +556,68 @@ def test_screen_list_batches_match_versions_and_do_not_duplicate_on_retry(
     }
     assert client.post(base + "/edits", json=invalid).status_code == 400
     assert client.get(base).json()["total"] == 2
+
+
+def test_outbound_api_impact_only_compares_the_contract(client, context):
+    _, project, specs = context
+    base = workspace(project)
+    provisional = client.post(
+        specs,
+        json={"title": "一覧の取得", "content": {"type": "api", "provisional": True}},
+    )
+    assert provisional.status_code == 201, provisional.text
+    api = provisional.json()
+    unrelated = create(client, specs, "screen")
+    screen_data = client.post(
+        specs,
+        json={
+            "title": "一覧",
+            "content": {
+                "type": "screen",
+                "actions": [
+                    {
+                        "name": "初期表示",
+                        "steps": [
+                            {
+                                "kind": "api",
+                                "specification_id": api["id"],
+                                "api_use": {
+                                    "items": [{"name": "行", "direction": "output"}]
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+    )
+    assert screen_data.status_code == 201, screen_data.text
+    screen = screen_data.json()
+    endpoint = f"{base}/impact/{screen['id']}"
+    assert client.get(endpoint).json()["items"] == []
+    candidates = client.get(
+        f"{base}/api-candidates", params={"api_ids": [api["id"], unrelated["id"]]}
+    ).json()
+    assert [item["id"] for item in candidates["items"]] == [api["id"]]
+    updated = update_data(api)
+    updated["content"].update(
+        {
+            "method": "GET",
+            "path": "/assets",
+            "operation": {"responses": {"200": {"description": "取得成功"}}},
+        }
+    )
+    response = client.patch(f"{specs}/{api['id']}", json=updated)
+    assert response.status_code == 200, response.text
+    impact = client.get(endpoint)
+    assert impact.status_code == 200, impact.text
+    view = impact.json()
+    assert view["source_version"] == screen["version"]
+    (item,) = view["items"]
+    assert item["change"]["before"] == "契約未確定"
+    assert item["change"]["after"] == "GET /assets"
+    assert item["change"]["subject"] == "初期表示 / 行"
+    assert view["related_designs"][0]["id"] == api["id"]
 
 
 def test_openapi_import_selected_version_and_fixed_export(client, context):

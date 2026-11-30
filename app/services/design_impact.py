@@ -1,10 +1,12 @@
 """変更内容を比較し、関連する設計は更新せず確認候補を返す。"""
 
+import json
+from collections import defaultdict
 from hashlib import sha256
 from types import SimpleNamespace
 from typing import Literal, cast
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError
@@ -12,10 +14,12 @@ from app.models.design_workspace import DesignImpactDecision
 from app.models.specification import Specification, SpecificationRevision
 from app.models.user import User
 from app.schemas.design_workspace import (
+    DesignImpactDifference,
     DesignImpactItem,
     DesignImpactRead,
     DesignImpactUpdate,
     ScreenDatabaseReference,
+    ScreenDesignReference,
 )
 from app.services.design_impact_checks import mapping_change
 from app.services.design_impact_shared import shared_changes
@@ -23,6 +27,193 @@ from app.services.design_paths import MISSING, design_value
 from app.services.specification import SpecificationService
 
 SPECIFICATIONS = SpecificationService()
+
+
+def _screen_references(db: Session, row: Specification) -> list[ScreenDesignReference]:
+    if row.kind != "screen":
+        return []
+    content = row.content
+    paths: dict[int, list[str]] = defaultdict(list)
+    for section in ("transitions", "shared_layouts", "mappings"):
+        for item in content.get(section, []):
+            if item.get("target_id") and item.get("id"):
+                paths[item["target_id"]].append(f"content/{section}/{item['id']}")
+    for field in content.get("fields", []):
+        if field.get("options_api_id"):
+            paths[field["options_api_id"]].append(
+                f"content/fields/{field['id']}/options_api_id"
+            )
+    for event in content.get("actions", []):
+        for step in event.get("steps", []):
+            if step.get("specification_id"):
+                paths[step["specification_id"]].append(
+                    f"content/actions/{event['id']}/steps/{step['id']}"
+                )
+    if not paths:
+        return []
+    return [
+        ScreenDesignReference(
+            id=dependency["id"],
+            title=dependency["title"],
+            kind=dependency["kind"],
+            paths=paths[dependency["id"]],
+        )
+        for dependency in SPECIFICATIONS.repository.design_dependencies(db, row)
+        if dependency["id"] in paths
+    ]
+
+
+def _api_contract(content: dict) -> str:
+    method, path = content.get("method"), content.get("path")
+    if (
+        not method
+        or not path
+        or (content.get("provisional") and not content.get("operation"))
+    ):
+        return "契約未確定"
+    return f"{method} {path}"
+
+
+def _impact_value(value: object) -> str:
+    if value is MISSING:
+        return "項目なし"
+    if isinstance(value, dict):
+        value = {
+            key: value[key]
+            for key in (
+                "name",
+                "type",
+                "data_type",
+                "format",
+                "required",
+                "minimum",
+                "maximum",
+                "minLength",
+                "maxLength",
+                "enum",
+            )
+            if key in value
+        }
+    return (
+        value
+        if isinstance(value, str)
+        else json.dumps(value, ensure_ascii=False, default=str)
+    )[:250]
+
+
+def _outbound_api_impacts(db: Session, row: Specification):
+    if row.kind != "screen":
+        return
+    calls = [
+        (event, step)
+        for event in row.content.get("actions", [])
+        for step in event.get("steps", [])
+        if step.get("kind") == "api" and step.get("specification_id")
+    ]
+    if not calls:
+        return
+    apis = {
+        api.id: api
+        for api in db.scalars(
+            select(Specification).where(
+                Specification.project_id == row.project_id,
+                Specification.deleted_at.is_(None),
+                Specification.kind == "api",
+                Specification.id.in_({step["specification_id"] for _, step in calls}),
+            )
+        )
+    }
+    pinned = (
+        db.scalar(
+            select(SpecificationRevision.snapshot)
+            .where(
+                SpecificationRevision.specification_id == row.id,
+                SpecificationRevision.snapshot.has_key("dependencies"),  # noqa: W601
+            )
+            .order_by(SpecificationRevision.number.desc())
+            .limit(1)
+        )
+        or {}
+    )
+    versions = {
+        item["id"]: item["version"]
+        for item in pinned.get("dependencies", [])
+        if item.get("kind") == "api"
+    }
+    inspected = []
+    for event, step in calls:
+        api = apis.get(step["specification_id"])
+        if api is None or api.version <= 1:
+            continue
+        requirements = (step.get("api_use") or {}).get("items") or [None]
+        for item in requirements:
+            base = (
+                (item or {}).get("contract_version")
+                or versions.get(api.id)
+                or api.version - 1
+            )
+            if base < api.version:
+                inspected.append((api, base, event, step, item))
+    if not inspected:
+        return
+    revisions = {
+        (revision.specification_id, revision.number): revision.snapshot["content"]
+        for revision in db.scalars(
+            select(SpecificationRevision).where(
+                tuple_(
+                    SpecificationRevision.specification_id, SpecificationRevision.number
+                ).in_({(api.id, base) for api, base, _, _, _ in inspected})
+            )
+        )
+        if "content" in revision.snapshot
+    }
+    for api, base, event, step, item in inspected:
+        previous = revisions.get((api.id, base))
+        if previous is None or all(
+            previous.get(key) == api.content.get(key)
+            for key in ("method", "path", "operation", "provisional")
+        ):
+            continue
+        canonical_path = (item or {}).get("contract_path")
+        before, after = _api_contract(previous), _api_contract(api.content)
+        reason = (
+            "関連するAPI契約に変更があります。呼び出しの利用要求を確認してください。"
+        )
+        rating: Literal["review", "error"] = "review"
+        if canonical_path:
+            old = design_value(SimpleNamespace(content=previous), canonical_path)
+            new = design_value(api, canonical_path)
+            if old != new:
+                before, after = _impact_value(old), _impact_value(new)
+                if new is MISSING:
+                    reason, rating = "契約に対応する項目が見つかりません。", "error"
+                else:
+                    reason = "利用要求に対応する契約項目が変更されています。"
+        path = f"content/actions/{event['id']}/steps/{step['id']}"
+        if item:
+            path += f"/api_use/items/{item['id']}"
+        subject = " / ".join(
+            filter(
+                None, (event.get("name"), step.get("name"), (item or {}).get("name"))
+            )
+        )
+        yield DesignImpactItem(
+            key=_key(f"outbound-api/{api.id}/{base}/{api.version}/{path}"),
+            title=api.title,
+            target_type="specification",
+            target_id=str(api.id),
+            target_version=api.version,
+            level=rating,
+            detail=reason,
+            change=DesignImpactDifference(
+                base_version=base,
+                current_version=api.version,
+                before=before,
+                after=after,
+                subject=subject[:300],
+                source_path=path,
+            ),
+        )
 
 
 def _flatten(value, path="content"):
@@ -285,6 +476,7 @@ def analyze_impact(
         base_version=past.number if past is not None else None,
         items=[],
         database_uses=_screen_database_uses(db, row),
+        related_designs=_screen_references(db, row),
     )
     result.items = [
         DesignImpactItem(
@@ -298,6 +490,7 @@ def analyze_impact(
         )
         for key, level, detail in shared_changes(db, row)
     ]
+    result.items.extend(_outbound_api_impacts(db, row))
     if past is None:
         return _with_decisions(db, row, result)
 

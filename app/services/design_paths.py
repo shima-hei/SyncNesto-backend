@@ -40,15 +40,32 @@ def design_value(row, path: str):
             else:
                 return MISSING
         elif isinstance(value, list):
-            value = next(
-                (
+            if parts[:index] == [
+                "content",
+                "operation",
+                "parameters",
+            ] and part.startswith("@"):
+                location, separator, name = part[1:].partition(":")
+                matches = [
                     item
                     for item in value
-                    if isinstance(item, dict)
-                    and str(item.get("id", item.get("x-syncnesto-id"))) == part
-                ),
-                MISSING,
-            )
+                    if separator
+                    and name
+                    and isinstance(item, dict)
+                    and item.get("in") == location
+                    and item.get("name") == name
+                ]
+                value = matches[0] if len(matches) == 1 else MISSING
+            else:
+                value = next(
+                    (
+                        item
+                        for item in value
+                        if isinstance(item, dict)
+                        and str(item.get("id", item.get("x-syncnesto-id"))) == part
+                    ),
+                    MISSING,
+                )
         else:
             return MISSING
         if value is MISSING:

@@ -30,6 +30,7 @@ from app.services.screen_design_v3 import (
     read_shared_layout_uses,
     search_apis,
 )
+from app.services.screen_list import ScreenListService
 from app.services.specification import SpecificationService
 
 SERVICE = SpecificationService()
@@ -244,6 +245,12 @@ def patch_artifacts(db: Session, actor: User, data: DesignArtifactPatchBatch) ->
 
 
 def read_design(db: Session, actor: User, name: str, data) -> dict:
+    if name == "list_design_screens":
+        return (
+            ScreenListService()
+            .listing(db, data.project_id, data.filters, actor)
+            .model_dump(mode="json")
+        )
     if name == "search_design_apis":
         return search_apis(
             db,
@@ -253,6 +260,7 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
             data.page_size,
             data.group_id,
             data.maturity,
+            data.api_ids,
         ).model_dump(mode="json")
     if name == "get_design_api_uses":
         return read_api_uses(
@@ -342,6 +350,11 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
 
 
 def write_design(db: Session, actor: User, name: str, data) -> dict:
+    if name == "save_design_screen_list":
+        rows = ScreenListService().save(
+            db, data.project_id, actor, data.data, commit=False
+        )
+        return {"items": [row.model_dump(mode="json") for row in rows]}
     if name == "create_design_comment":
         return SERVICE.comment(
             db, data.project_id, data.design_id, data.data, actor, commit=False

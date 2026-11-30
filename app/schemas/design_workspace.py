@@ -156,6 +156,7 @@ class DesignNode(SpecificationListItem):
     group_ids: list[UUID] = Field(default_factory=list)
     placement: PlacementRead | None = None
     field_labels: list[str] = Field(default_factory=list)
+    pending_count: int = Field(default=0, exclude_if=lambda value: value == 0)
     tags: list[str] = Field(default_factory=list)
     thumbnail: list[ScreenThumbnailLayer] = Field(
         default_factory=list, exclude_if=lambda value: not value
@@ -271,6 +272,18 @@ class DesignImpactItem(BaseModel):
     target_version: int | None = None
     detail: str
     status: Literal["pending", "confirmed", "needs_action"] = "pending"
+    change: "DesignImpactDifference | None" = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class DesignImpactDifference(BaseModel):
+    base_version: int
+    current_version: int
+    before: str
+    after: str
+    subject: str = ""
+    source_path: str | None = None
 
 
 class ScreenDatabaseReference(BaseModel):
@@ -282,6 +295,13 @@ class ScreenDatabaseReference(BaseModel):
     database_title: str
 
 
+class ScreenDesignReference(BaseModel):
+    id: int
+    title: str
+    kind: ArtifactKind
+    paths: list[str]
+
+
 class DesignImpactRead(BaseModel):
     """比較元と現在版を明示した変更影響。"""
 
@@ -289,6 +309,9 @@ class DesignImpactRead(BaseModel):
     base_version: int | None
     items: list[DesignImpactItem]
     database_uses: list[ScreenDatabaseReference] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    related_designs: list[ScreenDesignReference] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )
 

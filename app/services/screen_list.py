@@ -22,6 +22,7 @@ from app.models.requirement import Requirement, RequirementDocument
 from app.models.specification import Specification, SpecificationLink
 from app.models.tenant import TenantMember
 from app.models.user import User
+from app.schemas.design_workspace import CollectionInput
 from app.schemas.screen_list import (
     ScreenListBatch,
     ScreenListGroup,
@@ -44,6 +45,7 @@ from app.services.design_workspace import (
     collection,
     lock_project,
     replace_memberships,
+    screen_pending_count,
 )
 from app.services.specification import SpecificationService
 
@@ -241,6 +243,14 @@ class ScreenListService:
                     DesignMembership.group_id == filters.group_id,
                 )
             )
+        if filters.unclassified:
+            query = query.where(
+                subtype != "layout",
+                ~exists().where(
+                    DesignMembership.project_id == project_id,
+                    DesignMembership.specification_id == spec.id,
+                ),
+            )
         if filters.q:
             query = query.where(
                 or_(
@@ -294,16 +304,8 @@ class ScreenListService:
                         route=row.route,
                         screen_kind=row.screen_kind,
                         field_count=row.field_count,
-                        pending_count=(row.unlinked_buttons or 0)
-                        + sum(not action.get("steps") for action in row.actions or [])
-                        + sum(
-                            (step["kind"] == "api" and not step.get("specification_id"))
-                            + sum(
-                                not item.get("contract_path")
-                                for item in (step.get("api_use") or {}).get("items", [])
-                            )
-                            for action in row.actions or []
-                            for step in action.get("steps", [])
+                        pending_count=screen_pending_count(
+                            row.unlinked_buttons, row.actions
                         ),
                         groups=groups.get(row.id, []),
                         related_apis=apis.get(row.id, []),
@@ -320,7 +322,15 @@ class ScreenListService:
             page_size=filters.page_size,
         )
 
-    def save(self, db: Session, project_id: int, actor: User, data: ScreenListBatch):
+    def save(
+        self,
+        db: Session,
+        project_id: int,
+        actor: User,
+        data: ScreenListBatch,
+        *,
+        commit: bool = True,
+    ) -> list[ScreenListSaved]:
         signature = digest(data.model_dump(mode="json", exclude_unset=True))
         lock_project(db, project_id)
         receipt = db.get(ScreenListEditReceipt, (project_id, actor.id, data.request_id))
@@ -357,6 +367,15 @@ class ScreenListService:
                 raise NotFoundError()
             self.specifications.check_version(row, edit.version)
             locked[edit.id] = row
+        new_group = None
+        if data.new_group_name:
+            new_group = self.workspace.save_collection(
+                db,
+                project_id,
+                None,
+                CollectionInput(kind="group", name=data.new_group_name),
+                commit=False,
+            )
         changed = []
         edited: list[ScreenListSaved] = []
         for edit in data.edits:
@@ -392,7 +411,10 @@ class ScreenListService:
                 )
                 action = "updated"
             if edit.group_ids is not None:
-                replace_memberships(db, project_id, row.id, set(edit.group_ids))
+                group_ids = set(edit.group_ids)
+                if new_group is not None:
+                    group_ids.add(new_group.id)
+                replace_memberships(db, project_id, row.id, group_ids)
             edited.append(
                 ScreenListSaved(id=row.id, version=row.version, title=row.title)
             )
@@ -406,7 +428,8 @@ class ScreenListService:
                 result=[row.model_dump(mode="json") for row in edited],
             )
         )
-        db.commit()
-        for row, action in changed:
-            self.specifications.audit(db, row, actor.id, action)
+        if commit:
+            db.commit()
+            for row, action in changed:
+                self.specifications.audit(db, row, actor.id, action)
         return edited

@@ -175,7 +175,7 @@ class SpecificationRepository:
             snapshot["groups"] = [
                 {"id": str(identifier), "name": name} for identifier, name in groups
             ]
-            dependencies = self._dependencies(db, row)
+            dependencies = self.design_dependencies(db, row)
             placements = self._fixed_placements(
                 db, row.project_id, [row.id, *(item["id"] for item in dependencies)]
             )
@@ -238,7 +238,7 @@ class SpecificationRepository:
             )
         )
 
-    def _dependencies(self, db: Session, row: Specification) -> list[dict]:
+    def design_dependencies(self, db: Session, row: Specification) -> list[dict]:
         """本文と関連表にある設計参照の版を、同じ案件から取得する。"""
         content = row.content
         targets = {
@@ -430,6 +430,8 @@ class SpecificationRepository:
             query = query.where(model.project_id == project_id)
         if kind == "test_item":
             query = query.where(TestItem.is_spacer.is_(False))
+        if kind == "specification":
+            query = query.add_columns(Specification.kind.label("target_kind"))
         return query
 
     def target(self, db: Session, project_id: int, kind: str, target_id: str):
@@ -448,9 +450,18 @@ class SpecificationRepository:
             .first()
         )
 
-    def candidates(self, db: Session, project_id: int, kind: str, q: str):
+    def candidates(
+        self,
+        db: Session,
+        project_id: int,
+        kind: str,
+        q: str,
+        artifact_kind: str | None = None,
+    ):
         model, _, title, _, _ = TARGETS[kind]
         query = self.target_query(project_id, kind)
+        if kind == "specification" and artifact_kind:
+            query = query.where(Specification.kind == artifact_kind)
         if q:
             escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             query = query.where(

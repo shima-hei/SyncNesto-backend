@@ -327,6 +327,7 @@ def search_apis(
     page_size: int,
     group_id: UUID | None = None,
     maturity: str = "all",
+    api_ids: list[int] | None = None,
 ) -> ApiCandidates:
     """認可された案件の全セットから、契約未定のAPIを含めて検索する。"""
     spec = Specification
@@ -337,6 +338,8 @@ def search_apis(
         spec.deleted_at.is_(None),
         content["superseded_by_id"].as_integer().is_(None),
     )
+    if api_ids is not None:
+        query = query.where(spec.id.in_(api_ids))
     contract = (
         content["method"].as_string().is_not(None)
         & (func.coalesce(content["path"].as_string(), "") != "")

@@ -404,3 +404,6 @@ class SpecificationLinkRead(SpecificationLinkCreate):
     id: int | None = None
     title: str
     container_id: int | None = None
+    target_kind: ArtifactKind | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )

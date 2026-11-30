@@ -137,6 +137,51 @@ def test_items_and_bulk_patch_keep_versions_and_are_atomic(design_mcp):
     assert raw[0]["html"] == html_source
 
 
+def test_screen_classification_shares_http_batch_and_mcp_conflict(
+    client, context, design_mcp
+):
+    project = context[1]
+    first, second = [
+        design_mcp(
+            "create_design_artifact",
+            data={"title": title, "content": {"type": "screen"}},
+        ).json()
+        for title in ("受付", "照会")
+    ]
+    path = f"/projects/{project.id}/design-workspace/screen-list"
+    unclassified = client.get(path, params={"unclassified": "true"}).json()
+    assert {item["id"] for item in unclassified["items"]} == {first["id"], second["id"]}
+    assert (
+        design_mcp(
+            "list_design_screens", key=False, filters={"unclassified": True}
+        ).json()
+        == unclassified
+    )
+
+    command = {
+        "request_id": str(uuid4()),
+        "new_group_name": "受付業務",
+        "edits": [
+            {"id": item["id"], "version": item["version"], "group_ids": []}
+            for item in (first, second)
+        ],
+    }
+    key = uuid4().hex
+    saved = design_mcp("save_design_screen_list", key=key, data=command)
+    assert saved.status_code == 200, saved.text
+    assert client.post(path + "/edits", json=command).json() == saved.json()["items"]
+    assert client.get(path, params={"unclassified": "true"}).json()["total"] == 0
+    rows = client.get(path).json()["items"]
+    assert len(rows) == 2 and rows[0]["groups"] == rows[1]["groups"]
+    assert rows[0]["groups"][0]["name"] == "受付業務"
+    stale = {**command, "request_id": str(uuid4()), "new_group_name": "競合した分類"}
+    assert design_mcp("save_design_screen_list", data=stale).status_code == 409
+    collections = client.get(
+        f"/projects/{project.id}/design-workspace/collections"
+    ).json()
+    assert [item["name"] for item in collections] == ["受付業務"]
+
+
 def test_review_decision_requires_the_assigned_reviewer(
     client, context, design_mcp, create_test_user, assign_project_role
 ):
@@ -312,6 +357,45 @@ def test_design_tools_work_over_embedded_mcp_transport(
     identifier = made["created"]["id"]
     hit = call("search_design_apis", q="判定候補")["items"][0]
     assert hit["id"] == identifier and hit["screen_count"] == 1
+    second_event, second_step, item, edge = (str(uuid4()) for _ in range(4))
+    second = call(
+        "create_design_artifact",
+        idempotency_key=uuid4().hex,
+        data={
+            "title": "設備一覧",
+            "content": {
+                "type": "screen",
+                "transitions": [
+                    {"id": edge, "target_id": screen["id"], "name": "詳細"}
+                ],
+                "actions": [
+                    {
+                        "id": second_event,
+                        "steps": [
+                            {
+                                "id": second_step,
+                                "kind": "api",
+                                "specification_id": hit["id"],
+                                "api_use": {
+                                    "items": [
+                                        {
+                                            "id": item,
+                                            "name": "備品",
+                                            "direction": "input",
+                                        }
+                                    ]
+                                },
+                            }
+                        ],
+                    }
+                ],
+            },
+        },
+    )
+    calls = call("get_design_api_uses", api_id=identifier)
+    assert calls["screen_count"] == 2 and calls["requirement_count"] == 1
+    graph = call("get_design_diagram", kind="screen", screen_id=second["id"])
+    assert graph["edges"][0]["id"] == edge
     saved = call(
         "update_design_artifact",
         idempotency_key=uuid4().hex,
@@ -323,12 +407,44 @@ def test_design_tools_work_over_embedded_mcp_transport(
                 "type": "api",
                 "method": "GET",
                 "path": "/equipment/check",
-                "operation": {"responses": {"200": {"description": "OK"}}},
+                "operation": {
+                    "responses": {"200": {"description": "OK"}},
+                    "parameters": [
+                        {"name": "q", "in": "query", "schema": {"type": "string"}}
+                    ],
+                },
             },
         },
     )
     assert saved["id"] == identifier
-    assert call("get_design_api_uses", api_id=identifier)["items"][0]["step_id"] == step
+    second = call("get_design_artifact", design_id=second["id"], section="structure")
+    requirement = second["content"]["actions"][0]["steps"][0]["api_use"]["items"][0]
+    requirement.update(
+        contract_path="content/operation/parameters/@query:q/schema",
+        contract_version=saved["version"],
+    )
+    patch = {key: second[key] for key in ("title", "version", "content")}
+    changed = call(
+        "update_design_artifact",
+        design_id=second["id"],
+        data=patch,
+        idempotency_key=uuid4().hex,
+    )
+    assert changed["version"] == second["version"] + 1
+    stale = remote_call(
+        remote,
+        "update_design_artifact",
+        {
+            "project_id": project.id,
+            "design_id": second["id"],
+            "data": patch,
+            "idempotency_key": uuid4().hex,
+        },
+    )
+    assert stale.get("isError"), stale
+    after = call("get_design_api_uses", api_id=identifier)
+    assert {entry["step_id"] for entry in after["items"]} == {step, second_step}
+    assert after["pending_count"] == 0
 
 
 def test_collection_settings_and_new_tools_use_local_gate(design_mcp, monkeypatch):

@@ -154,6 +154,17 @@ TOOLS = {
 
 # 初回審査で固定したカタログは維持し、ローカル開発向けに明示的に追加する。
 DESIGN_TOOLS = {
+    "list_design_screens": McpTool(
+        ds.DesignScreenListInput,
+        ("document:read",),
+        "所属や未分類で画面一覧を絞り込んで取得する。",
+    ),
+    "save_design_screen_list": McpTool(
+        ds.DesignScreenListEditInput,
+        ("document:update",),
+        "利用者が確認した画面一覧の変更や機能グループ所属を、版を照合して一括保存する。",
+        True,
+    ),
     "search_design_apis": McpTool(
         ds.DesignApiSearchInput, ("document:read",), "全セットの仮APIと契約を検索する。"
     ),

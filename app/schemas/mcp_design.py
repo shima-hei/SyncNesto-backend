@@ -1,6 +1,6 @@
 """画面・API・DBの設計を扱うMCP入力。"""
 
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -21,6 +21,7 @@ from app.schemas.design_workspace import (
 )
 from app.schemas.mcp_tools import PageInput, ToolInput, WriteInput
 from app.schemas.screen_design_v3 import ApiMergeApply, RelatedDraftCreate
+from app.schemas.screen_list import ScreenListBatch, ScreenListQuery
 from app.schemas.specification import (
     SpecificationCommentCreate,
     SpecificationCommentUpdate,
@@ -49,10 +50,21 @@ class DesignDiagramInput(PageInput):
     namespace: str = Field(default="", max_length=63)
 
 
+class DesignScreenListInput(ToolInput):
+    filters: ScreenListQuery = Field(default_factory=ScreenListQuery)
+
+
+class DesignScreenListEditInput(WriteInput):
+    data: ScreenListBatch
+
+
 class DesignApiSearchInput(PageInput):
     q: str = Field(default="", max_length=200)
     group_id: UUID | None = None
     maturity: Literal["all", "provisional", "contract"] = "all"
+    api_ids: list[Annotated[int, Field(ge=1, le=2_147_483_647)]] | None = Field(
+        default=None, max_length=100
+    )
 
 
 class DesignApiUsesInput(PageInput):

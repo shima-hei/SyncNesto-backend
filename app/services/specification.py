@@ -495,7 +495,15 @@ class SpecificationService:
             permission_code=TARGET_PERMISSIONS[kind],
         )
 
-    def candidates(self, db: Session, project_id: int, kind: str, q: str, user: User):
+    def candidates(
+        self,
+        db: Session,
+        project_id: int,
+        kind: str,
+        q: str,
+        user: User,
+        artifact_kind: str | None = None,
+    ):
         if not self.can_read_target(db, user, project_id, kind):
             return []
         return [
@@ -504,8 +512,11 @@ class SpecificationService:
                 target_id=str(row["id"]),
                 title=row["title"] or "名称未設定",
                 container_id=row["container_id"],
+                target_kind=row.get("target_kind"),
             )
-            for row in self.repository.candidates(db, project_id, kind, q)
+            for row in self.repository.candidates(
+                db, project_id, kind, q, artifact_kind
+            )
         ]
 
     def links(self, db: Session, project_id: int, specification_id: int, user: User):
@@ -535,6 +546,7 @@ class SpecificationService:
                             target_id=target_id,
                             title=target["title"] or "名称未設定",
                             container_id=target["container_id"],
+                            target_kind=target.get("target_kind"),
                         )
                     )
         return sorted(result, key=lambda item: item.id or 0)

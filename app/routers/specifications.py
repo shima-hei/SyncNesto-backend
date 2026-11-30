@@ -67,9 +67,10 @@ def specification_link_candidates(
     db: Db,
     user: Reader,
     q: str = Query(default="", max_length=200),
+    artifact_kind: ArtifactKind | None = None,
 ):
     """閲覧できる関連先だけを検索する。最大50件。"""
-    return service.candidates(db, project_id, target_type, q, user)
+    return service.candidates(db, project_id, target_type, q, user, artifact_kind)
 
 
 @router.get("/related", response_model=list[SpecificationListItem])

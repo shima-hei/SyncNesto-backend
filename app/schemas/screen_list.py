@@ -17,6 +17,7 @@ ScreenListSort = Literal[
 class ScreenListQuery(BaseModel):
     q: str = Field(default="", max_length=200)
     group_id: UUID | None = None
+    unclassified: bool = False
     screen_kind: ScreenKind | None = None
     status: SpecificationStatus | None = None
     assignee_id: int | None = Field(default=None, ge=0)
@@ -89,12 +90,24 @@ class ScreenListBatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
     edits: list[ScreenListEdit] = Field(min_length=1, max_length=100)
+    new_group_name: str | None = Field(default=None, min_length=1, max_length=200)
 
     @model_validator(mode="after")
     def distinct_rows(self):
         ids = [edit.id for edit in self.edits if edit.id is not None]
         if len(ids) != len(set(ids)):
             raise ValueError("同じ画面を重複して更新できません")
+        if self.new_group_name is not None:
+            self.new_group_name = self.new_group_name.strip()
+            if not self.new_group_name or any(
+                edit.id is None
+                or edit.group_ids is None
+                or len(set(edit.group_ids)) >= 40
+                for edit in self.edits
+            ):
+                raise ValueError(
+                    "新しいグループには既存の画面と保存する所属を指定してください"
+                )
         return self
 
 
