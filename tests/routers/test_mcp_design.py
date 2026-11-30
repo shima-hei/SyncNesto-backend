@@ -10,8 +10,10 @@ from app.core.mcp import PLUGIN_CLIENT_ID
 from app.models.mcp import McpConnection
 from app.models.user import User
 from app.services.mcp_operations import McpOperationsService
-from tests.routers.test_mcp import api_headers, connect, operate
+from tests.helpers.auth import authorize_as
+from tests.routers.test_mcp import api_headers, connect, operate, remote_call
 from tests.routers.test_mcp import context as context
+from tests.routers.test_mcp import remote_context as remote_context
 
 
 @pytest.fixture
@@ -31,6 +33,7 @@ def test_items_and_bulk_patch_keep_versions_and_are_atomic(design_mcp):
     call = design_mcp
     field = str(uuid4())
     mockup = str(uuid4())
+    html_source = "<article>" + "x" * 80000 + "</article>"
     screen_response = call(
         "create_design_artifact",
         data={
@@ -43,7 +46,7 @@ def test_items_and_bulk_patch_keep_versions_and_are_atomic(design_mcp):
                     {
                         "id": mockup,
                         "name": "レイアウト",
-                        "html": "HTMLは明示取得",
+                        "html": html_source,
                         "css": "/* CSS */",
                     }
                 ],
@@ -120,9 +123,9 @@ def test_items_and_bulk_patch_keep_versions_and_are_atomic(design_mcp):
     assert (
         current["items"][0]["id"] == field and current["items"][0]["name"] == "新項目"
     )
-    mockups = call(
-        "get_design_items", key=False, design_id=screen, section="mockups"
-    ).json()["items"]
+    metadata = call("get_design_items", key=False, design_id=screen, section="mockups")
+    assert len(metadata.content) < 2048
+    mockups = metadata.json()["items"]
     assert (
         mockups[0]["id"] == mockup
         and "html" not in mockups[0]
@@ -131,7 +134,201 @@ def test_items_and_bulk_patch_keep_versions_and_are_atomic(design_mcp):
     raw = call(
         "get_design_artifact", key=False, design_id=screen, section="mockups"
     ).json()["mockups"]
-    assert raw[0]["html"] == "HTMLは明示取得"
+    assert raw[0]["html"] == html_source
+
+
+def test_review_decision_requires_the_assigned_reviewer(
+    client, context, design_mcp, create_test_user, assign_project_role
+):
+    _, project, _ = context
+    reviewer = create_test_user(email="mcp-reviewer@example.com")
+    assign_project_role(user=reviewer, project=project, role_key="project_admin")
+    created = design_mcp(
+        "create_design_artifact",
+        data={
+            "title": "利用状況",
+            "summary": "集計結果を表示する",
+            "content": {"type": "screen", "route": "/usage"},
+        },
+    )
+    assert created.is_success, created.text
+    screen = created.json()
+    request = design_mcp(
+        "create_design_review_request",
+        data={
+            "request_id": str(uuid4()),
+            "reviewer_id": reviewer.id,
+            "kind": "review",
+            "targets": [{"specification_id": screen["id"], "version": 1}],
+        },
+    )
+    assert request.is_success, request.text
+    args = {
+        "request_id": request.json()["id"],
+        "data": {"status": "reviewed"},
+        "key": str(uuid4()),
+    }
+    assert design_mcp("decide_design_review_request", **args).status_code == 403
+    authorize_as(client, reviewer)
+    direct, tokens, _ = connect(client, project.id)
+    headers = api_headers(direct, tokens["access_token"])
+    first = operate(direct, headers, "decide_design_review_request", project.id, **args)
+    assert first.is_success, first.text
+    assert first.json()["status"] == "reviewed"
+    retry = operate(direct, headers, "decide_design_review_request", project.id, **args)
+    assert retry.json() == first.json()
+
+
+def test_mcp_provisional_merge_reuses_preview_and_receipt(design_mcp):
+    source = design_mcp(
+        "create_design_artifact",
+        data={
+            "title": "統合元の仮API",
+            "content": {"type": "api", "provisional": True, "method": None},
+        },
+    ).json()
+    target = design_mcp(
+        "create_design_artifact",
+        data={"title": "利用先API", "content": {"type": "api", "path": "/canonical"}},
+    ).json()
+    pair = {"source_id": source["id"], "target_id": target["id"]}
+    preview = design_mcp("preview_design_api_merge", key=False, **pair)
+    assert preview.is_success, preview.text
+    command = {
+        **pair,
+        "fingerprint": preview.json()["fingerprint"],
+        "request_id": str(uuid4()),
+    }
+    key = str(uuid4())
+    saved = design_mcp("apply_design_api_merge", key=key, data=command)
+    assert saved.is_success, saved.text
+    assert (
+        design_mcp("apply_design_api_merge", key=key, data=command).json()
+        == saved.json()
+    )
+    results = design_mcp("search_design_apis", key=False, q=source["title"])
+    assert results.json()["total"] == 0
+
+
+def test_mcp_screen_review_comment_is_versioned_and_replayable(design_mcp):
+    rule = str(uuid4())
+    design = design_mcp(
+        "create_design_artifact",
+        data={
+            "title": "判定画面",
+            "content": {
+                "type": "screen",
+                "states": [{"id": rule, "name": "エラー", "display": "hidden"}],
+            },
+        },
+    )
+    assert design.is_success, design.text
+    identifier = design.json()["id"]
+    path = f"content/states/{rule}"
+    body = {"specification_version": 1, "field_path": path, "body": "条件を明記"}
+    stale = design_mcp(
+        "create_design_comment",
+        design_id=identifier,
+        data={**body, "specification_version": 2},
+    )
+    assert stale.status_code == 409
+    key = str(uuid4())
+    saved = design_mcp(
+        "create_design_comment", design_id=identifier, data=body, key=key
+    )
+    assert saved.is_success, saved.text
+    assert (
+        design_mcp(
+            "create_design_comment", design_id=identifier, data=body, key=key
+        ).json()
+        == saved.json()
+    )
+    comment = saved.json()
+    assert (comment["field_path"], comment["specification_version"]) == (path, 1)
+    resolved = design_mcp(
+        "update_design_comment",
+        design_id=identifier,
+        comment_id=comment["id"],
+        data={"version": comment["version"], "is_resolved": True},
+    )
+    assert resolved.is_success, resolved.text
+    listing = design_mcp("list_design_comments", key=False, design_id=identifier)
+    assert listing.is_success, listing.text
+    assert listing.json()["total"] == 1
+    assert listing.json()["items"][0]["is_resolved"] is True
+
+
+def test_design_tools_work_over_embedded_mcp_transport(
+    remote_context, context, monkeypatch
+):
+    monkeypatch.setattr(settings, "mcp_design_tools_enabled", True)
+    remote, _ = remote_context
+    _, project, _ = context
+    listed = remote.post(
+        "/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
+    )
+    assert listed.is_success, listed.text
+    tools = {tool["name"] for tool in listed.json()["result"]["tools"]}
+    assert {
+        "search_design_apis",
+        "create_related_design_draft",
+        "patch_design_artifacts",
+    } <= tools
+
+    def call(name, **arguments):
+        result = remote_call(remote, name, {"project_id": project.id, **arguments})
+        assert not result.get("isError"), result
+        return result["structuredContent"]
+
+    screen = call(
+        "create_design_artifact",
+        idempotency_key=uuid4().hex,
+        data={
+            "title": "設備詳細",
+            "content": {"type": "screen", "route": "/equipment"},
+        },
+    )
+    event, step = str(uuid4()), str(uuid4())
+    made = call(
+        "create_related_design_draft",
+        idempotency_key=uuid4().hex,
+        data={
+            "request_id": str(uuid4()),
+            "source_id": screen["id"],
+            "source": {
+                "version": screen["version"],
+                "title": screen["title"],
+                "content": {
+                    "type": "screen",
+                    "actions": [{"id": event, "steps": [{"id": step, "kind": "api"}]}],
+                },
+            },
+            "kind": "api",
+            "title": "判定候補",
+            "event_id": event,
+            "step_id": step,
+        },
+    )
+    identifier = made["created"]["id"]
+    hit = call("search_design_apis", q="判定候補")["items"][0]
+    assert hit["id"] == identifier and hit["screen_count"] == 1
+    saved = call(
+        "update_design_artifact",
+        idempotency_key=uuid4().hex,
+        design_id=identifier,
+        data={
+            "version": made["created"]["version"],
+            "title": hit["title"],
+            "content": {
+                "type": "api",
+                "method": "GET",
+                "path": "/equipment/check",
+                "operation": {"responses": {"200": {"description": "OK"}}},
+            },
+        },
+    )
+    assert saved["id"] == identifier
+    assert call("get_design_api_uses", api_id=identifier)["items"][0]["step_id"] == step
 
 
 def test_collection_settings_and_new_tools_use_local_gate(design_mcp, monkeypatch):
@@ -170,3 +367,70 @@ def test_collection_settings_and_new_tools_use_local_gate(design_mcp, monkeypatc
     assert not {"get_design_items", "patch_design_artifacts"} & {
         item["name"] for item in catalog
     }
+
+
+def test_mcp_creates_provisional_api_and_reuses_same_identity(design_mcp):
+    event, step, request_id = (str(uuid4()) for _ in range(3))
+    call = design_mcp
+    created_screen = call(
+        "create_design_artifact", data={"title": "画面A", "content": {"type": "screen"}}
+    )
+    assert created_screen.status_code == 200, created_screen.text
+    screen = created_screen.json()
+    command = {
+        "request_id": request_id,
+        "source_id": screen["id"],
+        "kind": "api",
+        "title": "備品候補",
+        "event_id": event,
+        "step_id": step,
+        "source": {
+            "title": screen["title"],
+            "summary": "目的",
+            "version": screen["version"],
+            "content": {
+                "type": "screen",
+                "actions": [
+                    {
+                        "id": event,
+                        "name": "検索",
+                        "steps": [{"id": step, "kind": "api"}],
+                    }
+                ],
+            },
+        },
+    }
+    receipt = uuid4().hex
+    response = call("create_related_design_draft", key=receipt, data=command)
+    assert response.status_code == 200, response.text
+    assert (
+        call("create_related_design_draft", key=receipt, data=command).json()
+        == response.json()
+    )
+    result = response.json()
+    api = result["created"]
+    search = call("search_design_apis", key=False, q="備品候補").json()
+    assert (
+        search["items"][0]["id"] == api["id"] and search["items"][0]["method"] is None
+    )
+    uses = call("get_design_api_uses", key=False, api_id=api["id"]).json()
+    assert uses["total"] == 1 and uses["items"][0]["step_id"] == step
+    change = call(
+        "update_design_artifact",
+        design_id=api["id"],
+        data={
+            "title": api["title"],
+            "summary": "目的",
+            "version": api["version"],
+            "content": {
+                "type": "api",
+                "method": "GET",
+                "path": "/design-example",
+                "operation": {"responses": {"200": {"description": "OK"}}},
+            },
+        },
+    )
+    assert change.status_code == 200, change.text
+    assert change.json()["id"] == api["id"]
+    after = call("get_design_api_uses", key=False, api_id=api["id"]).json()
+    assert after["api"]["maturity"] == "contract" and after["total"] == 1

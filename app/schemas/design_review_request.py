@@ -24,6 +24,8 @@ class DesignReviewReference(BaseModel):
 class DesignReviewTargetRead(DesignReviewReference):
     title: str
     kind: ArtifactKind
+    pending_api_count: int = 0
+    unmapped_requirement_count: int = 0
 
 
 class DesignReviewCreate(BaseModel):
@@ -45,6 +47,7 @@ class DesignReviewDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     status: DesignReviewOutcome
     note: str = Field(default="", max_length=2000)
+    pending_api_acknowledged: bool = False
 
     @model_validator(mode="after")
     def require_reason(self):

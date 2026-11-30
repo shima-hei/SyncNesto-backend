@@ -12,9 +12,12 @@ from app.schemas.design_content import (
     DatabaseSpecification,
     DesignMapping,
     HtmlMockup,
+    LayoutAnnotation,
     ProcessingStep,
     ScreenKind,
+    ScreenLayoutImage,
     ScreenTransition,
+    SharedLayoutAssignment,
     WireframeArtboard,
     ensure_unique_design_ids,
     json_size,
@@ -28,6 +31,13 @@ class SpecificationField(BaseModel):
     id: UUID = Field(default_factory=uuid4)
     name: str = Field(default="", max_length=200)
     logical_id: str = Field(default="", max_length=100)
+    parent_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+    category: (
+        Literal["input", "select", "display", "action", "list", "decoration"] | None
+    ) = Field(default=None, exclude_if=lambda value: value is None)
+    options_api_id: int | None = Field(
+        default=None, ge=1, exclude_if=lambda value: value is None
+    )
     ui_component: str = Field(default="", max_length=100)
     default_value: str = Field(default="", max_length=1000)
     constraints: str = Field(default="", max_length=3000)
@@ -93,6 +103,7 @@ class ScreenEvent(SpecificationRule):
     """画面イベントの処理と分岐。"""
 
     trigger: str = Field(default="", max_length=200)
+    field_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     steps: list[ProcessingStep] = Field(default_factory=list, max_length=100)
 
 
@@ -100,6 +111,10 @@ class ScreenState(SpecificationRule):
     """設計対象システムの画面状態と利用者区分。"""
 
     audience: str = Field(default="", max_length=200)
+    audience_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    event_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
     message: str = Field(default="", max_length=1000)
     field_id: UUID | None = None
     display: Literal["unchanged", "visible", "hidden"] = "unchanged"
@@ -114,6 +129,11 @@ class ApiSpecification(BaseModel):
     type: Literal["api"] = "api"
     collection_id: UUID | None = None
     operation: dict | None = None
+    provisional: bool = Field(default=False, exclude_if=lambda value: not value)
+    superseded_by_id: int | None = Field(
+        default=None, gt=0, exclude_if=lambda value: value is None
+    )
+    detail_confirmed: bool = Field(default=False, exclude_if=lambda value: not value)
     mappings: list[DesignMapping] = Field(default_factory=list, max_length=100)
     processing_steps: list[ProcessingStep] = Field(default_factory=list, max_length=100)
     method: (
@@ -151,6 +171,15 @@ class ScreenSpecification(BaseModel):
     artboards: list[WireframeArtboard] = Field(default_factory=list, max_length=20)
     mappings: list[DesignMapping] = Field(default_factory=list, max_length=100)
     mockups: list[HtmlMockup] = Field(default_factory=list, max_length=15)
+    layout_images: list[ScreenLayoutImage] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
+    annotations: list[LayoutAnnotation] = Field(
+        default_factory=list, max_length=150, exclude_if=lambda value: not value
+    )
+    shared_layouts: list[SharedLayoutAssignment] = Field(
+        default_factory=list, max_length=15, exclude_if=lambda value: not value
+    )
     representative_preview: RepresentativePreview | None = None
     route: str = Field(default="", max_length=1000)
     audience: str = Field(default="", max_length=5000)
@@ -171,12 +200,61 @@ class ScreenSpecification(BaseModel):
         field_ids = {item.id for item in self.fields}
         event_ids = {item.id for item in self.actions}
         state_ids = {item.id for item in self.states}
+        if any(
+            layout.state_id and layout.state_id not in state_ids
+            for layout in [*self.mockups, *self.layout_images]
+        ):
+            raise ValueError("HTML・画像の状態は同じ画面から選択してください")
+        if len({item.image_id for item in self.layout_images}) != len(
+            self.layout_images
+        ):
+            raise ValueError("同じ参考画像を重複して登録できません")
+        transitions = {item.id: item for item in self.transitions}
+        if any(item.field_id not in field_ids for item in self.annotations):
+            raise ValueError("注釈が参照する画面項目が見つかりません")
+        if len({item.target_id for item in self.shared_layouts}) != len(
+            self.shared_layouts
+        ):
+            raise ValueError("同じ共通レイアウトを重複して適用できません")
+        parents = {item.id: item.parent_id for item in self.fields}
+        for item in self.fields:
+            parent, seen = item.parent_id, {item.id}
+            while parent is not None:
+                if parent in seen or parent not in parents:
+                    raise ValueError("項目の親子関係を確認してください")
+                seen.add(parent)
+                parent = parents[parent]
+        for event in self.actions:
+            if event.field_id is not None and event.field_id not in field_ids:
+                raise ValueError("イベントの対象項目が見つかりません")
+            for step in event.steps:
+                if step.transition_id is not None:
+                    transition = transitions.get(step.transition_id)
+                    if transition is None or transition.event_id not in {
+                        None,
+                        event.id,
+                    }:
+                        raise ValueError(
+                            "処理の遷移は同じ画面とイベントから選択してください"
+                        )
+                if step.api_use and any(
+                    set(item.field_ids) - field_ids for item in step.api_use.items
+                ):
+                    raise ValueError("API利用要求の画面項目が見つかりません")
         for transition in self.transitions:
             if transition.event_id is not None and transition.event_id not in event_ids:
                 raise ValueError("遷移のイベントが見つかりません")
         for state in self.states:
             if state.field_id is not None and state.field_id not in field_ids:
                 raise ValueError("状態の対象項目が見つかりません")
+            if state.event_id is not None and (
+                state.event_id not in event_ids or state.field_id is not None
+            ):
+                raise ValueError(
+                    "ルールの対象には画面項目またはイベントを指定してください"
+                )
+            if state.audience_id is not None and not state.audience.strip():
+                raise ValueError("固定版に残す利用者区分名を指定してください")
         for board in self.artboards:
             if board.state_id is not None and board.state_id not in state_ids:
                 raise ValueError("アートボードの状態が見つかりません")
@@ -260,6 +338,7 @@ class SpecificationList(BaseModel):
 class SpecificationStatusUpdate(BaseModel):
     version: int = Field(ge=1)
     status: SpecificationStatus
+    pending_api_acknowledged: bool = False
 
 
 class SpecificationCommentCreate(CommentImageCreateFields):

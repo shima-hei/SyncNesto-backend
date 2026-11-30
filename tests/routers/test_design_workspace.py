@@ -181,6 +181,47 @@ def test_design_project_permissions_and_references(
     assert client.get(f"{workspace(other)}/overview").status_code in {403, 404}
 
 
+def test_shared_screen_audience_rules_keep_references_and_reject_cross_project_ids(
+    client, context, create_test_project, assign_project_role
+):
+    user, project, specs = context
+    other = create_test_project()
+    assign_project_role(user=user, project=other, role_key="project_admin")
+    base = f"{workspace(project)}/collections"
+    role_data = {"kind": "screen_audience", "name": "設備管理者"}
+    role = client.post(base, json=role_data)
+    assert role.status_code == 201, role.text
+    role_id = role.json()["id"]
+    assert client.get(base).json() == []
+    assert client.get(base, params={"kind": "screen_audience"}).json() == [role.json()]
+    foreign = client.post(f"{workspace(other)}/collections", json=role_data)
+    assert foreign.status_code == 201, foreign.text
+    row = create(client, specs, "screen")
+    event_id = str(uuid4())
+    state = {
+        "id": str(uuid4()),
+        "name": "処理中",
+        "audience": "設備管理者",
+        "audience_id": foreign.json()["id"],
+        "event_id": event_id,
+        "access": "disabled",
+        "description": "処理が完了するまで操作不可",
+    }
+    row["content"].update(actions=[{"id": event_id, "name": "登録"}], states=[state])
+    route = f"{specs}/{row['id']}"
+    assert client.patch(route, json=update_data(row)).status_code == 400
+    state["audience_id"] = role_id
+    response = client.patch(route, json=update_data(row))
+    assert response.status_code == 200, response.text
+    saved = response.json()["content"]["states"][0]
+    assert all(saved[key] == value for key, value in state.items())
+    updated = client.patch(
+        f"{base}/{role_id}", json=role_data | {"name": "設備担当", "version": 1}
+    )
+    assert updated.status_code == 200, updated.text
+    assert client.get(route).json()["content"]["states"][0] == saved
+
+
 def test_wireframe_part_revisions_preserve_approved_screen_layout(client, context):
     _, project, specs = context
     library = f"{workspace(project)}/wireframe-parts"
@@ -332,6 +373,31 @@ def test_batch_review_and_approval_apply_only_to_locked_target_versions(
     assign_project_role(user=reviewer, project=project, role_key="project_admin")
     base = f"{workspace(project)}/review-requests"
     targets = [create(client, specs, "screen"), create(client, specs, "screen")]
+    provisional = client.post(
+        specs,
+        json={
+            "title": "集計API",
+            "content": {"type": "api", "method": None, "provisional": True},
+        },
+    )
+    assert provisional.status_code == 201, provisional.text
+    api = provisional.json()
+    affected = update_data(targets[1])
+    affected["content"]["actions"] = [
+        {
+            "name": "集計",
+            "steps": [
+                {
+                    "kind": "api",
+                    "specification_id": api["id"],
+                    "api_use": {"items": [{"direction": "output", "name": "件数"}]},
+                }
+            ],
+        }
+    ]
+    saved = client.patch(f"{specs}/{targets[1]['id']}", json=affected)
+    assert saved.is_success, saved.text
+    targets[1] = saved.json()
     assert [member["id"] for member in client.get(base + "/candidates").json()] == [
         reviewer.id
     ]
@@ -355,7 +421,11 @@ def test_batch_review_and_approval_apply_only_to_locked_target_versions(
         return response.json()
 
     review = submit("review", targets)
-    assert [target["version"] for target in review["targets"]] == [2, 2]
+    assert [target["version"] for target in review["targets"]] == [2, 3]
+    assert [
+        (target["pending_api_count"], target["unmapped_requirement_count"])
+        for target in review["targets"]
+    ] == [(0, 0), (1, 1)]
     decision = f"{base}/{review['id']}/decision"
     assert client.post(decision, json={"status": "reviewed"}).status_code == 403
     authorize_as(client, reviewer)
@@ -369,6 +439,17 @@ def test_batch_review_and_approval_apply_only_to_locked_target_versions(
 
     approval = submit("approval", review["targets"])
     first, second = [client.get(f"{specs}/{row['id']}").json() for row in targets]
+    uses_url = f"{workspace(project)}/api-uses/{api['id']}"
+    uses = client.get(uses_url).json()
+    assert uses["requirement_count"] == uses["reviewing_screen_count"] == 1
+    assert uses["approved_screen_count"] == 0
+    api_update = update_data(api)
+    api_update["content"].update(
+        method="GET",
+        path="/totals",
+        operation={"responses": {"200": {"description": "完了"}}},
+    )
+    assert client.patch(f"{specs}/{api['id']}", json=api_update).is_success
     changed = client.patch(
         f"{specs}/{first['id']}", json={**update_data(first), "title": "次の下書き"}
     )
@@ -385,10 +466,19 @@ def test_batch_review_and_approval_apply_only_to_locked_target_versions(
         == "cancelled"
     )
     repeat = submit("approval", [second])
+    assert repeat["targets"][0]["pending_api_count"] == 1
     authorize_as(client, reviewer)
-    reply = client.post(f"{base}/{repeat['id']}/decision", json={"status": "approved"})
+    payload = {"status": "approved", "pending_api_acknowledged": True}
+    endpoint = f"{base}/{repeat['id']}/decision"
+    reply = client.post(endpoint, json=payload)
     assert reply.status_code == 200, reply.text
-    assert client.get(f"{specs}/{second['id']}").json()["status"] == "approved"
+    assert client.post(endpoint, json=payload).json() == reply.json()
+    approved = client.get(f"{specs}/{second['id']}").json()
+    assert approved["status"] == "approved"
+    assert client.get(uses_url).json()["approved_screen_count"] == 1
+    fixed = client.get(f"{specs}/{second['id']}/revisions/{approved['version']}").json()
+    assert fixed["snapshot"]["pending_api_acknowledged"] is True
+    assert fixed["snapshot"]["dependencies"][0]["api_contract"]["defined"] is False
 
 
 def test_screen_list_batches_match_versions_and_do_not_duplicate_on_retry(

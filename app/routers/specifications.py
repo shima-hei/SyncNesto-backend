@@ -112,7 +112,13 @@ def update_specification_status(
 ):
     """レビュー依頼・差し戻し・承認を記録する。"""
     return service.status(
-        db, project_id, specification_id, data.version, data.status, user
+        db,
+        project_id,
+        specification_id,
+        data.version,
+        data.status,
+        user,
+        pending_api_acknowledged=data.pending_api_acknowledged,
     )
 
 

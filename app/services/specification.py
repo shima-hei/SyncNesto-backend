@@ -72,11 +72,17 @@ def retain_specification_images(
     """設計本文とモックアップで参照する画像を同じ保存で確定する。"""
     references = set()
     if isinstance(content, ScreenSpecification):
+        references.update(item.image_id for item in content.layout_images)
         if (
             content.representative_preview is not None
             and content.representative_preview.kind == "image"
         ):
             references.add(content.representative_preview.target_id)
+        references.update(
+            item.target_id
+            for item in content.annotations
+            if item.target_kind == "image"
+        )
         for mockup in content.mockups:
             images = mockup_image_references(mockup.html)
             if len(images) > MAX_MOCKUP_IMAGES:
@@ -251,15 +257,27 @@ class SpecificationService:
         version: int,
         status: str,
         user: User,
+        *,
+        pending_api_acknowledged: bool = False,
     ):
         row = self.get(db, project_id, specification_id, lock=True)
         self.check_version(row, version)
-        self.stage_status(db, row, status, user)
+        self.stage_status(
+            db, row, status, user, pending_api_acknowledged=pending_api_acknowledged
+        )
         db.commit()
         self.audit(db, row, user.id, "status_changed")
         return row
 
-    def stage_status(self, db: Session, row: Specification, status: str, user: User):
+    def stage_status(
+        self,
+        db: Session,
+        row: Specification,
+        status: str,
+        user: User,
+        *,
+        pending_api_acknowledged: bool = False,
+    ):
         """同じルールで版を追加し、呼び出し側のトランザクション内に留める。"""
         if status in {
             "approved",
@@ -288,8 +306,14 @@ class SpecificationService:
             method_missing = (
                 isinstance(content, ApiSpecification) and content.method is None
             )
+            provisional_without_contract = (
+                isinstance(content, ApiSpecification)
+                and content.provisional
+                and content.operation is None
+            )
             if (
                 method_missing
+                or provisional_without_contract
                 or not row.summary.strip()
                 or (not identifier.strip() and not without_route)
             ):
@@ -305,6 +329,9 @@ class SpecificationService:
             row,
             user.id,
             reviewed=reviewed.snapshot if reviewed is not None else None,
+            pending_api_acknowledged=pending_api_acknowledged
+            and row.kind == "screen"
+            and status == "approved",
         )
 
     def delete(
@@ -364,6 +391,8 @@ class SpecificationService:
         specification_id: int,
         data: SpecificationCommentCreate,
         user: User,
+        *,
+        commit: bool = True,
     ):
         row = self.get(db, project_id, specification_id, lock=True)
         self.check_version(row, data.specification_version)
@@ -413,8 +442,11 @@ class SpecificationService:
             actor_id=user.id,
             image_ids=data.image_ids,
         )
-        db.commit()
-        self.audit(db, row, user.id, "commented")
+        if commit:
+            db.commit()
+            self.audit(db, row, user.id, "commented")
+        else:
+            db.flush()
         return SpecificationCommentRead.model_validate(comment)
 
     def resolve(
@@ -426,6 +458,8 @@ class SpecificationService:
         version: int,
         resolved: bool,
         user: User,
+        *,
+        commit: bool = True,
     ):
         row = self.get(db, project_id, specification_id, lock=True)
         comment = self.repository.comment(db, row.id, comment_id)
@@ -439,10 +473,13 @@ class SpecificationService:
             ),
         )
         comment.is_resolved, comment.version = resolved, comment.version + 1
-        db.commit()
-        self.audit(
-            db, row, user.id, "comment_resolved" if resolved else "comment_reopened"
-        )
+        if commit:
+            db.commit()
+            self.audit(
+                db, row, user.id, "comment_resolved" if resolved else "comment_reopened"
+            )
+        else:
+            db.flush()
         return SpecificationCommentRead.model_validate(comment).model_copy(
             update={
                 "anchor_changed": anchor_digest(row, comment.field_path)

@@ -53,6 +53,33 @@ PlacementMode = Literal["free", "vertical", "horizontal", "grid"]
 ArtifactKind = Literal["screen", "api", "database"]
 
 
+class ApiRequirementItem(DesignItem):
+    """画面が渡す情報・受け取る情報。型とHTTP上の場所は任意。"""
+
+    direction: Literal["input", "output"]
+    binding: str = Field(default="", max_length=1500)
+    field_ids: list[UUID] = Field(default_factory=list, max_length=20)
+    data_type: str = Field(default="", max_length=100)
+    contract_path: str = Field(default="", max_length=300)
+    contract_version: int | None = Field(default=None, ge=1)
+    transform: str = Field(default="", max_length=2000)
+
+    @model_validator(mode="after")
+    def validate_contract_pin(self):
+        if bool(self.contract_path) != bool(self.contract_version):
+            raise ValueError("正式契約との対応には契約の版を指定してください")
+        return self
+
+
+class ApiUse(DesignItem):
+    """一つのAPI呼び出しの利用要求を契約とは別に保持する。"""
+
+    rules: str = Field(default="", max_length=3000)
+    expected: str = Field(default="", max_length=3000)
+    status: Literal["pending", "checked"] = "pending"
+    items: list[ApiRequirementItem] = Field(default_factory=list, max_length=80)
+
+
 class ProcessingStep(DesignItem):
     """イベント・APIで共通の処理仕様。"""
 
@@ -74,6 +101,22 @@ class ProcessingStep(DesignItem):
     on_success: UUID | None = None
     on_failure: UUID | None = None
     specification_id: int | None = Field(default=None, ge=1)
+    transition_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    api_use: ApiUse | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def validate_links(self):
+        if self.transition_id is not None and (
+            self.kind != "transition" or self.specification_id is not None
+        ):
+            raise ValueError("遷移ステップには遷移IDを指定してください")
+        if self.api_use is not None and (
+            self.kind != "api" or self.specification_id is None
+        ):
+            raise ValueError("API利用要求には対象のAPIを指定してください")
+        return self
 
 
 class ScreenTransition(DesignItem):
@@ -190,6 +233,53 @@ class HtmlMockup(DesignItem):
     css: str = Field(default="", max_length=50000)
     width: int = Field(default=1024, ge=240, le=3840)
     height: int = Field(default=650, ge=240, le=3840)
+    state_id: UUID | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class ScreenLayoutImage(DesignItem):
+    """状態に応じて参照する添付済み画像。"""
+
+    image_id: UUID
+    state_id: UUID | None = None
+
+
+class LayoutAnnotation(DesignItem):
+    """プレビューの外側に表示する、表示領域に対する相対座標。"""
+
+    target_kind: Literal["image", "html"]
+    target_id: UUID
+    field_id: UUID
+    x: float = Field(ge=0, lt=1, allow_inf_nan=False)
+    y: float = Field(ge=0, lt=1, allow_inf_nan=False)
+    width: float = Field(gt=0, le=1, allow_inf_nan=False)
+    height: float = Field(gt=0, le=1, allow_inf_nan=False)
+    viewport_width: int | None = Field(default=None, ge=1, le=10000)
+    viewport_height: int | None = Field(default=None, ge=1, le=10000)
+    source_fingerprint: str = Field(default="", max_length=64)
+    scroll_x: int = Field(default=0, ge=0, le=20000, exclude_if=lambda value: not value)
+    scroll_y: int = Field(default=0, ge=0, le=20000, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def validate_area(self):
+        if self.x + self.width > 1.00000001 or self.y + self.height > 1.00000001:
+            raise ValueError("注釈は表示領域の内側に置いてください")
+        if self.target_kind == "html" and not (
+            self.viewport_width and self.viewport_height and self.source_fingerprint
+        ):
+            raise ValueError("HTMLの注釈にはプレビューの寸法と原本の識別子が必要です")
+        if self.target_kind == "image" and (self.scroll_x or self.scroll_y):
+            raise ValueError("画像の領域は画像全体に対する相対座標で指定してください")
+        return self
+
+
+class SharedLayoutAssignment(DesignItem):
+    """共通画面を適用する際の参照版と個別の例外。"""
+
+    target_id: int = Field(ge=1)
+    version: int = Field(ge=1)
+    hidden_component_ids: list[UUID] = Field(
+        default_factory=list, max_length=200, exclude_if=lambda value: not value
+    )
 
 
 class DatabaseColumn(DesignItem):

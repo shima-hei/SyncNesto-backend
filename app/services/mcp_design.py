@@ -19,24 +19,37 @@ from app.schemas.specification import (
     SpecificationRead,
     SpecificationUpdate,
 )
+from app.services.design_api_merge import apply_merge, preview_merge
 from app.services.design_formats import export_ddl, export_openapi
 from app.services.design_impact import analyze_impact, save_impact
 from app.services.design_review_request import DesignReviewService
 from app.services.design_workspace import DesignWorkspaceService, collection
+from app.services.screen_design_v3 import (
+    create_related_draft,
+    read_api_uses,
+    read_shared_layout_uses,
+    search_apis,
+)
 from app.services.specification import SpecificationService
 
 SERVICE = SpecificationService()
 WORKSPACE = DesignWorkspaceService()
+COMMENT_DISPLAY_FIELDS = {"author_avatar_url", "images"}
 
 SECTIONS = {
     "screen": {
         "fields",
         "actions",
+        "steps",
+        "api_use_items",
         "states",
         "transitions",
         "artboards",
         "components",
         "mockups",
+        "layout_images",
+        "annotations",
+        "shared_layouts",
         "mappings",
     },
     "api": {
@@ -104,8 +117,34 @@ def _section(
     kind = content.get("type")
     if not isinstance(kind, str) or section not in SECTIONS.get(kind, set()):
         raise BadRequestError("設計の種類に含まれる構成を指定してください")
-    if section != "components":
+    if section not in {"components", "steps", "api_use_items"}:
         return content.setdefault(section, []) if for_edit else content.get(section, [])
+    if section == "steps":
+        event = next(
+            (
+                item
+                for item in content.get("actions", [])
+                if item["id"] == str(parent_id)
+            ),
+            None,
+        )
+        if event is None:
+            raise NotFoundError("画面イベントが見つかりません")
+        return event.setdefault("steps", []) if for_edit else event.get("steps", [])
+    if section == "api_use_items":
+        step = next(
+            (
+                item
+                for event in content.get("actions", [])
+                for item in event.get("steps", [])
+                if item["id"] == str(parent_id)
+            ),
+            None,
+        )
+        if step is None or not step.get("api_use"):
+            raise NotFoundError("API利用要求が見つかりません")
+        usage = step["api_use"]
+        return usage.setdefault("items", []) if for_edit else usage.get("items", [])
     parent = next(
         (
             item
@@ -205,6 +244,20 @@ def patch_artifacts(db: Session, actor: User, data: DesignArtifactPatchBatch) ->
 
 
 def read_design(db: Session, actor: User, name: str, data) -> dict:
+    if name == "search_design_apis":
+        return search_apis(
+            db,
+            data.project_id,
+            data.q,
+            data.page,
+            data.page_size,
+            data.group_id,
+            data.maturity,
+        ).model_dump(mode="json")
+    if name == "get_design_api_uses":
+        return read_api_uses(
+            db, data.project_id, data.api_id, data.page, data.page_size
+        ).model_dump(mode="json")
     if name == "get_design_items":
         return read_items(db, data)
     if name == "get_design_artifact":
@@ -238,6 +291,8 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
             collection_id=data.collection_id,
             include_references=data.include_references,
             namespace=data.namespace,
+            screen_id=data.screen_id,
+            screen_kind=data.screen_kind,
         ).model_dump(mode="json")
     if name == "get_design_links":
         return _page(
@@ -262,10 +317,83 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
                 )
             ]
         }
+    if name == "list_design_comments":
+        rows = SERVICE.comments(
+            db, data.project_id, data.design_id, data.page, data.page_size
+        )
+        return {
+            "items": [
+                row.model_dump(mode="json", exclude=COMMENT_DISPLAY_FIELDS)
+                for row in rows
+            ],
+            "total": SERVICE.repository.comment_count(db, data.design_id),
+            "page": data.page,
+            "page_size": data.page_size,
+        }
+    if name == "get_design_shared_layout_uses":
+        return read_shared_layout_uses(
+            db, data.project_id, data.layout_id, data.page, data.page_size
+        ).model_dump(mode="json")
+    if name == "preview_design_api_merge":
+        return preview_merge(
+            db, data.project_id, data.source_id, data.target_id
+        ).model_dump(mode="json")
     raise NotFoundError()
 
 
 def write_design(db: Session, actor: User, name: str, data) -> dict:
+    if name == "create_design_comment":
+        return SERVICE.comment(
+            db, data.project_id, data.design_id, data.data, actor, commit=False
+        ).model_dump(mode="json", exclude=COMMENT_DISPLAY_FIELDS)
+    if name == "update_design_comment":
+        return SERVICE.resolve(
+            db,
+            data.project_id,
+            data.design_id,
+            data.comment_id,
+            data.data.version,
+            data.data.is_resolved,
+            actor,
+            commit=False,
+        ).model_dump(mode="json", exclude=COMMENT_DISPLAY_FIELDS)
+    if name == "apply_design_api_merge":
+        return apply_merge(
+            db, data.project_id, actor, data.data, commit=False
+        ).model_dump(mode="json")
+    if name == "save_screen_diagram_route":
+        return WORKSPACE.place_screen_edge(
+            db, data.project_id, data.data, commit=False
+        ).model_dump(mode="json")
+    if name == "set_design_memberships":
+        row = WORKSPACE.save_memberships(
+            db, data.project_id, data.design_id, data.data, actor, commit=False
+        )
+        return SpecificationListItem.model_validate(row).model_dump(mode="json")
+    if name == "create_design_review_request":
+        return (
+            DesignReviewService()
+            .create(db, data.project_id, actor, data.data, commit=False)
+            .model_dump(mode="json")
+        )
+    if name == "decide_design_review_request":
+        return (
+            DesignReviewService()
+            .decide(
+                db, data.project_id, data.request_id, actor, data.data, commit=False
+            )
+            .model_dump(mode="json")
+        )
+    if name == "create_related_design_draft":
+        result = create_related_draft(
+            db, data.project_id, actor, data.data, commit=False
+        )
+        return {
+            "source": SpecificationListItem.model_validate(
+                result.source, from_attributes=True
+            ).model_dump(mode="json"),
+            "created": result.created.model_dump(mode="json"),
+        }
     if name == "patch_design_artifacts":
         return patch_artifacts(db, actor, data)
     if name in {"create_design_collection", "update_design_collection"}:

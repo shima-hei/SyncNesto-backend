@@ -5,14 +5,28 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.design_content import ArtifactKind, json_size, validate_document_tree
+from app.schemas.design_content import (
+    ArtifactKind,
+    ScreenKind,
+    json_size,
+    validate_document_tree,
+)
+from app.schemas.design_review_request import DesignReviewCreate, DesignReviewDecision
 from app.schemas.design_workspace import (
     CollectionInput,
     CollectionKind,
     DesignImpactUpdate,
+    MembershipUpdate,
+    ScreenEdgePlacementUpdate,
 )
 from app.schemas.mcp_tools import PageInput, ToolInput, WriteInput
-from app.schemas.specification import SpecificationCreate, SpecificationUpdate
+from app.schemas.screen_design_v3 import ApiMergeApply, RelatedDraftCreate
+from app.schemas.specification import (
+    SpecificationCommentCreate,
+    SpecificationCommentUpdate,
+    SpecificationCreate,
+    SpecificationUpdate,
+)
 
 
 class DesignListInput(PageInput):
@@ -30,7 +44,69 @@ class DesignDiagramInput(PageInput):
     group_id: UUID | None = None
     collection_id: UUID | None = None
     include_references: bool = False
+    screen_id: int | None = Field(default=None, ge=1)
+    screen_kind: ScreenKind | None = None
     namespace: str = Field(default="", max_length=63)
+
+
+class DesignApiSearchInput(PageInput):
+    q: str = Field(default="", max_length=200)
+    group_id: UUID | None = None
+    maturity: Literal["all", "provisional", "contract"] = "all"
+
+
+class DesignApiUsesInput(PageInput):
+    api_id: int = Field(ge=1)
+
+
+class DesignSharedLayoutUsesInput(PageInput):
+    layout_id: int = Field(ge=1)
+
+
+class DesignApiMergePreviewInput(ToolInput):
+    source_id: int = Field(ge=1)
+    target_id: int = Field(ge=1)
+
+
+class DesignApiMergeApplyInput(WriteInput):
+    data: ApiMergeApply
+
+
+class DesignRelatedDraftInput(WriteInput):
+    data: RelatedDraftCreate
+
+
+class DesignEdgePlacementInput(WriteInput):
+    data: ScreenEdgePlacementUpdate
+
+
+class DesignMembershipsInput(WriteInput):
+    design_id: int = Field(ge=1)
+    data: MembershipUpdate
+
+
+class DesignReviewCreateInput(WriteInput):
+    data: DesignReviewCreate
+
+
+class DesignReviewDecisionInput(WriteInput):
+    request_id: UUID
+    data: DesignReviewDecision
+
+
+class DesignCommentListInput(PageInput):
+    design_id: int = Field(ge=1)
+
+
+class DesignCommentCreateInput(WriteInput):
+    design_id: int = Field(ge=1)
+    data: SpecificationCommentCreate
+
+
+class DesignCommentUpdateInput(WriteInput):
+    design_id: int = Field(ge=1)
+    comment_id: int = Field(ge=1)
+    data: SpecificationCommentUpdate
 
 
 class DesignArtifactInput(ToolInput):
@@ -57,11 +133,16 @@ class DesignArtifactUpdate(WriteInput):
 DesignItemSection = Literal[
     "fields",
     "actions",
+    "steps",
+    "api_use_items",
     "states",
     "transitions",
     "artboards",
     "components",
     "mockups",
+    "layout_images",
+    "annotations",
+    "shared_layouts",
     "request_fields",
     "response_fields",
     "responses",
@@ -85,8 +166,12 @@ class DesignItemsInput(PageInput):
 
     @model_validator(mode="after")
     def validate_parent(self):
-        if (self.section == "components") != (self.parent_id is not None):
-            raise ValueError("componentsだけにアートボードIDを指定してください")
+        if (self.section in {"components", "steps", "api_use_items"}) != (
+            self.parent_id is not None
+        ):
+            raise ValueError(
+                "レイヤーにはアートボード、処理にはイベント、要求項目には処理のIDを指定してください"
+            )
         return self
 
 
@@ -102,8 +187,12 @@ class DesignItemEdit(BaseModel):
 
     @model_validator(mode="after")
     def validate_edit(self):
-        if (self.section == "components") != (self.parent_id is not None):
-            raise ValueError("componentsだけにアートボードIDを指定してください")
+        if (self.section in {"components", "steps", "api_use_items"}) != (
+            self.parent_id is not None
+        ):
+            raise ValueError(
+                "レイヤーにはアートボード、処理にはイベント、要求項目には処理のIDを指定してください"
+            )
         if "id" in self.values or (self.mode == "remove" and self.values):
             raise ValueError("項目IDは変更できません。削除には値を指定しないでください")
         return self

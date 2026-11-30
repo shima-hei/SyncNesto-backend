@@ -1,11 +1,14 @@
 """同一案件の設計対象を図・一覧・概要に組み立てる。"""
 
+import re
 from collections import defaultdict
 from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session, load_only
+from sqlalchemy.sql.expression import cast as sql_cast
 
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.design_workspace import (
@@ -13,6 +16,7 @@ from app.models.design_workspace import (
     DesignImpactDecision,
     DesignMembership,
     DesignPlacement,
+    ScreenEdgePlacement,
 )
 from app.models.project import Project
 from app.models.specification import (
@@ -23,7 +27,7 @@ from app.models.specification import (
 )
 from app.models.user import User
 from app.repositories.specification import SUMMARY_COLUMNS
-from app.schemas.design_content import ArtifactKind
+from app.schemas.design_content import ArtifactKind, ScreenKind
 from app.schemas.design_workspace import (
     CollectionInput,
     CollectionKind,
@@ -36,19 +40,39 @@ from app.schemas.design_workspace import (
     MembershipUpdate,
     PlacementRead,
     PlacementUpdate,
+    ScreenEdgePlacementRead,
+    ScreenEdgePlacementUpdate,
 )
 from app.schemas.specification import SpecificationListItem
 from app.services.conflict import raise_if_version_conflict
+from app.services.design_mockup import MockupParser
 from app.services.specification import SpecificationService
 
+SCREEN_UNLINKED_BUTTONS = (
+    '$.artboards[*].components[*] ? (@.kind == "button" && '
+    "(!exists(@.event_id) || @.event_id == null))"
+)
 
-def lock_project(db: Session, project_id: int) -> None:
+
+def lock_project(
+    db: Session, project_id: int, *, allow_references: bool = False
+) -> None:
     """配置とグループ階層の変更を直列化する。"""
     if (
-        db.scalar(select(Project.id).where(Project.id == project_id).with_for_update())
+        db.scalar(
+            select(Project.id)
+            .where(Project.id == project_id)
+            .with_for_update(key_share=allow_references)
+        )
         is None
     ):
         raise NotFoundError("案件が見つかりません")
+
+
+def diagram_view_key(group_id: UUID | None, screen_id: int | None) -> str:
+    if group_id is not None and screen_id is not None:
+        raise BadRequestError("機能別と画面別の図は同時に指定できません")
+    return f"screen:{screen_id}" if screen_id else str(group_id) if group_id else "all"
 
 
 def collection(
@@ -100,6 +124,8 @@ class DesignWorkspaceService:
         )
         if kind is not None:
             query = query.where(DesignCollection.kind == kind)
+        else:
+            query = query.where(DesignCollection.kind != "screen_audience")
         return list(
             db.scalars(query.order_by(DesignCollection.name, DesignCollection.id)).all()
         )
@@ -132,7 +158,7 @@ class DesignWorkspaceService:
             )
             if (count or 0) >= 200:
                 raise BadRequestError(
-                    "グループ・仕様セット・DBモデルは案件ごとに200件まで登録できます"
+                    "グループ・仕様セット・DBモデル・利用者区分は案件ごとに合計200件まで登録できます"
                 )
             row = DesignCollection(
                 id=uuid4(), project_id=project_id, kind=data.kind, version=0
@@ -184,6 +210,8 @@ class DesignWorkspaceService:
         specification_id: int,
         data: MembershipUpdate,
         user: User,
+        *,
+        commit: bool = True,
     ):
         """設計書と所属を同じ版として保存する。"""
         row = self.specifications.get(db, project_id, specification_id, lock=True)
@@ -197,8 +225,9 @@ class DesignWorkspaceService:
         row.version += 1
         row.updated_by = user.id
         self.specifications.repository.revision(db, row, user.id)
-        db.commit()
-        self.specifications.audit(db, row, user.id, "memberships_updated")
+        if commit:
+            db.commit()
+            self.specifications.audit(db, row, user.id, "memberships_updated")
         return row
 
     def place(
@@ -208,7 +237,7 @@ class DesignWorkspaceService:
         lock_project(db, project_id)
         if data.group_id is not None:
             collection(db, project_id, data.group_id, "group")
-        view_key = str(data.group_id) if data.group_id is not None else "all"
+        view_key = diagram_view_key(data.group_id, data.screen_id)
         ids = {item.specification_id for item in data.placements}
         actual = set(
             db.scalars(
@@ -216,12 +245,30 @@ class DesignWorkspaceService:
                     Specification.id.in_(ids),
                     Specification.project_id == project_id,
                     Specification.deleted_at.is_(None),
-                    Specification.kind.in_(["screen", "database"]),
+                    Specification.kind.in_(
+                        ["screen"] if data.screen_id else ["screen", "database"]
+                    ),
                 )
             )
         )
         if len(ids) != len(data.placements) or ids != actual:
             raise BadRequestError("図に配置できる設計を重複なく選択してください")
+        if data.screen_id is not None:
+            graph = self.diagram(
+                db,
+                project_id,
+                "screen",
+                None,
+                "",
+                1,
+                1,
+                include_references=True,
+                screen_id=data.screen_id,
+            )
+            if not ids <= {node.id for node in graph.nodes}:
+                raise BadRequestError(
+                    "選択した画面の図に配置できる設計を指定してください"
+                )
 
         rows = {
             row.specification_id: row
@@ -255,6 +302,70 @@ class DesignWorkspaceService:
             row.version += 1
             result.append(PlacementRead.model_validate(row))
         db.commit()
+        return result
+
+    def place_screen_edge(
+        self,
+        db: Session,
+        project_id: int,
+        data: ScreenEdgePlacementUpdate,
+        *,
+        commit: bool = True,
+    ) -> ScreenEdgePlacementRead:
+        """遷移の実体と図のスコープを確認し、経路だけを更新する。"""
+        view_key = diagram_view_key(data.group_id, data.screen_id)
+        lock_project(db, project_id)
+        source = self.specifications.get(db, project_id, data.source_id, lock=True)
+        transition = next(
+            (
+                item
+                for item in source.content.get("transitions", [])
+                if item["id"] == str(data.transition_id)
+            ),
+            None,
+        )
+        if source.kind != "screen" or transition is None:
+            raise NotFoundError("画面遷移が見つかりません")
+        target = self.specifications.get(db, project_id, transition["target_id"])
+        if target.kind != "screen":
+            raise NotFoundError("画面遷移が見つかりません")
+        endpoint_ids = {source.id, target.id}
+        if data.screen_id is not None and data.screen_id not in endpoint_ids:
+            raise BadRequestError("この画面の図に含まれる遷移を指定してください")
+        if data.group_id is not None:
+            collection(db, project_id, data.group_id, "group")
+            if not db.scalar(
+                select(DesignMembership.specification_id)
+                .where(
+                    DesignMembership.project_id == project_id,
+                    DesignMembership.group_id == data.group_id,
+                    DesignMembership.specification_id.in_(endpoint_ids),
+                )
+                .limit(1)
+            ):
+                raise BadRequestError("この機能の図に含まれる遷移を指定してください")
+        key = (project_id, view_key, source.id, data.transition_id)
+        row = db.get(ScreenEdgePlacement, key)
+        current = ScreenEdgePlacementRead.model_validate(row) if row else None
+        raise_if_version_conflict(
+            current_version=current.version if current else 0,
+            requested_version=data.version,
+            current=current.model_dump(mode="json") if current else {},
+        )
+        if row is None:
+            row = ScreenEdgePlacement(
+                project_id=project_id,
+                view_key=view_key,
+                source_id=source.id,
+                transition_id=data.transition_id,
+                version=0,
+            )
+            db.add(row)
+        row.route = data.route.model_dump(mode="json") if data.route else None
+        row.version += 1
+        result = ScreenEdgePlacementRead.model_validate(row)
+        if commit:
+            db.commit()
         return result
 
     def overview(
@@ -301,6 +412,27 @@ class DesignWorkspaceService:
             .exists()
         )
         unresolved = db.scalars(attention.where(open_comments)).all()
+        screen_attention = attention.where(Specification.kind == "screen")
+        undefined = db.scalars(
+            screen_attention.where(
+                func.jsonb_path_exists(
+                    Specification.content,
+                    sql_cast(SCREEN_UNLINKED_BUTTONS, JSONPATH),
+                )
+            )
+        ).all()
+        unmapped = db.scalars(
+            screen_attention.where(
+                func.jsonb_path_exists(
+                    Specification.content,
+                    sql_cast(
+                        "$.actions[*].steps[*].api_use.items[*] ? "
+                        '(!exists(@.contract_path) || @.contract_path == "")',
+                        JSONPATH,
+                    ),
+                )
+            )
+        ).all()
         decisions = select(DesignImpactDecision.key).where(
             DesignImpactDecision.project_id == project_id,
             DesignImpactDecision.specification_id == Specification.id,
@@ -377,6 +509,12 @@ class DesignWorkspaceService:
             impact_candidates=[
                 SpecificationListItem.model_validate(row) for row in impact
             ],
+            undefined_operations=[
+                SpecificationListItem.model_validate(row) for row in undefined
+            ],
+            unmapped_requirements=[
+                SpecificationListItem.model_validate(row) for row in unmapped
+            ],
             groups=[
                 CollectionRead.model_validate(group)
                 for group in self.collections(db, project_id, "group")
@@ -398,8 +536,14 @@ class DesignWorkspaceService:
         collection_id: UUID | None = None,
         include_references: bool = False,
         namespace: str = "",
+        screen_id: int | None = None,
+        screen_kind: ScreenKind | None = None,
+        thumbnails: bool = False,
     ) -> DesignDiagram:
         """設計書から画面遷移・外部キーを投影し、配置と統合する。"""
+        view_key = diagram_view_key(group_id, screen_id)
+        if screen_id is not None and kind != "screen":
+            raise BadRequestError("画面別の図には画面設計を指定してください")
         if group_id is not None:
             collection(db, project_id, group_id, "group")
         if collection_id is not None:
@@ -443,7 +587,42 @@ class DesignWorkspaceService:
             Specification.deleted_at.is_(None),
             Specification.kind == kind,
         )
+        if kind == "screen" and thumbnails:
+            reference = Specification.content["representative_preview"]
+            projection = projection.add_columns(
+                Specification.content["artboards"].label("thumbnail_boards"),
+                reference.label("thumbnail_ref"),
+                case(
+                    (
+                        reference["kind"].as_string() == "html",
+                        func.left(
+                            func.jsonb_extract_path_text(
+                                func.jsonb_path_query_first(
+                                    Specification.content,
+                                    sql_cast(
+                                        "$.mockups[*] ? (@.id == $target)", JSONPATH
+                                    ),
+                                    func.jsonb_build_object(
+                                        "target", reference["target_id"]
+                                    ),
+                                ),
+                                "html",
+                            ),
+                            2048,
+                        ),
+                    )
+                ).label("thumbnail_markup"),
+            )
         requested = projection
+        if screen_id is not None:
+            requested = requested.where(Specification.id == screen_id)
+            include_references = True
+        if screen_kind is not None:
+            if kind != "screen":
+                raise BadRequestError("画面種別は画面設計に指定してください")
+            requested = requested.where(
+                Specification.content["screen_kind"].as_string() == screen_kind
+            )
         if group_id is not None:
             requested = requested.where(
                 Specification.id.in_(
@@ -545,10 +724,25 @@ class DesignWorkspaceService:
                 select(DesignPlacement).where(
                     DesignPlacement.project_id == project_id,
                     DesignPlacement.specification_id.in_(ids),
-                    DesignPlacement.view_key == (str(group_id) if group_id else "all"),
+                    DesignPlacement.view_key == view_key,
                 )
             )
         }
+        routes = {}
+        if kind == "screen" and ids:
+            routes = {
+                (
+                    row.source_id,
+                    row.transition_id,
+                ): ScreenEdgePlacementRead.model_validate(row)
+                for row in db.scalars(
+                    select(ScreenEdgePlacement).where(
+                        ScreenEdgePlacement.project_id == project_id,
+                        ScreenEdgePlacement.view_key == view_key,
+                        ScreenEdgePlacement.source_id.in_(ids),
+                    )
+                )
+            }
 
         nodes: list[DesignNode] = []
         edges: list[DesignEdge] = []
@@ -584,6 +778,17 @@ class DesignWorkspaceService:
                         "tags": [
                             tag for tag in (row["tags"] or []) if isinstance(tag, str)
                         ][:20],
+                        "thumbnail": _screen_thumbnail(row)
+                        if kind == "screen" and thumbnails
+                        else [],
+                        "thumbnail_html": kind == "screen"
+                        and thumbnails
+                        and (row["thumbnail_ref"] or {}).get("kind") == "html",
+                        "thumbnail_image_id": row["thumbnail_ref"]["target_id"]
+                        if kind == "screen"
+                        and thumbnails
+                        and (row["thumbnail_ref"] or {}).get("kind") == "image"
+                        else None,
                     }
                 )
             )
@@ -607,6 +812,11 @@ class DesignWorkspaceService:
                             if kind == "screen"
                             else "foreign_key",
                             condition=item.get("condition", ""),
+                            mode=item.get("mode") if kind == "screen" else None,
+                            common=kind == "screen" and row["subtype"] == "layout",
+                            route_placement=routes.get((source, UUID(str(item["id"]))))
+                            if kind == "screen"
+                            else None,
                         )
                     )
         return DesignDiagram(
@@ -630,3 +840,70 @@ class DesignWorkspaceService:
         name = item["physical_name"] or item["name"]
         nullability = "" if item["nullable"] else " · NOT NULL"
         return f"{name}  {item['data_type']}{nullability}"
+
+
+def _screen_thumbnail(row) -> list[dict]:
+    """代表ワイヤーフレームの配置、またはHTMLの要素を縮約する。"""
+    boards = row["thumbnail_boards"] or []
+    reference = row["thumbnail_ref"]
+    if reference and reference.get("kind") == "html":
+        parser = MockupParser()
+        parser.feed(row["thumbnail_markup"] or "")
+        parser.close()
+        tags = re.findall(
+            r"<(h[1-6]|header|nav|p|img|table|button|input|select|textarea)\b",
+            "".join(parser.output),
+        )[:7]
+        return [
+            dict(
+                x=0.08,
+                y=0.07 + index * 0.13,
+                width=0.5 if tag in {"h1", "h2", "button"} else 0.84,
+                height=0.08,
+                kind="heading" if tag.startswith("h") else tag,
+            )
+            for index, tag in enumerate(tags)
+        ]
+    if (reference and reference.get("kind") != "wireframe") or not boards:
+        return []
+    board = (
+        next(
+            (
+                entry
+                for entry in boards
+                if entry.get("id") == reference.get("target_id")
+            ),
+            None,
+        )
+        if reference
+        else boards[0]
+    )
+    if board is None:
+        return []
+    width = board.get("width", 1024)
+    height = board.get("height", 650)
+    items = [
+        item
+        for item in board.get("components", [])
+        if not item.get("hidden") and not item.get("parent_id")
+    ][:8]
+    result = []
+    for index, item in enumerate(items):
+        x = item.get("x", 0) if board.get("layout", "free") == "free" else 10
+        y = (
+            item.get("y", 0)
+            if board.get("layout", "free") == "free"
+            else 10 + index * 60
+        )
+        if x >= width or y >= height:
+            continue
+        result.append(
+            dict(
+                x=x / width,
+                y=y / height,
+                width=min(item.get("width", 160), width - x) / width,
+                height=min(item.get("height", 40), height - y) / height,
+                kind=item.get("kind", "text"),
+            )
+        )
+    return result

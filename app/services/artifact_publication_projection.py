@@ -18,6 +18,7 @@ from app.schemas.artifact_publication import (
     PublicTestDesignGraph,
 )
 from app.schemas.design_content import DatabaseSpecification
+from app.schemas.design_workspace import ScreenEdgeRoute
 from app.schemas.specification import ApiSpecification, ScreenSpecification
 from app.services.artifact_release_snapshot import (
     MAX_SNAPSHOT_BYTES,
@@ -248,7 +249,8 @@ def build_projection(
         if row.node_kind == "requirement_document" and version == "public-preview-v2":
             fields = (*PAYLOAD_FIELDS["requirement_document"], *OBJECTIVE_FIELDS)
         interior = (
-            set(row.payload) & {"design_dependencies", "design_placement"}
+            set(row.payload)
+            & {"design_dependencies", "design_placement", "design_edge_placements"}
             if row.node_kind == "specification"
             else set()
         )
@@ -307,6 +309,24 @@ def build_projection(
                 }
             content.pop("collection_id", None)
             content.pop("mappings", None)
+            content.pop("shared_layouts", None)
+            content.pop("layout_images", None)
+            for state in content.get("states", []):
+                state.pop("audience_id", None)
+            preview = content.get("representative_preview") or {}
+            if "annotations" in content:
+                content["annotations"] = [
+                    item
+                    for item in content["annotations"]
+                    if item.get("target_kind") != "image"
+                    or (
+                        preview.get("kind") == "image"
+                        and item.get("target_id") == preview.get("target_id")
+                    )
+                ]
+            for field in content.get("fields", []):
+                if field.get("options_api_id") not in visible_designs:
+                    field.pop("options_api_id", None)
             for board in content.get("artboards", []):
                 for layer in board.get("components", []):
                     layer.pop("part_pin", None)
@@ -316,6 +336,21 @@ def build_projection(
                     for item in content["transitions"]
                     if item["target_id"] in visible_designs
                 ]
+            transition_ids = {
+                item["id"] for item in content.get("transitions", []) if "id" in item
+            }
+            if "design_edge_placements" in interior:
+                payload["diagram_style"] = "orthogonal"
+                try:
+                    payload["_edge_routes"] = {
+                        item["id"]: ScreenEdgeRoute.model_validate(
+                            item["route"]
+                        ).model_dump(mode="json")
+                        for item in row.payload["design_edge_placements"]
+                        if item["id"] in transition_ids
+                    }
+                except (KeyError, TypeError, ValidationError):
+                    raise invalid_projection() from None
             for key in ("constraints", "relationships"):
                 if key in content:
                     content[key] = [
@@ -331,6 +366,9 @@ def build_projection(
                 for step in steps:
                     if step.get("specification_id") not in visible_designs:
                         step.pop("specification_id", None)
+                        step.pop("api_use", None)
+                    if step.get("transition_id") not in transition_ids:
+                        step.pop("transition_id", None)
         node_id = str(uuid5(identity, str(row.id)))
         id_map[node_id] = str(row.id)
         node = dict(
@@ -350,6 +388,7 @@ def build_projection(
         node["ordinal"] = ordinal
     _add_design_diagram_links(design_nodes)
     for node in nodes:
+        node["payload"].pop("_edge_routes", None)
         node["content_digest"] = digest(node)
     ids = {n["id"] for n in nodes}
     if any(n["parent_id"] and n["parent_id"] not in ids for n in nodes):
@@ -436,6 +475,7 @@ def _add_design_diagram_links(nodes: dict[int, dict]) -> None:
         else:
             continue
         links = []
+        routes = payload.get("_edge_routes", {})
         for relation, entries in groups:
             for item in entries:
                 target = nodes.get(item.get("target_id"))
@@ -449,6 +489,14 @@ def _add_design_diagram_links(nodes: dict[int, dict]) -> None:
                         detail=item.get("condition", "")
                         if relation == "transition"
                         else (item.get("cardinality") or ""),
+                        **(
+                            {
+                                "mode": item.get("mode"),
+                                "route": routes.get(item.get("id")),
+                            }
+                            if relation == "transition" and "diagram_style" in payload
+                            else {}
+                        ),
                     )
                 )
         payload["diagram_links"] = links

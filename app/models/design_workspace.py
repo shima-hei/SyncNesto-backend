@@ -17,7 +17,7 @@ from app.db.base import Base
 
 
 class DesignCollection(Base):
-    """グループ、API仕様セット、DBモデルの案件単位の定義。"""
+    """グループ、API仕様セット、DBモデル、設計上の利用者区分。"""
 
     __tablename__ = "design_collections"
     __table_args__ = (
@@ -30,7 +30,7 @@ class DesignCollection(Base):
             name="fk_design_collections_parent_project",
         ),
         CheckConstraint(
-            "kind IN ('group', 'api_set', 'db_model')",
+            "kind IN ('group', 'api_set', 'db_model', 'screen_audience')",
             name="ck_design_collections_kind",
         ),
     )
@@ -94,6 +94,27 @@ class DesignPlacement(Base):
     y: Mapped[int]
     hidden: Mapped[bool] = mapped_column(Boolean)
     version: Mapped[int] = mapped_column(default=1)
+
+
+class ScreenEdgePlacement(Base):
+    """画面遷移の共有経路を図のスコープごとに保持する。"""
+
+    __tablename__ = "screen_edge_placements"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "source_id"],
+            ["specifications.project_id", "specifications.id"],
+            name="fk_screen_edge_placements_source",
+            ondelete="CASCADE",
+        ),
+    )
+
+    project_id: Mapped[int] = mapped_column(primary_key=True)
+    view_key: Mapped[str] = mapped_column(String(36), primary_key=True)
+    source_id: Mapped[int] = mapped_column(primary_key=True)
+    transition_id: Mapped[UUID] = mapped_column(primary_key=True)
+    route: Mapped[dict | None] = mapped_column(JSONB)
+    version: Mapped[int]
 
 
 class DesignImpactDecision(Base):

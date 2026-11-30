@@ -166,6 +166,7 @@ def snapshot_references(node_kind: str, payload: dict) -> tuple[str, set[UUID]]:
         preview = content.get("representative_preview")
         if preview and preview.get("kind") == "image":
             references.add(UUID(preview["target_id"]))
+        # 代表プレビューで表示する画像だけをゲストの公開範囲へ含める。
         for item in content.get("mockups", []):
             references.update(mockup_image_references(item.get("html", "")))
     return kind, references

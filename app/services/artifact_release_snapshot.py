@@ -252,6 +252,10 @@ class ArtifactSnapshotBuilder:
                     (item for item in frozen["placements"] if item["view"] == "all"),
                     None,
                 )
+            if "edge_placements" in frozen:
+                payload["design_edge_placements"] = [
+                    item for item in frozen["edge_placements"] if item["view"] == "all"
+                ]
         ArtifactSnapshotBuilder._append(
             snapshot, "specification", row, None, position, payload, version=version
         )

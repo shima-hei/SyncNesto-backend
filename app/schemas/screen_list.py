@@ -55,6 +55,8 @@ class ScreenListRow(BaseModel):
     related_apis: list[ScreenListReference]
     related_requirements: list[ScreenListReference]
     assignee: ScreenListMember | None
+    field_count: int = 0
+    pending_count: int = 0
 
 
 class ScreenListRead(BaseModel):

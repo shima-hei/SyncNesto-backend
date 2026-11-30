@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.schemas.design_content import ArtifactKind, json_size, validate_document_tree
 from app.schemas.specification import SpecificationListItem
 
-CollectionKind = Literal["group", "api_set", "db_model"]
+CollectionKind = Literal["group", "api_set", "db_model", "screen_audience"]
 OpenApiComponentKind = Literal[
     "schemas",
     "parameters",
@@ -24,7 +24,7 @@ OpenApiComponentKind = Literal[
 
 
 class CollectionInput(BaseModel):
-    """グループ・仕様セット・DBモデルの設定。"""
+    """グループ・仕様セット・DBモデル・利用者区分の設定。"""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     kind: CollectionKind
@@ -98,7 +98,53 @@ class PlacementUpdate(BaseModel):
     """複数ノードを同一トランザクションで移動する。"""
 
     group_id: UUID | None = None
+    screen_id: int | None = Field(default=None, ge=1)
     placements: list[PlacementInput] = Field(min_length=1, max_length=100)
+
+
+DiagramPort = Literal["top", "right", "bottom", "left"]
+
+
+class DiagramPoint(BaseModel):
+    x: int = Field(ge=0, le=110000)
+    y: int = Field(ge=0, le=110000)
+
+
+class ScreenEdgeRoute(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_port: DiagramPort
+    target_port: DiagramPort
+    points: list[DiagramPoint] = Field(min_length=2, max_length=80)
+
+    @model_validator(mode="after")
+    def validate_segments(self):
+        for a, b in zip(self.points, self.points[1:], strict=False):
+            if (a.x == b.x) == (a.y == b.y):
+                raise ValueError("経路には水平または垂直な線分を指定してください")
+        return self
+
+
+class ScreenEdgePlacementRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    route: ScreenEdgeRoute | None
+    version: int
+
+
+class ScreenEdgePlacementUpdate(ScreenEdgePlacementRead):
+    model_config = ConfigDict(extra="forbid")
+    source_id: int = Field(ge=1)
+    transition_id: UUID
+    group_id: UUID | None = None
+    screen_id: int | None = Field(default=None, ge=1)
+    version: int = Field(ge=0)
+
+
+class ScreenThumbnailLayer(BaseModel):
+    x: float
+    y: float
+    width: float
+    height: float
+    kind: str
 
 
 class DesignNode(SpecificationListItem):
@@ -111,6 +157,13 @@ class DesignNode(SpecificationListItem):
     placement: PlacementRead | None = None
     field_labels: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
+    thumbnail: list[ScreenThumbnailLayer] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    thumbnail_html: bool = Field(default=False, exclude_if=lambda value: not value)
+    thumbnail_image_id: UUID | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DesignEdge(BaseModel):
@@ -122,6 +175,13 @@ class DesignEdge(BaseModel):
     name: str
     kind: Literal["transition", "foreign_key", "logical"]
     condition: str = ""
+    mode: Literal["page", "modal", "drawer", "new_tab", "other"] | None = Field(
+        default=None, exclude_if=lambda value: value in {None, "page"}
+    )
+    common: bool = Field(default=False, exclude_if=lambda value: not value)
+    route_placement: ScreenEdgePlacementRead | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DesignDiagram(BaseModel):
@@ -151,6 +211,8 @@ class DesignOverview(BaseModel):
     pending: list[SpecificationListItem]
     unresolved_reviews: list[SpecificationListItem] = Field(default_factory=list)
     impact_candidates: list[SpecificationListItem] = Field(default_factory=list)
+    undefined_operations: list[SpecificationListItem] = Field(default_factory=list)
+    unmapped_requirements: list[SpecificationListItem] = Field(default_factory=list)
     groups: list[CollectionRead]
     group_counts: dict[str, dict[str, int]]
     linked_requirements: int
@@ -211,12 +273,24 @@ class DesignImpactItem(BaseModel):
     status: Literal["pending", "confirmed", "needs_action"] = "pending"
 
 
+class ScreenDatabaseReference(BaseModel):
+    """画面から呼ぶAPIと、そのAPIが参照するデータベース設計。"""
+
+    api_id: int
+    api_title: str
+    database_id: int
+    database_title: str
+
+
 class DesignImpactRead(BaseModel):
     """比較元と現在版を明示した変更影響。"""
 
     source_version: int
     base_version: int | None
     items: list[DesignImpactItem]
+    database_uses: list[ScreenDatabaseReference] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 class DesignImpactUpdate(BaseModel):

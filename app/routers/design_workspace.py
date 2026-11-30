@@ -1,13 +1,13 @@
 """設計ワークスペースの案件内API。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Query
 
 from app.core.exceptions import ForbiddenError
 from app.routers.specifications import Creator, Db, Editor, Reader
-from app.schemas.design_content import ArtifactKind, HtmlMockup
+from app.schemas.design_content import ArtifactKind, HtmlMockup, ScreenKind
 from app.schemas.design_review_request import (
     DesignReviewCreate,
     DesignReviewDecision,
@@ -31,6 +31,17 @@ from app.schemas.design_workspace import (
     OpenApiUsageRead,
     PlacementRead,
     PlacementUpdate,
+    ScreenEdgePlacementRead,
+    ScreenEdgePlacementUpdate,
+)
+from app.schemas.screen_design_v3 import (
+    ApiCandidates,
+    ApiMergeApply,
+    ApiMergePlan,
+    ApiUses,
+    RelatedDraftCreate,
+    RelatedDraftRead,
+    SharedLayoutUses,
 )
 from app.schemas.screen_list import (
     ScreenListBatch,
@@ -47,11 +58,18 @@ from app.schemas.wireframe_part import (
     WireframePartUpdate,
 )
 from app.services.body_image import stored_mockup_preview
+from app.services.design_api_merge import apply_merge, preview_merge
 from app.services.design_api_usage import usage
 from app.services.design_formats import export_ddl, export_openapi, import_specification
 from app.services.design_impact import analyze_impact, save_impact
 from app.services.design_review_request import DesignReviewService
 from app.services.design_workspace import DesignWorkspaceService
+from app.services.screen_design_v3 import (
+    create_related_draft,
+    read_api_uses,
+    read_shared_layout_uses,
+    search_apis,
+)
 from app.services.screen_list import ScreenListService
 from app.services.wireframe_part import create_part, list_parts, read_part, update_part
 
@@ -188,6 +206,9 @@ def design_diagram(
     group_id: UUID | None = None,
     collection_id: UUID | None = None,
     include_references: bool = False,
+    screen_id: int | None = Query(default=None, ge=1),
+    screen_kind: ScreenKind | None = None,
+    thumbnails: bool = False,
     namespace: str = Query(default="", max_length=63),
     q: str = Query(default="", max_length=200),
     page: int = Query(default=1, ge=1),
@@ -205,6 +226,9 @@ def design_diagram(
         collection_id=collection_id,
         include_references=include_references,
         namespace=namespace,
+        screen_id=screen_id,
+        screen_kind=screen_kind,
+        thumbnails=thumbnails,
     )
 
 
@@ -214,6 +238,71 @@ def update_design_placements(
 ):
     """配置変更をまとめて保存する。"""
     return service.place(db, project_id, data)
+
+
+@router.put("/screen-edge-placement", response_model=ScreenEdgePlacementRead)
+def update_screen_edge_placement(
+    project_id: int, data: ScreenEdgePlacementUpdate, db: Db, user: Editor
+):
+    """遷移仕様を変更せず、共有図の経路を保存する。"""
+    return service.place_screen_edge(db, project_id, data)
+
+
+@router.get("/api-candidates", response_model=ApiCandidates)
+def design_api_candidates(
+    project_id: int,
+    db: Db,
+    user: Reader,
+    q: str = Query(default="", max_length=200),
+    group_id: UUID | None = None,
+    maturity: Literal["all", "provisional", "contract"] = "all",
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+):
+    return search_apis(db, project_id, q, page, page_size, group_id, maturity)
+
+
+@router.get("/api-uses/{api_id}", response_model=ApiUses)
+def design_api_uses(
+    project_id: int,
+    api_id: int,
+    db: Db,
+    user: Reader,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+):
+    return read_api_uses(db, project_id, api_id, page, page_size)
+
+
+@router.get("/api-merges/preview", response_model=ApiMergePlan)
+def preview_design_api_merge(
+    project_id: int, source_id: int, target_id: int, db: Db, user: Editor
+):
+    return preview_merge(db, project_id, source_id, target_id)
+
+
+@router.post("/api-merges", response_model=ApiMergePlan)
+def apply_design_api_merge(project_id: int, data: ApiMergeApply, db: Db, user: Editor):
+    return apply_merge(db, project_id, user, data)
+
+
+@router.get("/shared-layouts/{layout_id}/uses", response_model=SharedLayoutUses)
+def design_shared_layout_uses(
+    project_id: int,
+    layout_id: int,
+    db: Db,
+    user: Reader,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+):
+    return read_shared_layout_uses(db, project_id, layout_id, page, page_size)
+
+
+@router.post("/related-drafts", response_model=RelatedDraftRead, status_code=201)
+def create_related_design_draft(
+    project_id: int, data: RelatedDraftCreate, db: Db, user: Editor, creator: Creator
+):
+    return create_related_draft(db, project_id, user, data)
 
 
 @router.post("/mockup-preview", response_model=MockupPreviewRead)

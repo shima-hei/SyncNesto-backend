@@ -8,6 +8,11 @@ MISSING = object()
 WIREFRAME_AREA = re.compile(
     r"^(content/artboards/[^/]+)/area/([0-9]{1,4})/([0-9]{1,4})/([0-9]{1,4})/([0-9]{1,4})$"
 )
+LAYOUT_ANNOTATION = re.compile(r"^content/annotations/[^/]+$")
+REVIEW_ITEM = re.compile(
+    r"^content/(?:(states|mappings|transitions)/[^/]+"
+    r"|actions/[^/]+/steps/[^/]+/api_use/items/[^/]+)$"
+)
 
 
 def design_value(row, path: str):
@@ -68,7 +73,26 @@ def design_field(row, path: str) -> str | None:
 
 
 def review_snapshot(row, path: str) -> str | None:
-    """アートボード上の領域を検証し、対象版と照合できる指摘値を返す。"""
+    """レイアウト上の領域を検証し、対象版と照合できる指摘値を返す。"""
+    if LAYOUT_ANNOTATION.fullmatch(path):
+        annotation = design_value(row, path)
+        if not isinstance(annotation, dict):
+            return None
+        body = json.dumps(annotation, ensure_ascii=False, sort_keys=True).encode()
+        return f"{annotation['target_kind']}の注釈\n{sha256(body).hexdigest()}"
+    if item := REVIEW_ITEM.fullmatch(path):
+        value = design_value(row, path)
+        if not isinstance(value, dict):
+            return None
+        label = {
+            "states": "状態・権限",
+            "mappings": "対応・変換",
+            "transitions": "画面遷移",
+            None: "API利用要求",
+        }[item[1]]
+        name = value.get("name") or value.get("audience") or ""
+        body = json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
+        return f"{label} {name}\n{sha256(body).hexdigest()}"
     area = WIREFRAME_AREA.fullmatch(path)
     if area is None:
         return design_field(row, path)

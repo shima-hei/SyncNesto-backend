@@ -144,6 +144,108 @@ def test_approved_design_history_publishes_only_matching_dependency_versions(
     assert client.post(context["base"] + "/preview", json=stale).status_code == 409
 
 
+def test_screen_v3_projection_excludes_private_api_and_routes(client, context):
+    project = f"/projects/{context['project'].id}"
+    specs = f"{project}/specifications"
+    workspace = f"{project}/design-workspace"
+
+    def post(title, **content):
+        response = client.post(
+            specs,
+            json={"title": title, "summary": "公開互換性の確認", "content": content},
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    def approve(row):
+        response = client.patch(
+            f"{specs}/{row['id']}/status",
+            json={"version": row["version"], "status": "approved"},
+        )
+        assert response.status_code == 200, response.text
+        return {
+            "kind": "specification",
+            "id": row["id"],
+            "version": response.json()["version"],
+        }
+
+    visible = approve(post("公開先", type="screen", route="/shown"))
+    hidden = post("内部画面", type="screen", route="/hidden")
+    private = post("内部API", type="api", method=None, provisional=True)
+    keep, exclude = (str(uuid4()) for _ in range(2))
+    transition = {
+        "id": keep,
+        "name": "公開遷移",
+        "target_id": visible["id"],
+        "mode": "drawer",
+    }
+    origin = post(
+        "公開元",
+        type="screen",
+        route="/origin",
+        transitions=[
+            transition,
+            {"id": exclude, "name": "内部遷移", "target_id": hidden["id"]},
+        ],
+        actions=[
+            {
+                "name": "準備",
+                "steps": [
+                    {
+                        "kind": "api",
+                        "specification_id": private["id"],
+                        "api_use": {
+                            "name": "公開しない利用目的",
+                            "items": [{"direction": "input", "name": "公開しない要求"}],
+                        },
+                    },
+                    {"kind": "transition", "transition_id": exclude},
+                ],
+            }
+        ],
+    )
+    route = {
+        "source_port": "right",
+        "target_port": "left",
+        "points": [{"x": 250, "y": 80}, {"x": 270, "y": 80}, {"x": 270, "y": 100}],
+    }
+    for path in (keep, exclude):
+        response = client.put(
+            f"{workspace}/screen-edge-placement",
+            json={
+                "source_id": origin["id"],
+                "transition_id": path,
+                "version": 0,
+                "route": route,
+            },
+        )
+        assert response.status_code == 200, response.text
+    release, _ = save(
+        client, context, {"source": approve(origin), "included_sources": [visible]}
+    )
+    publication, _ = create(client, context, release)
+    first, _ = nodes(client, publication_base(context), publication["content"]["id"])
+    payload = first["payload"]
+    assert payload["diagram_style"] == "orthogonal"
+    assert (
+        len(payload["diagram_links"]) == 1
+        and payload["diagram_links"][0]["route"] == route
+    )
+    assert payload["diagram_links"][0]["mode"] == "drawer"
+    assert "_edge_routes" not in payload and "design_edge_placements" not in payload
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert all(
+        value not in serialized
+        for value in (
+            exclude,
+            "内部画面",
+            "内部API",
+            "公開しない利用目的",
+            "公開しない要求",
+        )
+    )
+
+
 def nodes(client, base, identity, size=1):
     """全ページを取得し、ordinalと個別hashを検証する。"""
     result, cursor = [], None

@@ -9,6 +9,7 @@ from app.models.design_workspace import (
     DesignCollection,
     DesignMembership,
     DesignPlacement,
+    ScreenEdgePlacement,
 )
 from app.models.document import ProjectDocument
 from app.models.requirement import Requirement, RequirementDocument
@@ -57,6 +58,29 @@ SUMMARY_COLUMNS = (
     Specification.version,
     Specification.updated_at,
 )
+
+
+def pending_screen_api_counts(
+    dependencies: list[dict] | None, actions: list[dict] | None
+) -> tuple[int, int]:
+    api_versions = {
+        item["id"]: item["version"]
+        for item in dependencies or []
+        if item.get("kind") == "api"
+    }
+    pending = sum(
+        (item.get("api_contract") or {}).get("defined") is False
+        for item in dependencies or []
+    )
+    unmapped = sum(
+        not item.get("contract_path")
+        or item.get("contract_version")
+        != api_versions.get(step.get("specification_id"))
+        for action in actions or []
+        for step in action.get("steps", [])
+        for item in (step.get("api_use") or {}).get("items", [])
+    )
+    return pending, unmapped
 
 
 class SpecificationRepository:
@@ -110,12 +134,30 @@ class SpecificationRepository:
         actor_id: int,
         *,
         reviewed: dict | None = None,
+        pending_api_acknowledged: bool = False,
     ):
         """本文の版を追加し、承認ではレビュー版の参照を固定する。"""
         db.flush()
         snapshot = SpecificationRead.model_validate(row).model_dump(mode="json")
+        if (
+            pending_api_acknowledged
+            and reviewed is not None
+            and any(
+                pending_screen_api_counts(
+                    reviewed.get("dependencies"),
+                    reviewed.get("content", {}).get("actions"),
+                )
+            )
+        ):
+            snapshot["pending_api_acknowledged"] = True
         if reviewed is not None:
-            for key in ("groups", "placements", "collection", "dependencies"):
+            for key in (
+                "groups",
+                "placements",
+                "collection",
+                "dependencies",
+                "edge_placements",
+            ):
                 if key in reviewed:
                     snapshot[key] = reviewed[key]
         elif row.status in {"in_review", "approved"}:
@@ -142,6 +184,36 @@ class SpecificationRepository:
                 {**item, "placements": placements.get(item["id"], [])}
                 for item in dependencies
             ]
+            if row.kind == "screen":
+                transition_ids = [
+                    UUID(item["id"]) for item in row.content.get("transitions", [])
+                ]
+                saved_routes = (
+                    db.scalars(
+                        select(ScreenEdgePlacement)
+                        .where(
+                            ScreenEdgePlacement.project_id == row.project_id,
+                            ScreenEdgePlacement.source_id == row.id,
+                            ScreenEdgePlacement.transition_id.in_(transition_ids),
+                        )
+                        .order_by(
+                            ScreenEdgePlacement.view_key,
+                            ScreenEdgePlacement.transition_id,
+                        )
+                    )
+                    if transition_ids
+                    else []
+                )
+                snapshot["edge_placements"] = [
+                    {
+                        "view": value.view_key,
+                        "id": str(value.transition_id),
+                        "route": value.route,
+                        "version": value.version,
+                    }
+                    for value in saved_routes
+                    if value.route is not None
+                ]
             collection_id = row.content.get("collection_id")
             if collection_id is not None:
                 collection = db.scalar(
@@ -184,6 +256,16 @@ class SpecificationRepository:
             for step in flow
             if step.get("specification_id") is not None
         )
+        targets.update(
+            item["options_api_id"]
+            for item in content.get("fields", [])
+            if item.get("options_api_id") is not None
+        )
+        pins = {
+            item["target_id"]: item["version"]
+            for item in content.get("shared_layouts", [])
+        }
+        targets.update(pins)
         links = select(SpecificationLink.related_specification_id).where(
             SpecificationLink.specification_id == row.id,
             SpecificationLink.related_specification_id.is_not(None),
@@ -197,6 +279,15 @@ class SpecificationRepository:
                 table.title,
                 table.content["route"].as_string().label("route"),
                 table.content["path"].as_string().label("path"),
+                table.content["method"].as_string().label("method"),
+                table.content["operation"]["operationId"]
+                .as_string()
+                .label("operation_id"),
+                table.content["operation"]
+                .as_string()
+                .is_not(None)
+                .label("has_operation"),
+                table.content["provisional"].as_boolean().label("provisional"),
                 table.content["physical_name"].as_string().label("physical_name"),
             )
             .where(
@@ -210,10 +301,26 @@ class SpecificationRepository:
         return [
             {
                 "id": item.id,
-                "version": item.version,
+                "version": pins.get(item.id, item.version),
                 "kind": item.kind,
                 "title": item.title,
                 "identifier": item.route or item.path or item.physical_name or "",
+                **(
+                    {
+                        "api_contract": {
+                            "method": item.method,
+                            "path": item.path,
+                            "operation_id": item.operation_id,
+                            "defined": bool(
+                                item.method
+                                and item.path
+                                and (item.has_operation or not item.provisional)
+                            ),
+                        }
+                    }
+                    if item.kind == "api" and row.kind == "screen"
+                    else {}
+                ),
             }
             for item in candidates
         ]

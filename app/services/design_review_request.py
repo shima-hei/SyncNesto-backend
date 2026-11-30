@@ -18,9 +18,10 @@ from app.models.design_review_request import (
     DesignReviewRequest,
     DesignReviewRequestTarget,
 )
-from app.models.specification import Specification
+from app.models.specification import Specification, SpecificationRevision
 from app.models.user import User
 from app.repositories.fixed_approval import FixedApprovalRepository
+from app.repositories.specification import pending_screen_api_counts
 from app.schemas.design_review_request import (
     DesignReviewCreate,
     DesignReviewDecision,
@@ -53,13 +54,28 @@ class DesignReviewService:
         if not identifiers:
             return []
         item = DesignReviewRequestTarget
+        revision = SpecificationRevision
         targets: dict[UUID, list[DesignReviewTargetRead]] = defaultdict(list)
-        for row in db.scalars(
-            select(item)
+        for row, dependencies, actions in db.execute(
+            select(
+                item,
+                revision.snapshot["dependencies"],
+                revision.snapshot["content"]["actions"],
+            )
+            .outerjoin(
+                revision,
+                (item.kind == "screen")
+                & (revision.specification_id == item.specification_id)
+                & (revision.number == item.version),
+            )
             .where(item.project_id == project_id, item.request_id.in_(identifiers))
             .order_by(item.specification_id)
         ):
-            targets[row.request_id].append(DesignReviewTargetRead.model_validate(row))
+            target = DesignReviewTargetRead.model_validate(row)
+            target.pending_api_count, target.unmapped_requirement_count = (
+                pending_screen_api_counts(dependencies, actions)
+            )
+            targets[row.request_id].append(target)
         user_ids = {
             user_id
             for row in requests
@@ -137,7 +153,13 @@ class DesignReviewService:
         return locked
 
     def create(
-        self, db: Session, project_id: int, actor: User, data: DesignReviewCreate
+        self,
+        db: Session,
+        project_id: int,
+        actor: User,
+        data: DesignReviewCreate,
+        *,
+        commit: bool = True,
     ):
         signature = digest(data.model_dump(mode="json"))
         lock_project(db, project_id)
@@ -213,8 +235,11 @@ class DesignReviewService:
                     kind=row.kind,
                 )
             )
-        db.commit()
-        self._audit(db, batch, actor, "created")
+        if commit:
+            db.commit()
+            self._audit(db, batch, actor, "created")
+        else:
+            db.flush()
         return self._present(db, project_id, actor, [batch])[0]
 
     def decide(
@@ -224,6 +249,8 @@ class DesignReviewService:
         request_id: UUID,
         actor: User,
         data: DesignReviewDecision,
+        *,
+        commit: bool = True,
     ):
         request = DesignReviewRequest
         batch = db.scalar(
@@ -271,11 +298,20 @@ class DesignReviewService:
             rows = self._targets(db, project_id, refs)
             if data.status != "reviewed":
                 for row in rows:
-                    self.specifications.stage_status(db, row, data.status, actor)
+                    self.specifications.stage_status(
+                        db,
+                        row,
+                        data.status,
+                        actor,
+                        pending_api_acknowledged=data.pending_api_acknowledged,
+                    )
         batch.status = data.status
         batch.decision_note = data.note
         batch.decided_at = datetime.now(UTC)
         batch.decided_by = actor.id
-        db.commit()
-        self._audit(db, batch, actor, data.status)
+        if commit:
+            db.commit()
+            self._audit(db, batch, actor, data.status)
+        else:
+            db.flush()
         return self._present(db, project_id, actor, [batch])[0]

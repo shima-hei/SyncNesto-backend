@@ -105,6 +105,10 @@ OWNERS = {
         ("project_id", "projects", "id"),
         ("specification_id", "specifications", "id"),
     ],
+    "screen_edge_placements": [
+        ("project_id", "projects", "id"),
+        ("source_id", "specifications", "id"),
+    ],
     "specifications": [("project_id", "projects", "id")],
     "screen_list_edit_receipts": [("project_id", "projects", "id")],
     "specification_revisions": [("specification_id", "specifications", "id")],

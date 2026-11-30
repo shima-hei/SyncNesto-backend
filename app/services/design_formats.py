@@ -262,6 +262,9 @@ def export_openapi(
         if raw["type"] != "api":
             raise BadRequestError("API設計を指定してください")
         content = ApiSpecification.model_validate(raw)
+        if content.provisional and content.operation is None:
+            warnings.append(f"{title}: 正式契約が未定義のため出力から除外")
+            continue
         if not content.path.strip() or content.method is None:
             warnings.append(f"{title}: メソッドまたはパスが未確定のため出力から除外")
             continue

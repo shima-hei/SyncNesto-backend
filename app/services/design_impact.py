@@ -15,9 +15,11 @@ from app.schemas.design_workspace import (
     DesignImpactItem,
     DesignImpactRead,
     DesignImpactUpdate,
+    ScreenDatabaseReference,
 )
 from app.services.design_impact_checks import mapping_change
 from app.services.design_impact_shared import shared_changes
+from app.services.design_paths import MISSING, design_value
 from app.services.specification import SpecificationService
 
 SPECIFICATIONS = SpecificationService()
@@ -82,6 +84,8 @@ def _dependent_designs(db: Session, row: Specification):
                 *conditions,
                 document["processing_steps"].contains(step),
                 document["actions"].contains([{"steps": step}]),
+                document["fields"].contains([{"options_api_id": row.id}]),
+                document["shared_layouts"].contains(referenced),
             ),
         )
         .order_by(Specification.id)
@@ -91,7 +95,7 @@ def _dependent_designs(db: Session, row: Specification):
 def _reference_impact(source: Specification, other: Specification):
     own = source.content
     content = other.content
-    related_keys = ("constraints", "relationships", "transitions")
+    related_keys = ("constraints", "relationships", "transitions", "shared_layouts")
     relations = [
         item
         for kind in related_keys
@@ -107,7 +111,10 @@ def _reference_impact(source: Specification, other: Specification):
         for step in steps
         if step.get("specification_id") == source.id
     ]
-    if not relations and not processes:
+    option = any(
+        item.get("options_api_id") == source.id for item in content.get("fields", [])
+    )
+    if not relations and not processes and not option:
         return None
     columns = {item["id"] for item in own.get("columns", [])}
     missing = any(
@@ -129,6 +136,126 @@ def _reference_impact(source: Specification, other: Specification):
         target_version=other.version,
         detail=detail,
     )
+
+
+def _use_impacts(before, source: Specification, other: Specification):
+    if source.kind != "api" or other.kind != "screen":
+        return
+    current = source.content
+    prior = before.content
+    if all(
+        prior.get(key) == current.get(key)
+        for key in ("path", "method", "operation", "provisional")
+    ):
+        return
+    for event in other.content.get("actions", []):
+        for step in event.get("steps", []):
+            if step.get("kind") != "api" or step.get("specification_id") != source.id:
+                continue
+            use = step.get("api_use") or {}
+            for item in use.get("items", []):
+                path = item.get("contract_path")
+                if not path:
+                    detail, level = "利用要求に正式契約の対応先がありません。", "review"
+                else:
+                    old_value, new_value = (
+                        design_value(before, path),
+                        design_value(source, path),
+                    )
+                    if new_value is MISSING:
+                        detail, level = (
+                            "対応先の項目が新しい契約に見つかりません。",
+                            "error",
+                        )
+                    elif (
+                        old_value != new_value
+                        or prior.get("path") != current.get("path")
+                        or prior.get("method") != current.get("method")
+                    ):
+                        detail, level = (
+                            "対応先の型・制約・契約上の位置を確認してください。",
+                            "review",
+                        )
+                    else:
+                        continue
+                label = " / ".join(
+                    value
+                    for value in (event.get("name"), step.get("name"), item.get("name"))
+                    if value
+                )
+                yield DesignImpactItem(
+                    key=_key(f"api-use/{item['id']}"),
+                    title=other.title,
+                    target_type="specification",
+                    target_id=str(other.id),
+                    target_version=other.version,
+                    level=level,
+                    detail=f"{label}　{detail}"[:500],
+                )
+
+
+def _screen_database_uses(
+    db: Session, row: Specification
+) -> list[ScreenDatabaseReference]:
+    if row.kind != "screen":
+        return []
+    api_ids = {
+        step["specification_id"]
+        for event in row.content.get("actions", [])
+        for step in event.get("steps", [])
+        if step["kind"] == "api" and step.get("specification_id")
+    } | {
+        field["options_api_id"]
+        for field in row.content.get("fields", [])
+        if field.get("options_api_id")
+    }
+    if not api_ids:
+        return []
+    scope = (
+        Specification.project_id == row.project_id,
+        Specification.deleted_at.is_(None),
+    )
+    api_rows = db.execute(
+        select(
+            Specification.id,
+            Specification.title,
+            Specification.content["processing_steps"].label("steps"),
+            Specification.content["mappings"].label("mappings"),
+        ).where(*scope, Specification.kind == "api", Specification.id.in_(api_ids))
+    )
+    pairs = {
+        (api.id, api.title, target)
+        for api in api_rows
+        for target in {
+            step["specification_id"]
+            for step in api.steps or []
+            if step["kind"] in {"db_read", "db_write"} and step.get("specification_id")
+        }
+        | {mapping["target_id"] for mapping in api.mappings or []}
+    }
+    if not pairs:
+        return []
+    tables = dict(
+        db.execute(
+            select(Specification.id, Specification.title).where(
+                *scope,
+                Specification.kind == "database",
+                Specification.id.in_({target for _, _, target in pairs}),
+            )
+        )
+        .tuples()
+        .all()
+    )
+    return [
+        ScreenDatabaseReference(
+            api_id=api,
+            api_title=title,
+            database_id=target,
+            database_title=tables[target],
+        )
+        for api, title, target in sorted(pairs)
+        if target in tables
+    ][:50]
 
 
 def analyze_impact(
@@ -157,6 +284,7 @@ def analyze_impact(
         source_version=row.version,
         base_version=past.number if past is not None else None,
         items=[],
+        database_uses=_screen_database_uses(db, row),
     )
     result.items = [
         DesignImpactItem(
@@ -229,6 +357,7 @@ def analyze_impact(
         if impact:
             entries.append(impact)
     for dependent in _dependent_designs(db, row):
+        entries.extend(_use_impacts(original, row, dependent))
         for mapping in dependent.content.get("mappings", []):
             if mapping["target_id"] == row.id:
                 impact = _mapping_result(

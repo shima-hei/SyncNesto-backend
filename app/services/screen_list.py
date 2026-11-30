@@ -2,7 +2,8 @@
 
 from collections import defaultdict
 
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import cast, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import (
@@ -38,6 +39,7 @@ from app.schemas.specification import (
 )
 from app.services.artifact_release_snapshot import digest
 from app.services.design_workspace import (
+    SCREEN_UNLINKED_BUTTONS,
     DesignWorkspaceService,
     collection,
     lock_project,
@@ -154,6 +156,7 @@ class ScreenListService:
             if link.related_specification_id in ids:
                 related[link.related_specification_id].add(link.specification_id)
         for row in rows:
+            related[row.id].update(row.option_apis or [])
             related[row.id].update(item["target_id"] for item in row.mappings or [])
             related[row.id].update(
                 step["specification_id"]
@@ -203,6 +206,18 @@ class ScreenListService:
                 name.label("assignee_name"),
                 spec.content["actions"].label("actions"),
                 spec.content["mappings"].label("mappings"),
+                func.jsonb_path_query_array(
+                    spec.content,
+                    cast("$.fields[*].options_api_id ? (@ != null)", JSONPATH),
+                ).label("option_apis"),
+                func.coalesce(func.jsonb_array_length(spec.content["fields"]), 0).label(
+                    "field_count"
+                ),
+                func.jsonb_array_length(
+                    func.jsonb_path_query_array(
+                        spec.content, cast(SCREEN_UNLINKED_BUTTONS, JSONPATH)
+                    )
+                ).label("unlinked_buttons"),
             )
             .join(Project, Project.id == spec.project_id)
             .outerjoin(User, User.id == spec.assignee_id)
@@ -278,6 +293,18 @@ class ScreenListService:
                         updated_at=row.updated_at,
                         route=row.route,
                         screen_kind=row.screen_kind,
+                        field_count=row.field_count,
+                        pending_count=(row.unlinked_buttons or 0)
+                        + sum(not action.get("steps") for action in row.actions or [])
+                        + sum(
+                            (step["kind"] == "api" and not step.get("specification_id"))
+                            + sum(
+                                not item.get("contract_path")
+                                for item in (step.get("api_use") or {}).get("items", [])
+                            )
+                            for action in row.actions or []
+                            for step in action.get("steps", [])
+                        ),
                         groups=groups.get(row.id, []),
                         related_apis=apis.get(row.id, []),
                         related_requirements=requirements.get(row.id, []),
