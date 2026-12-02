@@ -1,13 +1,11 @@
 """画面一覧を関連付きで取得し、複数行を一つのトランザクションで保存する。"""
 
-import re
 from collections import defaultdict
 
 from sqlalchemy import cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
 from app.core.exceptions import (
     BadRequestError,
     ConflictError,
@@ -50,7 +48,6 @@ from app.services.design_workspace import (
     screen_pending_count,
 )
 from app.services.specification import SpecificationService
-from app.services.storage import StorageService
 
 
 class ScreenListService:
@@ -60,25 +57,9 @@ class ScreenListService:
 
     @staticmethod
     def members(db: Session, project_id: int) -> list[ScreenListMember]:
-        rows = ScreenListService.member_query(db, project_id).all()
-        storage = StorageService().for_demo(db)
-        return [
-            ScreenListMember(
-                id=row.id,
-                name=row.name,
-                avatar_url=storage.generate_presigned_url(row.avatar_key)
-                if row.avatar_key != settings.default_avatar_key
-                else None,
-            )
-            for row in rows
-        ]
-
-    @staticmethod
-    def member_query(db: Session, project_id: int, user_ids: set[int] | None = None):
-        query = (
+        rows = db.execute(
             select(
                 User.id,
-                User.avatar_key,
                 func.coalesce(TenantMember.display_name, User.name).label("name"),
             )
             .join(ProjectMember, ProjectMember.user_id == User.id)
@@ -98,9 +79,7 @@ class ScreenListService:
             )
             .order_by(TenantMember.display_name, User.name, User.id)
         )
-        if user_ids is not None:
-            query = query.where(User.id.in_(user_ids))
-        return db.execute(query)
+        return [ScreenListMember(id=row.id, name=row.name) for row in rows]
 
     @staticmethod
     def groups(db: Session, project_id: int, ids: list[int]):
@@ -193,23 +172,10 @@ class ScreenListService:
             return {}
         summaries = {
             row.id: ScreenListReference(
-                id=row.id,
-                title=row.title,
-                code=f"API-{row.id:04d}",
-                provisional=bool(row.provisional),
-                method=row.method,
-                path=row.path or None,
+                id=row.id, title=row.title, code=f"API-{row.id:04d}"
             )
             for row in db.execute(
-                select(
-                    Specification.id,
-                    Specification.title,
-                    Specification.content["provisional"]
-                    .as_boolean()
-                    .label("provisional"),
-                    Specification.content["method"].as_string().label("method"),
-                    Specification.content["path"].as_string().label("path"),
-                ).where(
+                select(Specification.id, Specification.title).where(
                     Specification.project_id == project_id,
                     Specification.deleted_at.is_(None),
                     Specification.kind == "api",
@@ -268,15 +234,13 @@ class ScreenListService:
                 spec.deleted_at.is_(None),
             )
         )
-        for group_id in dict.fromkeys((filters.group_id, filters.filter_group_id)):
-            if group_id is None:
-                continue
-            collection(db, project_id, group_id, "group")
+        if filters.group_id is not None:
+            collection(db, project_id, filters.group_id, "group")
             query = query.where(
                 exists().where(
                     DesignMembership.project_id == project_id,
                     DesignMembership.specification_id == spec.id,
-                    DesignMembership.group_id == group_id,
+                    DesignMembership.group_id == filters.group_id,
                 )
             )
         if filters.unclassified:
@@ -288,16 +252,12 @@ class ScreenListService:
                 ),
             )
         if filters.q:
-            term = filters.q.strip()
-            code = re.fullmatch(r"(?:SCR-)?(\d{1,10})", term, re.IGNORECASE)
-            screen_id = int(code[1]) if code else 0
-            matches = [
-                spec.title.icontains(term, autoescape=True),
-                route.icontains(term, autoescape=True),
-            ]
-            if 0 < screen_id <= 2_147_483_647:
-                matches.append(spec.id == screen_id)
-            query = query.where(or_(*matches))
+            query = query.where(
+                or_(
+                    spec.title.icontains(filters.q, autoescape=True),
+                    route.icontains(filters.q, autoescape=True),
+                )
+            )
         if filters.status is not None:
             query = query.where(spec.status == filters.status)
         if filters.screen_kind is not None:
@@ -327,23 +287,11 @@ class ScreenListService:
         ids = [row.id for row in rows]
         groups = self.groups(db, project_id, ids)
         apis = self.api_references(db, project_id, rows)
-        requirements_available = self.specifications.can_read_target(
-            db, actor, project_id, "requirement"
-        )
         requirements = (
-            self.requirements(db, project_id, ids) if requirements_available else {}
+            self.requirements(db, project_id, ids)
+            if self.specifications.can_read_target(db, actor, project_id, "requirement")
+            else {}
         )
-        owner_ids = {row.assignee_id for row in rows if row.assignee_id is not None}
-        avatars = {}
-        if owner_ids:
-            owners = self.member_query(db, project_id, owner_ids).all()
-            storage = StorageService().for_demo(db)
-            avatars = {
-                owner.id: storage.generate_presigned_url(owner.avatar_key)
-                for owner in owners
-                if owner.id in owner_ids
-                and owner.avatar_key != settings.default_avatar_key
-            }
         return ScreenListRead(
             items=[
                 ScreenListRow.model_validate(
@@ -362,12 +310,7 @@ class ScreenListService:
                         groups=groups.get(row.id, []),
                         related_apis=apis.get(row.id, []),
                         related_requirements=requirements.get(row.id, []),
-                        related_requirements_available=requirements_available,
-                        assignee={
-                            "id": row.assignee_id,
-                            "name": row.assignee_name,
-                            "avatar_url": avatars.get(row.assignee_id),
-                        }
+                        assignee={"id": row.assignee_id, "name": row.assignee_name}
                         if row.assignee_id is not None and row.assignee_name is not None
                         else None,
                     )
@@ -388,19 +331,6 @@ class ScreenListService:
         *,
         commit: bool = True,
     ) -> list[ScreenListSaved]:
-        can_update = data.new_group_name is not None or any(
-            edit.id is not None for edit in data.edits
-        )
-        can_create = any(edit.id is None for edit in data.edits)
-        permissions = self.specifications.authorization
-        for required, permission in (
-            (can_update, "document:update"),
-            (can_create, "document:create"),
-        ):
-            if required and not permissions.has_project_permission(
-                db, user=actor, project_id=project_id, permission_code=permission
-            ):
-                raise ForbiddenError()
         signature = digest(data.model_dump(mode="json", exclude_unset=True))
         lock_project(db, project_id)
         receipt = db.get(ScreenListEditReceipt, (project_id, actor.id, data.request_id))
@@ -408,11 +338,17 @@ class ScreenListService:
             if receipt.request_digest != signature:
                 raise ConflictError()
             return [ScreenListSaved.model_validate(row) for row in receipt.result]
+        if any(
+            edit.id is None for edit in data.edits
+        ) and not self.specifications.authorization.has_project_permission(
+            db, user=actor, project_id=project_id, permission_code="document:create"
+        ):
+            raise ForbiddenError()
         owners = {
             edit.assignee_id for edit in data.edits if edit.assignee_id is not None
         }
         if owners and not owners <= {
-            member.id for member in self.member_query(db, project_id, owners)
+            member.id for member in self.members(db, project_id)
         }:
             raise BadRequestError(
                 "担当者は案件に所属する有効なメンバーから指定してください"
@@ -454,11 +390,7 @@ class ScreenListService:
                 row = self.specifications.stage_create(
                     db,
                     project_id,
-                    SpecificationCreate(
-                        title=edit.title or "",
-                        summary=edit.draft.summary if edit.draft else "",
-                        content=edit.draft.content if edit.draft else screen,
-                    ),
+                    SpecificationCreate(title=edit.title or "", content=screen),
                     actor,
                     assignee_id=edit.assignee_id,
                 )
