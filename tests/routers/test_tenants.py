@@ -43,10 +43,32 @@ EMAIL_IDENTITY_OPERATIONS = {
 # 明示した共有取得/添付発行だけは、選択組織ではなく現在本人を検証する。
 SHARED_IDENTITY_OPERATIONS = {
     ("get", "/shared/publications"),
+    ("get", "/shared/publications/link-titles"),
     ("get", "/shared/publications/{publication_id}"),
     ("get", "/shared/publications/{publication_id}/nodes"),
+    (
+        "get",
+        "/shared/publications/{publication_id}/nodes/{node_id}/body-images/{image_id}",
+    ),
     ("get", "/shared/publications/{publication_id}/files"),
     ("post", "/shared/publications/{publication_id}/files/{file_id}/download"),
+    ("get", "/shared/publications/{publication_id}/files/{file_id}/content"),
+    ("get", "/shared/publications/{publication_id}/comments"),
+    ("get", "/shared/publications/{publication_id}/comments/mention-candidates"),
+    ("post", "/shared/publications/{publication_id}/comments"),
+    ("post", "/shared/publications/{publication_id}/comments/files/plan"),
+    ("post", "/shared/publications/{publication_id}/comments/files/complete"),
+    ("post", "/shared/publications/{publication_id}/comments/files"),
+    ("delete", "/shared/publications/{publication_id}/comments/files/{file_id}"),
+    (
+        "get",
+        "/shared/publications/{publication_id}/comments/{comment_id}/files/{file_id}/content",
+    ),
+    ("get", "/shared/projects"),
+    ("get", "/shared/projects/{participation_id}"),
+    ("get", "/shared/comments"),
+    ("get", "/shared/activity"),
+    ("post", "/shared/activity/{notice_id}/read"),
 }
 
 # メール確認Cookieと本人の認証で検査する新しい5操作だけを分離する。
@@ -74,6 +96,26 @@ GUEST_APPROVAL_IDENTITY_OPERATIONS = {
         "post",
         "/shared/publications/{publication_id}/approval-requests/{approval_id}/decisions",
     ),
+}
+
+# 要件レビュー・正式承認の外部画面は公開許可と本人を検証する。
+_SHARED_PUBLICATION = "/shared/publications/{publication_id}"
+_SHARED_REVIEW = _SHARED_PUBLICATION + "/requirement-reviews/{request_id}"
+_SHARED_FORMAL = _SHARED_PUBLICATION + "/requirement-approvals/{request_id}"
+GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS = {
+    ("get", "/shared/publications/requirement-reviews"),
+    ("get", _SHARED_REVIEW),
+    ("get", _SHARED_REVIEW + "/nodes"),
+    ("put", _SHARED_REVIEW + "/nodes/{node_id}"),
+    ("post", _SHARED_REVIEW + "/submission"),
+    ("get", _SHARED_REVIEW + "/threads"),
+    ("post", _SHARED_REVIEW + "/threads"),
+    ("get", _SHARED_REVIEW + "/threads/{thread_id}/replies"),
+    ("post", _SHARED_REVIEW + "/threads/{thread_id}/actions"),
+    ("get", "/shared/publications/requirement-approvals"),
+    ("get", _SHARED_FORMAL),
+    ("get", _SHARED_FORMAL + "/comparison"),
+    ("post", _SHARED_FORMAL + "/decision"),
 }
 
 SHARED_NOTIFICATION_IDENTITY_OPERATIONS = {
@@ -395,12 +437,16 @@ def test_all_business_routes_require_tenant_context(client):
 
     from app.core.auth import get_current_user
     from app.routers.artifact_publication_access import shared_router
+    from app.routers.body_images import shared_router as body_image_router
     from app.routers.guest_fixed_approvals import shared_router as approval_router
     from app.routers.guest_invitations import (
         optional_user,
         recipient_router,
         same_origin,
     )
+    from app.routers.guest_requirement_workflow import shared_router as workflow_router
+    from app.routers.guest_workspace import activity_router, comment_router
+    from app.routers.guest_workspace import shared_router as workspace_router
     from app.routers.mcp import router as mcp_router
     from app.routers.notification_email import router as email_router
     from app.routers.shared_notifications import router as notification_router
@@ -415,6 +461,7 @@ def test_all_business_routes_require_tenant_context(client):
     shared_count = 0
     invitation_count = 0
     approval_count = 0
+    workflow_count = 0
     notification_count = 0
     email_count = 0
     for path, operations in client.app.openapi()["paths"].items():
@@ -450,6 +497,20 @@ def test_all_business_routes_require_tenant_context(client):
                     p["name"] == "X-Tenant-ID" for p in operation.get("parameters", [])
                 )
                 notification_count += 1
+                continue
+            if (method, path) in GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS:
+                route = next(
+                    route
+                    for route in workflow_router.routes
+                    if isinstance(route, APIRoute)
+                    and route.path == path
+                    and method.upper() in route.methods
+                )
+                assert has_current_user(route.dependant), (method, path)
+                assert not any(
+                    p["name"] == "X-Tenant-ID" for p in operation.get("parameters", [])
+                )
+                workflow_count += 1
                 continue
             if (method, path) in GUEST_APPROVAL_IDENTITY_OPERATIONS:
                 route = next(
@@ -491,7 +552,14 @@ def test_all_business_routes_require_tenant_context(client):
             if (method, path) in SHARED_IDENTITY_OPERATIONS:
                 route = next(
                     route
-                    for route in shared_router.routes
+                    for router in (
+                        shared_router,
+                        body_image_router,
+                        workspace_router,
+                        comment_router,
+                        activity_router,
+                    )
+                    for route in router.routes
                     if isinstance(route, APIRoute)
                     and route.path == path
                     and method.upper() in route.methods
@@ -523,6 +591,7 @@ def test_all_business_routes_require_tenant_context(client):
     assert shared_count == len(SHARED_IDENTITY_OPERATIONS)
     assert invitation_count == len(INVITATION_IDENTITY_OPERATIONS)
     assert approval_count == len(GUEST_APPROVAL_IDENTITY_OPERATIONS)
+    assert workflow_count == len(GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS)
     assert notification_count == len(SHARED_NOTIFICATION_IDENTITY_OPERATIONS)
     assert email_count == len(EMAIL_IDENTITY_OPERATIONS)
 
@@ -852,6 +921,7 @@ def test_every_business_operation_rejects_unowned_tenant(client, create_test_use
                 | SHARED_IDENTITY_OPERATIONS
                 | INVITATION_IDENTITY_OPERATIONS
                 | GUEST_APPROVAL_IDENTITY_OPERATIONS
+                | GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS
                 | SHARED_NOTIFICATION_IDENTITY_OPERATIONS
                 | EMAIL_IDENTITY_OPERATIONS
             ):

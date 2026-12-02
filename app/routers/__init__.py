@@ -12,13 +12,18 @@ from app.routers import (
     artifact_releases,
     audit_logs,
     auth,
+    body_images,
+    comment_images,
     deleted_data_cleanup,
     demo,
     documents,
     drafts,
     fixed_approvals,
+    gantt_order,
     guest_fixed_approvals,
     guest_invitations,
+    guest_requirement_workflow,
+    guest_workspace,
     health,
     home,
     mcp,
@@ -31,11 +36,14 @@ from app.routers import (
     requirement_schedule,
     requirement_trace,
     requirement_verifications,
+    requirement_workflow,
     requirements,
     search,
     shared_notifications,
     specifications,
     system_management,
+    task_estimates,
+    task_phases,
     tasks,
     tenants,
     test_collaboration,
@@ -58,8 +66,13 @@ def register_routers(app: FastAPI) -> None:
     app.include_router(notification_email.router)
     app.include_router(shared_notifications.router)
     app.include_router(guest_fixed_approvals.shared_router)
+    app.include_router(guest_requirement_workflow.shared_router)
     app.include_router(artifact_publication_access.shared_router)
+    app.include_router(body_images.shared_router)
     app.include_router(guest_invitations.recipient_router)
+    app.include_router(guest_workspace.shared_router)
+    app.include_router(guest_workspace.comment_router)
+    app.include_router(guest_workspace.activity_router)
     app.include_router(mfa.router)
     app.include_router(mfa.operator_router)
     app.include_router(mcp.router)
@@ -77,6 +90,9 @@ def register_routers(app: FastAPI) -> None:
         fixed_approvals.router,
         guest_fixed_approvals.router,
         guest_invitations.router,
+        guest_requirement_workflow.router,
+        guest_requirement_workflow.approval_router,
+        guest_workspace.router,
         home.router,
         search.router,
         trash.router,
@@ -87,12 +103,18 @@ def register_routers(app: FastAPI) -> None:
         requirement_schedule.router,
         requirement_agreements.router,
         requirement_verifications.router,
+        requirement_workflow.router,
         verification_evidence.router,
         verification_verdicts.router,
         documents.router,
+        comment_images.router,
+        body_images.router,
         specifications.router,
         requirements.router,
         tasks.router,
+        task_phases.transfer_router,
+        task_estimates.router,
+        gantt_order.router,
         test_designs.router,
         test_collaboration.router,
         test_issues.router,

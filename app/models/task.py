@@ -20,8 +20,20 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.models.comment_image import CommentImage, comment_images
 from app.models.comment_mention import MentionedComment
 from app.models.comments import db_comment
+
+
+class TaskGanttOrder(Base):
+    """プロジェクトのガント内でのタスク表示順。"""
+
+    __tablename__ = "task_gantt_orders"
+
+    task_id: Mapped[int] = mapped_column(
+        ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class Task(Base):
@@ -174,6 +186,13 @@ class Task(Base):
         nullable=True,
         comment=db_comment("実績分数", "タスクの実績工数"),
     )
+    planned_minutes: Mapped[int | None] = mapped_column(
+        Integer, comment=db_comment("計画分数", "このタスク自身に投入する計画工数")
+    )
+    remaining_minutes: Mapped[int | None] = mapped_column(
+        Integer,
+        comment=db_comment("残工数の分数", "このタスク自身の作業に残る工数予測"),
+    )
     sort_order: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
@@ -225,6 +244,7 @@ class TaskComment(MentionedComment, Base):
     """タスクコメントを管理するモデル。"""
 
     __tablename__ = "task_comments"
+    images: Mapped[list[CommentImage]] = comment_images(CommentImage.task_comment_id)
     __table_args__ = (
         {
             "comment": db_comment(

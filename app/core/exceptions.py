@@ -89,6 +89,13 @@ class TokenExpiredError(UnauthorizedError):
     code = "TOKEN_EXPIRED"
 
 
+class StaleSessionTokenError(UnauthorizedError):
+    """リクエストのJWTは期限切れだが、DBセッションは有効。"""
+
+    message = error_messages.STALE_SESSION_TOKEN
+    code = "STALE_SESSION_TOKEN"
+
+
 class InvalidTokenError(UnauthorizedError):
     """認証トークンが不正な場合の例外。"""
 
@@ -185,6 +192,20 @@ class FixedApprovalMigratedError(ConflictError):
 
     message = error_messages.FIXED_APPROVAL_MIGRATED
     code = "APPROVAL_MIGRATED"
+
+
+class LegacyRequirementApprovalCreationDisabledError(ConflictError):
+    """新規の要件承認は定義書全体の正式承認に集約する。"""
+
+    message = error_messages.LEGACY_REQUIREMENT_APPROVAL_CREATION_DISABLED
+    code = "LEGACY_REQUIREMENT_APPROVAL_CREATION_DISABLED"
+
+
+class LegacyRequirementReviewCreationDisabledError(ConflictError):
+    """新規の確認依頼は版に結び付いたレビューに集約する。"""
+
+    message = error_messages.LEGACY_REQUIREMENT_REVIEW_CREATION_DISABLED
+    code = "LEGACY_REQUIREMENT_REVIEW_CREATION_DISABLED"
 
 
 class SpecificationUnresolvedCommentsError(ConflictError):

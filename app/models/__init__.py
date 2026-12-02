@@ -9,10 +9,15 @@ from app.models.artifact_publication import ArtifactPublication, ArtifactPublica
 from app.models.artifact_publication_access import (
     ArtifactPublicationEvent,
     ArtifactPublicationGrant,
+    GuestProjectProfile,
     ProjectGuestParticipation,
+    SharedCommentFile,
+    SharedCommentMention,
+    SharedPublicationComment,
 )
 from app.models.artifact_release import ArtifactRelease, ArtifactReleaseNode
 from app.models.audit_log import AuditLog
+from app.models.comment_image import CommentImage
 from app.models.comment_mention import CommentMention
 from app.models.demo import DemoOwnedUser, DemoSession, DemoStartBudget, DemoUpload
 from app.models.document import (
@@ -72,6 +77,14 @@ from app.models.requirement_verification import (
     RequirementVerificationPlan,
     RequirementVerificationRevision,
 )
+from app.models.requirement_workflow import (
+    RequirementReviewConfirmation,
+    RequirementReviewThread,
+    RequirementReviewThreadEvent,
+    RequirementWorkflowGuestBinding,
+    RequirementWorkflowParticipant,
+    RequirementWorkflowRequest,
+)
 from app.models.review_account import ReviewAccountGrant
 from app.models.session import UserSession
 from app.models.specification import (
@@ -90,6 +103,7 @@ from app.models.task import (
     TaskComment,
     TaskDependency,
 )
+from app.models.task_estimate import TaskEstimateBaseline, TaskEstimateRevision
 from app.models.task_phase import ProjectPhase, ProjectPhaseEvent
 from app.models.task_type import ProjectTaskType
 from app.models.tenant import Tenant, TenantMember
@@ -135,7 +149,11 @@ __all__ = [
     "ProjectGuestInvitationEvent",
     "ArtifactPublicationEvent",
     "ArtifactPublicationGrant",
+    "GuestProjectProfile",
     "ProjectGuestParticipation",
+    "SharedCommentFile",
+    "SharedCommentMention",
+    "SharedPublicationComment",
     "ArtifactPublication",
     "ArtifactPublicationNode",
     "FixedApprovalEvent",
@@ -171,6 +189,7 @@ __all__ = [
     "Tenant",
     "TenantMember",
     "RequestLimit",
+    "CommentImage",
     "CommentMention",
     "Factor",
     "FactorLevel",
@@ -205,6 +224,8 @@ __all__ = [
     "Project",
     "ProjectPhase",
     "ProjectPhaseEvent",
+    "TaskEstimateRevision",
+    "TaskEstimateBaseline",
     "ProjectMember",
     "ProjectGoalSourceEvent",
     "Requirement",
@@ -214,6 +235,12 @@ __all__ = [
     "RequirementDetail",
     "RequirementDocument",
     "RequirementDocumentCreationReceipt",
+    "RequirementWorkflowParticipant",
+    "RequirementWorkflowGuestBinding",
+    "RequirementWorkflowRequest",
+    "RequirementReviewConfirmation",
+    "RequirementReviewThread",
+    "RequirementReviewThreadEvent",
     "RequirementLink",
     "RequirementOpenIssue",
     "RequirementRelation",

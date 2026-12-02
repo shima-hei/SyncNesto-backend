@@ -17,6 +17,22 @@ OWNERS = {
         ("phase_id", "project_phases", "id"),
     ],
     "requirement_document_creation_receipts": [("project_id", "projects", "id")],
+    "requirement_workflow_requests": [("project_id", "projects", "id")],
+    "requirement_workflow_participants": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_workflow_guest_bindings": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_confirmations": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_threads": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_thread_events": [
+        ("thread_id", "requirement_review_threads", "id")
+    ],
     "requirement_verification_requests": [
         ("plan_id", "requirement_verification_plans", "id")
     ],
@@ -47,6 +63,14 @@ OWNERS = {
     "artifact_publication_events": [("project_id", "projects", "id")],
     "artifact_publications": [("project_id", "projects", "id")],
     "artifact_publication_nodes": [("publication_id", "artifact_publications", "id")],
+    "shared_publication_comments": [("publication_id", "artifact_publications", "id")],
+    "shared_publication_comment_files": [
+        ("publication_id", "artifact_publications", "id")
+    ],
+    "shared_publication_comment_mentions": [
+        ("publication_id", "artifact_publications", "id")
+    ],
+    "guest_project_profiles": [("project_id", "projects", "id")],
     "fixed_approval_requests": [("project_id", "projects", "id")],
     "fixed_approval_events": [("approval_id", "fixed_approval_requests", "id")],
     "fixed_approval_requirement_bases": [
@@ -70,10 +94,16 @@ OWNERS = {
     "specification_links": [("specification_id", "specifications", "id")],
     "document_revisions": [("document_id", "project_documents", "id")],
     "document_attachments": [("document_id", "project_documents", "id")],
+    "comment_images": [("project_id", "projects", "id")],
     "document_links": [("document_id", "project_documents", "id")],
     "project_members": [("project_id", "projects", "id")],
     "requirement_documents": [("project_id", "projects", "id")],
     "tasks": [("project_id", "projects", "id")],
+    "task_gantt_orders": [("task_id", "tasks", "id")],
+    "task_estimate_revisions": [("task_id", "tasks", "id")],
+    "task_estimate_baselines": [
+        ("estimate_revision_id", "task_estimate_revisions", "id")
+    ],
     "boards": [("project_id", "projects", "id")],
     "milestones": [("project_id", "projects", "id")],
     "task_change_logs": [("project_id", "projects", "id")],

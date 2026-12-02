@@ -22,6 +22,7 @@ from app.models.specification import (
     SpecificationLink,
 )
 from app.models.user import User
+from app.presenters.user import build_comment_author_avatar_url
 from app.repositories.specification import TARGETS, SpecificationRepository
 from app.schemas.specification import (
     SpecificationCommentCreate,
@@ -37,7 +38,10 @@ from app.schemas.specification import (
 )
 from app.services.audit_log import AuditLogService
 from app.services.authorization import AuthorizationService
+from app.services.body_image import retain_body_images
+from app.services.comment_image import bind_comment_images
 from app.services.conflict import raise_if_version_conflict
+from app.services.storage import StorageService
 
 TARGET_PERMISSIONS = {
     "requirement": "requirement:read",
@@ -143,6 +147,7 @@ class SpecificationService:
     def create(
         self, db: Session, project_id: int, data: SpecificationCreate, user: User
     ):
+        retain_body_images(db, project_id, "specification", user.id, data.summary)
         row = Specification(
             project_id=project_id,
             kind=data.content.type,
@@ -172,6 +177,7 @@ class SpecificationService:
         self.check_version(row, data.version)
         if row.kind != data.content.type:
             raise BadRequestError(error_messages.SPECIFICATION_KIND_IMMUTABLE)
+        retain_body_images(db, project_id, "specification", user.id, data.summary)
         row.title, row.summary, row.content = (
             data.title,
             data.summary,
@@ -246,19 +252,25 @@ class SpecificationService:
         row = self.get(db, project_id, specification_id)
         comments = self.repository.comments(db, row.id, page, page_size)
         authors = {
-            author_id: name
-            for author_id, name in db.execute(
-                select(User.id, User.name).where(
+            user.id: user
+            for user in db.scalars(
+                select(User).where(
                     User.id.in_({comment.author_id for comment in comments})
                 )
-            ).all()
+            )
         }
+        storage = StorageService().for_demo(db)
         return [
             SpecificationCommentRead.model_validate(comment).model_copy(
                 update={
                     "anchor_changed": anchor_digest(row, comment.field_path)
                     != comment.field_digest,
-                    "author_name": authors.get(comment.author_id, "メンバー"),
+                    "author_name": authors[comment.author_id].name
+                    if comment.author_id in authors
+                    else "メンバー",
+                    "author_avatar_url": build_comment_author_avatar_url(
+                        authors.get(comment.author_id), storage
+                    ),
                 }
             )
             for comment in comments
@@ -289,6 +301,15 @@ class SpecificationService:
             body=data.body.strip(),
         )
         db.add(comment)
+        db.flush()
+        bind_comment_images(
+            db,
+            project_id=project_id,
+            kind="specification",
+            images=comment.images,
+            actor_id=user.id,
+            image_ids=data.image_ids,
+        )
         db.commit()
         self.audit(db, row, user.id, "commented")
         return SpecificationCommentRead.model_validate(comment)

@@ -12,6 +12,7 @@ from app.schemas.change_log import (
     TaskChangeLogFieldName,
     TaskChangeLogTargetTypeCode,
 )
+from app.schemas.comment_image import CommentImageCreateFields, CommentImageReadFields
 from app.schemas.comment_mention import CommentMentionOccurrence
 from app.schemas.task_phase import (
     EffortBasis,
@@ -82,6 +83,12 @@ class TaskUpdate(BaseModel):
     progress_percent: int | None = Field(default=None, ge=0, le=100)
     estimated_minutes: int | None = Field(default=None, ge=0)
     actual_minutes: int | None = Field(default=None, ge=0)
+    planned_minutes: int | None = Field(
+        default=None, ge=0, le=2_147_483_647, strict=True
+    )
+    remaining_minutes: int | None = Field(
+        default=None, ge=0, le=2_147_483_647, strict=True
+    )
     sort_order: int | None = None
     tags: list[str] | None = None
     change_reason: str | None = None
@@ -109,6 +116,12 @@ class TaskPlanningUpdate(BaseModel):
     estimated_minutes: int | None = Field(
         default=None, ge=0, le=2_147_483_647, strict=True
     )
+    planned_minutes: int | None = Field(
+        default=None, ge=0, le=2_147_483_647, strict=True
+    )
+    remaining_minutes: int | None = Field(
+        default=None, ge=0, le=2_147_483_647, strict=True
+    )
     change_reason: str | None = None
 
     @model_validator(mode="after")
@@ -119,6 +132,8 @@ class TaskPlanningUpdate(BaseModel):
             "start_date",
             "due_date",
             "estimated_minutes",
+            "planned_minutes",
+            "remaining_minutes",
         }:
             raise ValueError("計画の変更対象を1項目以上指定してください")
         return self
@@ -148,6 +163,8 @@ class TaskRead(TaskBase):
     id: int
     project_id: int
     version: int
+    planned_minutes: int | None = None
+    remaining_minutes: int | None = None
     task_type_name: str | None = None
     parent_summary: TaskParentSummary | None = None
     has_children: bool = False
@@ -182,7 +199,7 @@ class TaskTagListResponse(BaseModel):
     items: list[str]
 
 
-class TaskCommentCreate(BaseModel):
+class TaskCommentTextCreate(BaseModel):
     """タスクコメント作成リクエストで受け取るschema。"""
 
     mentions: list[CommentMentionOccurrence] = Field(
@@ -191,6 +208,10 @@ class TaskCommentCreate(BaseModel):
 
     parent_comment_id: int | None = None
     body: str
+
+
+class TaskCommentCreate(TaskCommentTextCreate, CommentImageCreateFields):
+    """Webからコメントと画像を作成する。"""
 
 
 class TaskCommentUpdate(BaseModel):
@@ -210,7 +231,7 @@ class TaskCommentStateUpdate(BaseModel):
     version: int
 
 
-class TaskCommentRead(BaseModel):
+class TaskCommentTextRead(BaseModel):
     """タスクコメント読み取り時に返すschema。"""
 
     mentions: list[CommentMentionOccurrence] = Field(
@@ -230,6 +251,10 @@ class TaskCommentRead(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class TaskCommentRead(TaskCommentTextRead, CommentImageReadFields):
+    """Web表示用の添付メタデータを含む。"""
 
 
 class TaskChangeLogRead(BaseModel):
