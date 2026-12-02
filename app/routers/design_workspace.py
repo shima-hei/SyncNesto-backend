@@ -24,6 +24,7 @@ from app.schemas.design_workspace import (
     DesignImpactUpdate,
     DesignOverview,
     FormatExport,
+    GroupRemovalImpact,
     MembershipUpdate,
     MockupPreviewRead,
     OpenApiComponentKind,
@@ -44,6 +45,11 @@ from app.schemas.screen_design_v3 import (
     RelatedDraftRead,
     SharedLayoutUses,
 )
+from app.schemas.screen_diagram_review import (
+    ScreenDiagramCommentCreate,
+    ScreenDiagramCommentRead,
+    ScreenDiagramReviewRead,
+)
 from app.schemas.screen_list import (
     ScreenListBatch,
     ScreenListMember,
@@ -51,13 +57,14 @@ from app.schemas.screen_list import (
     ScreenListRead,
     ScreenListSaved,
 )
-from app.schemas.specification import SpecificationRead
+from app.schemas.specification import SpecificationCommentUpdate, SpecificationRead
 from app.schemas.wireframe_part import (
     WireframePartCreate,
     WireframePartRead,
     WireframePartSummary,
     WireframePartUpdate,
 )
+from app.services import screen_diagram_review
 from app.services.body_image import stored_mockup_preview
 from app.services.design_api_merge import apply_merge, preview_merge
 from app.services.design_api_usage import usage
@@ -80,6 +87,39 @@ router = APIRouter(
 service = DesignWorkspaceService()
 review = DesignReviewService()
 screens = ScreenListService()
+
+
+@router.get("/screen-diagram/comments", response_model=ScreenDiagramReviewRead)
+def list_screen_diagram_comments(
+    project_id: int,
+    db: Db,
+    user: Reader,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=100, ge=1, le=100),
+):
+    return screen_diagram_review.listing(db, project_id, page, page_size)
+
+
+@router.post(
+    "/screen-diagram/comments", status_code=201, response_model=ScreenDiagramCommentRead
+)
+def post_screen_diagram_comment(
+    project_id: int, data: ScreenDiagramCommentCreate, db: Db, user: Editor
+):
+    return screen_diagram_review.post(db, project_id, data, user)
+
+
+@router.patch(
+    "/screen-diagram/comments/{comment_id}", response_model=ScreenDiagramCommentRead
+)
+def resolve_screen_diagram_comment(
+    project_id: int,
+    comment_id: int,
+    data: SpecificationCommentUpdate,
+    db: Db,
+    user: Editor,
+):
+    return screen_diagram_review.resolve(db, project_id, comment_id, data)
 
 
 @router.get("/screen-list", response_model=ScreenListRead)
@@ -180,6 +220,18 @@ def update_design_collection(
 ):
     """既存コレクションを版付きで更新する。"""
     return service.save_collection(db, project_id, collection_id, data)
+
+
+@router.get("/groups/{group_id}/removal-impact", response_model=GroupRemovalImpact)
+def design_group_removal_impact(project_id: int, group_id: UUID, db: Db, user: Editor):
+    return service.group_removal_impact(db, project_id, group_id)
+
+
+@router.delete("/groups/{group_id}", status_code=204)
+def remove_design_group(
+    project_id: int, group_id: UUID, db: Db, user: Editor, version: int = Query(ge=1)
+):
+    service.remove_empty_group(db, project_id, group_id, version)
 
 
 @router.get("/memberships/{specification_id}", response_model=MembershipUpdate)

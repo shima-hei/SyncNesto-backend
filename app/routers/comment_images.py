@@ -130,9 +130,12 @@ def authorize_owner(db: Session, project_id: int, row: CommentImage) -> None:
         )
         if specification_comment is None:
             raise NotFoundError()
-        SpecificationService().get(
-            db, project_id, specification_comment.specification_id
-        )
+        if specification_comment.specification_id is not None:
+            SpecificationService().get(
+                db, project_id, specification_comment.specification_id
+            )
+        elif specification_comment.diagram_project_id != project_id:
+            raise NotFoundError()
     elif row.test_comment_id is not None:
         test_comment = db.get(TestDesignComment, row.test_comment_id)
         if test_comment is None or test_comment.deleted_at is not None:

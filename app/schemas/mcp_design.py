@@ -21,6 +21,7 @@ from app.schemas.design_workspace import (
 )
 from app.schemas.mcp_tools import PageInput, ToolInput, WriteInput
 from app.schemas.screen_design_v3 import ApiMergeApply, RelatedDraftCreate
+from app.schemas.screen_diagram_review import ScreenDiagramCommentCreate
 from app.schemas.screen_list import ScreenListBatch, ScreenListQuery
 from app.schemas.specification import (
     SpecificationCommentCreate,
@@ -104,6 +105,15 @@ class DesignReviewCreateInput(WriteInput):
 class DesignReviewDecisionInput(WriteInput):
     request_id: UUID
     data: DesignReviewDecision
+
+
+class ScreenDiagramCommentWrite(WriteInput):
+    data: ScreenDiagramCommentCreate
+
+
+class ScreenDiagramCommentResolve(WriteInput):
+    comment_id: int = Field(ge=1)
+    data: SpecificationCommentUpdate
 
 
 class DesignCommentListInput(PageInput):
@@ -280,6 +290,15 @@ class DesignCollectionCreate(WriteInput):
 
 class DesignCollectionUpdate(DesignCollectionCreate):
     collection_id: UUID
+
+
+class DesignGroupRemovalImpact(ToolInput):
+    group_id: UUID
+
+
+class DesignGroupRemove(WriteInput):
+    group_id: UUID
+    version: int = Field(ge=1)
 
 
 class DesignReviewListInput(ToolInput):

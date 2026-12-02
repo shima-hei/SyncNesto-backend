@@ -550,3 +550,47 @@ def test_mcp_creates_provisional_api_and_reuses_same_identity(design_mcp):
     assert change.json()["id"] == api["id"]
     after = call("get_design_api_uses", key=False, api_id=api["id"]).json()
     assert after["api"]["maturity"] == "contract" and after["total"] == 1
+
+
+def test_diagram_comment_and_group_removal_use_workspace_services(design_mcp):
+    call = design_mcp
+    revision = call("list_screen_diagram_comments", key=False).json()[
+        "diagram_revision"
+    ]
+    post = call(
+        "create_screen_diagram_comment",
+        data={"diagram_revision": revision, "body": "図全体の指摘"},
+    )
+    assert post.status_code == 200, post.text
+    row = post.json()
+    listed = call("list_screen_diagram_comments", key=False).json()
+    assert listed["items"][0]["id"] == row["id"]
+    assert listed["items"][0]["diagram_revision"] == revision
+    assert (
+        call(
+            "resolve_screen_diagram_comment",
+            comment_id=row["id"],
+            data={"version": 1, "is_resolved": True},
+        ).json()["is_resolved"]
+        is True
+    )
+    group = call(
+        "create_design_collection", data={"kind": "group", "name": "MCP整理"}
+    ).json()
+    assert call(
+        "get_design_group_removal_impact", key=False, group_id=group["id"]
+    ).json() == {
+        "version": 1,
+        "members": 0,
+        "children": 0,
+    }
+    deleted = call(
+        "remove_design_group", group_id=group["id"], version=group["version"]
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert (
+        call(
+            "get_design_group_removal_impact", key=False, group_id=group["id"]
+        ).status_code
+        == 404
+    )

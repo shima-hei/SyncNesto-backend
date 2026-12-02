@@ -119,15 +119,20 @@ class ProcessingStep(DesignItem):
         return self
 
 
-class ScreenTransition(DesignItem):
-    """イベントと画面遷移図が読み出す遷移の正本。"""
+class ScreenTransitionInput(DesignItem):
+    """接続先がまだない仮登録でも指定できる遷移仕様。"""
 
-    target_id: int = Field(ge=1)
     event_id: UUID | None = None
     trigger: str = Field(default="", max_length=200)
     condition: str = Field(default="", max_length=3000)
     mode: Literal["page", "modal", "drawer", "new_tab", "other"] = "page"
     parameters: str = Field(default="", max_length=3000)
+
+
+class ScreenTransition(ScreenTransitionInput):
+    """イベントと画面遷移図が読み出す遷移の正本。"""
+
+    target_id: int = Field(ge=1)
 
 
 class WireframeLayer(DesignItem):

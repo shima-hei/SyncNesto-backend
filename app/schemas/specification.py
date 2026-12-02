@@ -344,6 +344,7 @@ class SpecificationStatusUpdate(BaseModel):
 class SpecificationCommentCreate(CommentImageCreateFields):
     specification_version: int = Field(ge=1)
     field_path: str = Field(min_length=1, max_length=300)
+    parent_id: int | None = Field(default=None, ge=1)
     body: str = Field(min_length=1, max_length=5000)
     quote: str | None = Field(default=None, min_length=1, max_length=800)
     quote_start: int | None = Field(default=None, ge=0, le=100000)
@@ -368,6 +369,7 @@ class SpecificationCommentRead(CommentImageReadFields):
     author_name: str = "メンバー"
     author_avatar_url: str | None = None
     field_path: str
+    parent_id: int | None = None
     field_snapshot: str
     quote_start: int | None = None
     specification_version: int

@@ -19,6 +19,7 @@ from app.schemas.specification import (
     SpecificationRead,
     SpecificationUpdate,
 )
+from app.services import screen_diagram_review
 from app.services.design_api_merge import apply_merge, preview_merge
 from app.services.design_formats import export_ddl, export_openapi
 from app.services.design_impact import analyze_impact, save_impact
@@ -283,6 +284,10 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
                 for row in WORKSPACE.collections(db, data.project_id)
             ]
         }
+    if name == "get_design_group_removal_impact":
+        return WORKSPACE.group_removal_impact(
+            db, data.project_id, data.group_id
+        ).model_dump(mode="json")
     if name == "get_design_collection":
         return CollectionRead.model_validate(
             collection(db, data.project_id, data.collection_id, data.kind)
@@ -325,6 +330,20 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
                 )
             ]
         }
+    if name == "list_screen_diagram_comments":
+        result = screen_diagram_review.listing(
+            db, data.project_id, data.page, data.page_size
+        )
+        return {
+            "diagram_revision": result.diagram_revision,
+            "total": result.total,
+            "page": data.page,
+            "page_size": data.page_size,
+            "items": [
+                row.model_dump(mode="json", exclude=COMMENT_DISPLAY_FIELDS)
+                for row in result.comments
+            ],
+        }
     if name == "list_design_comments":
         rows = SERVICE.comments(
             db, data.project_id, data.design_id, data.page, data.page_size
@@ -355,6 +374,14 @@ def write_design(db: Session, actor: User, name: str, data) -> dict:
             db, data.project_id, actor, data.data, commit=False
         )
         return {"items": [row.model_dump(mode="json") for row in rows]}
+    if name == "create_screen_diagram_comment":
+        return screen_diagram_review.post(
+            db, data.project_id, data.data, actor, commit=False
+        ).model_dump(mode="json", exclude=COMMENT_DISPLAY_FIELDS)
+    if name == "resolve_screen_diagram_comment":
+        return screen_diagram_review.resolve(
+            db, data.project_id, data.comment_id, data.data, commit=False
+        ).model_dump(mode="json", exclude=COMMENT_DISPLAY_FIELDS)
     if name == "create_design_comment":
         return SERVICE.comment(
             db, data.project_id, data.design_id, data.data, actor, commit=False
@@ -409,6 +436,11 @@ def write_design(db: Session, actor: User, name: str, data) -> dict:
         }
     if name == "patch_design_artifacts":
         return patch_artifacts(db, actor, data)
+    if name == "remove_design_group":
+        WORKSPACE.remove_empty_group(
+            db, data.project_id, data.group_id, data.version, commit=False
+        )
+        return {"group_id": str(data.group_id)}
     if name in {"create_design_collection", "update_design_collection"}:
         value = WORKSPACE.save_collection(
             db, data.project_id, getattr(data, "collection_id", None), data.data

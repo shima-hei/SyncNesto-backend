@@ -112,7 +112,10 @@ OWNERS = {
     "specifications": [("project_id", "projects", "id")],
     "screen_list_edit_receipts": [("project_id", "projects", "id")],
     "specification_revisions": [("specification_id", "specifications", "id")],
-    "specification_comments": [("specification_id", "specifications", "id")],
+    "specification_comments": [
+        ("specification_id", "specifications", "id"),
+        ("diagram_project_id", "projects", "id"),
+    ],
     "specification_links": [("specification_id", "specifications", "id")],
     "document_revisions": [("document_id", "project_documents", "id")],
     "document_attachments": [("document_id", "project_documents", "id")],
@@ -232,7 +235,8 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
                 for column, parent in MENTION_OWNERS.items()
             )
         )
-    return and_(
+    join_conditions = or_ if name == "specification_comments" else and_
+    return join_conditions(
         *(
             table.c[column].in_(
                 select(Base.metadata.tables[parent].c[key]).where(

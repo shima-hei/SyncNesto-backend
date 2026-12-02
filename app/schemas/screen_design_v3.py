@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.design_content import ApiUse
+from app.schemas.design_content import ApiUse, ScreenTransitionInput
 from app.schemas.specification import (
     ApiSpecification,
     SpecificationListItem,
@@ -110,6 +110,8 @@ class RelatedDraftCreate(BaseModel):
     step_id: UUID | None = None
     field_id: UUID | None = None
     api: ApiSpecification | None = None
+    transition: ScreenTransitionInput | None = None
+    create_transition_event: bool = False
 
     @model_validator(mode="after")
     def check_target(self):
@@ -120,9 +122,15 @@ class RelatedDraftCreate(BaseModel):
         ):
             raise ValueError("画面追加では遷移を同時に作成します")
         if self.kind == "api" and (
-            bool(self.field_id) == bool(self.event_id and self.step_id)
+            self.transition is not None
+            or self.create_transition_event
+            or bool(self.field_id) == bool(self.event_id and self.step_id)
         ):
             raise ValueError("APIを使う項目またはイベントと処理を指定してください")
+        if self.create_transition_event and (
+            self.transition is None or self.transition.event_id is None
+        ):
+            raise ValueError("新規イベントを紐付ける遷移を指定してください")
         return self
 
 

@@ -422,8 +422,20 @@ class SpecificationService:
             excerpt = data.quote
         if self.repository.comment_count(db, row.id) >= 500:
             raise BadRequestError(error_messages.SPECIFICATION_COMMENT_LIMIT)
+        parent = (
+            db.get(SpecificationComment, data.parent_id) if data.parent_id else None
+        )
+        if data.parent_id and (
+            parent is None
+            or parent.specification_id != row.id
+            or parent.field_path != data.field_path
+            or parent.parent_id is not None
+        ):
+            raise NotFoundError()
         comment = SpecificationComment(
             specification_id=row.id,
+            parent_id=data.parent_id,
+            is_resolved=data.parent_id is not None,
             author_id=user.id,
             field_path=data.field_path,
             field_snapshot=excerpt,
@@ -465,6 +477,8 @@ class SpecificationService:
         comment = self.repository.comment(db, row.id, comment_id)
         if comment is None:
             raise NotFoundError(error_messages.SPECIFICATION_COMMENT_NOT_FOUND)
+        if comment.parent_id is not None:
+            raise BadRequestError("返信の解決は親の指摘で操作してください")
         raise_if_version_conflict(
             current_version=comment.version,
             requested_version=version,

@@ -143,9 +143,37 @@ def create_related_draft(
     elif field is not None:
         field["options_api_id"] = created.id
     else:
-        raw["transitions"].append(
-            {"id": str(uuid4()), "name": command.title, "target_id": created.id}
+        transition = (
+            command.transition.model_dump(mode="json", exclude_none=True)
+            if command.transition is not None
+            else {"name": command.title}
         )
+        transition.setdefault("id", str(uuid4()))
+        raw["transitions"].append({**transition, "target_id": created.id})
+        if event_id := transition.get("event_id"):
+            action = next(
+                (item for item in raw["actions"] if item["id"] == event_id), None
+            )
+            if command.create_transition_event:
+                if action is not None:
+                    raise BadRequestError("同じIDのイベントが既にあります")
+                action = {
+                    "id": event_id,
+                    "name": transition.get("name") or command.title,
+                    "trigger": transition.get("trigger") or "クリック",
+                    "steps": [],
+                }
+                raw["actions"].append(action)
+            if action is None:
+                raise BadRequestError("遷移へ割り当てるイベントが見つかりません")
+            action["steps"].append(
+                {
+                    "id": str(uuid4()),
+                    "kind": "transition",
+                    "name": transition.get("name") or command.title,
+                    "transition_id": transition["id"],
+                }
+            )
     try:
         updated = ScreenSpecification.model_validate(raw)
     except ValidationError as error:

@@ -91,6 +91,16 @@ def design_field(row, path: str) -> str | None:
 
 def review_snapshot(row, path: str) -> str | None:
     """レイアウト上の領域を検証し、対象版と照合できる指摘値を返す。"""
+    if path == "screen" and row.kind == "screen":
+        return json.dumps(
+            {
+                "title": row.title,
+                "summary": row.summary,
+                "route": row.content.get("route", ""),
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        )
     if LAYOUT_ANNOTATION.fullmatch(path):
         annotation = design_value(row, path)
         if not isinstance(annotation, dict):

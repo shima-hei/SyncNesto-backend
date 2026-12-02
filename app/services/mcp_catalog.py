@@ -251,6 +251,23 @@ DESIGN_TOOLS = {
         "利用者が確認したレビュー判断を固定対象に反映する。承認前に未確定APIと利用要求を提示し、確認が得られた場合は記録する。",
         True,
     ),
+    "list_screen_diagram_comments": McpTool(
+        s.PageInput,
+        ("document:read",),
+        "案件の画面遷移図そのものへの内部指摘・返信と現在版を取得する。",
+    ),
+    "create_screen_diagram_comment": McpTool(
+        ds.ScreenDiagramCommentWrite,
+        ("document:update",),
+        "利用者が確認した対象版への図の内部指摘・返信を一件投稿する。",
+        True,
+    ),
+    "resolve_screen_diagram_comment": McpTool(
+        ds.ScreenDiagramCommentResolve,
+        ("document:update",),
+        "利用者が確認した図の内部指摘を版付きで解決・再オープンする。",
+        True,
+    ),
     "list_design_comments": McpTool(
         ds.DesignCommentListInput,
         ("document:read",),
@@ -294,6 +311,17 @@ DESIGN_TOOLS = {
         ds.DesignCollectionUpdate,
         ("document:update",),
         "利用者が確認したグループ・仕様セット・DBモデルの設定を版付きで更新する。",
+        True,
+    ),
+    "get_design_group_removal_impact": McpTool(
+        ds.DesignGroupRemovalImpact,
+        ("document:update",),
+        "機能グループの削除前に所属設計・子の件数と現在版を取得する。",
+    ),
+    "remove_design_group": McpTool(
+        ds.DesignGroupRemove,
+        ("document:update",),
+        "利用者が確認した空の機能グループと図の配置を版付きで削除する。",
         True,
     ),
     "get_design_links": McpTool(

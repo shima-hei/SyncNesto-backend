@@ -97,6 +97,7 @@ def test_graph_is_projection_and_layout_is_per_group(client, context):
             "name": "詳細へ",
             "kind": "transition",
             "condition": "検索結果あり",
+            "event_pending": True,
         }
     ]
     for group_id, x in [(None, 32), (group["id"], 84)]:
@@ -1141,3 +1142,123 @@ def test_draft_api_requires_an_explicit_method_for_export(client, context):
     output = client.get(f"{workspace(project)}/openapi").json()
     assert output["document"]["paths"] == {}
     assert "メソッド" in output["warnings"][0]
+
+
+def test_related_screen_transition_details_are_atomic_and_retriable(client, context):
+    _, project, specs = context
+    source = create(client, specs, "screen")
+    endpoint = f"{workspace(project)}/related-drafts"
+    transition = str(uuid4())
+    event = str(uuid4())
+    command = {
+        "kind": "screen",
+        "source_id": source["id"],
+        "source": update_data(source),
+        "request_id": str(uuid4()),
+        "title": "新しい遷移先",
+        "transition": {
+            "id": transition,
+            "name": "詳細を開く",
+            "mode": "drawer",
+            "event_id": event,
+            "condition": "担当者の場合",
+        },
+    }
+    rejected = client.post(endpoint, json=command)
+    assert rejected.status_code == 400, rejected.text
+    assert client.get(specs, params={"q": command["title"]}).json()["total"] == 0
+    command["create_transition_event"] = True
+    saved = client.post(endpoint, json=command)
+    assert saved.status_code == 201, saved.text
+    assert client.post(endpoint, json=command).json() == saved.json()
+    result = saved.json()
+    content = result["source"]["content"]
+    assert content["transitions"][0]["target_id"] == result["created"]["id"]
+    assert content["transitions"][0]["mode"] == "drawer"
+    assert content["transitions"][0]["condition"] == "担当者の場合"
+    assert content["transitions"][0]["event_id"] == event
+    assert content["actions"][0]["steps"][0]["transition_id"] == transition
+    assert client.get(specs, params={"q": command["title"]}).json()["total"] == 1
+
+
+def test_empty_group_removal_checks_version_and_does_not_remove_design(client, context):
+    _, project, specs = context
+    base = workspace(project)
+    group = client.post(
+        f"{base}/collections", json={"kind": "group", "name": "整理"}
+    ).json()
+    row = create(client, specs, "screen")
+    membership = f"{base}/memberships/{row['id']}"
+    current = client.put(
+        membership, json={"version": row["version"], "group_ids": [group["id"]]}
+    )
+    assert current.status_code == 200, current.text
+    url = f"{base}/groups/{group['id']}"
+    assert client.get(f"{url}/removal-impact").json() == {
+        "version": 1,
+        "members": 1,
+        "children": 0,
+    }
+    assert client.delete(url, params={"version": 1}).status_code == 400
+    assert (
+        client.put(
+            membership, json={"version": current.json()["version"], "group_ids": []}
+        ).status_code
+        == 200
+    )
+    assert client.delete(url, params={"version": 2}).status_code == 409
+    assert client.delete(url, params={"version": 1}).status_code == 204
+    assert client.get(f"{specs}/{row['id']}").status_code == 200
+    assert client.get(f"{url}/removal-impact").status_code == 404
+
+
+def test_diagram_review_is_project_scoped_and_revision_checked(
+    client, context, create_test_project, create_test_user, assign_project_role
+):
+    user, project, specs = context
+    other = create_test_project()
+    assign_project_role(user=user, project=other, role_key="project_admin")
+    url = f"{workspace(project)}/screen-diagram/comments"
+    foreign = f"{workspace(other)}/screen-diagram/comments"
+    stale = client.get(url).json()["diagram_revision"]
+    row = create(client, specs, "screen")
+    assert (
+        client.post(
+            url, json={"diagram_revision": stale, "body": "旧版への新規指摘"}
+        ).status_code
+        == 409
+    )
+    rev = client.get(url).json()["diagram_revision"]
+    saved = client.post(url, json={"diagram_revision": rev, "body": "図の分岐を確認"})
+    assert saved.status_code == 201, saved.text
+    anchor = saved.json()
+    payload = {"diagram_revision": rev, "parent_id": anchor["id"], "body": "確認済み"}
+    assert client.post(foreign, json=payload).status_code == 404
+    reply = client.post(url, json=payload)
+    assert reply.status_code == 201, reply.text
+    assert reply.json()["parent_id"] == anchor["id"]
+    assert client.get(f"{specs}/{row['id']}/comments").json() == []
+    assert (
+        client.patch(
+            f"{url}/{anchor['id']}",
+            json={"version": anchor["version"], "is_resolved": True},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.patch(
+            f"{url}/{anchor['id']}",
+            json={"version": anchor["version"], "is_resolved": False},
+        ).status_code
+        == 409
+    )
+    assert client.get(url).json()["total"] == 2
+    reader = create_test_user(email="diagram-review-reader@example.com")
+    assign_project_role(user=reader, project=project, role_key="viewer")
+    authorize_as(client, reader)
+    assert client.get(url).status_code == 200
+    assert (
+        client.post(url, json={"diagram_revision": rev, "body": "閲覧者"}).status_code
+        == 403
+    )
+    assert client.get(foreign).status_code in {403, 404}

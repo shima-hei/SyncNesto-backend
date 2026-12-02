@@ -147,6 +147,12 @@ class ScreenThumbnailLayer(BaseModel):
     kind: str
 
 
+class GroupRemovalImpact(BaseModel):
+    version: int
+    members: int
+    children: int
+
+
 class DesignNode(SpecificationListItem):
     """詳細文書を含めずに図・一覧を表示する。"""
 
@@ -180,6 +186,7 @@ class DesignEdge(BaseModel):
         default=None, exclude_if=lambda value: value in {None, "page"}
     )
     common: bool = Field(default=False, exclude_if=lambda value: not value)
+    event_pending: bool = Field(default=False, exclude_if=lambda value: not value)
     route_placement: ScreenEdgePlacementRead | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

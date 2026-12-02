@@ -37,6 +37,7 @@ from app.schemas.design_workspace import (
     DesignEdge,
     DesignNode,
     DesignOverview,
+    GroupRemovalImpact,
     MembershipUpdate,
     PlacementRead,
     PlacementUpdate,
@@ -201,6 +202,68 @@ class DesignWorkspaceService:
             db.flush()
         return row
 
+    def group_removal_impact(
+        self, db: Session, project_id: int, group_id: UUID
+    ) -> GroupRemovalImpact:
+        row = collection(db, project_id, group_id, "group")
+        members = db.scalar(
+            select(func.count())
+            .select_from(DesignMembership)
+            .where(
+                DesignMembership.project_id == project_id,
+                DesignMembership.group_id == group_id,
+            )
+        )
+        children = db.scalar(
+            select(func.count())
+            .select_from(DesignCollection)
+            .where(
+                DesignCollection.project_id == project_id,
+                DesignCollection.parent_id == group_id,
+            )
+        )
+        return GroupRemovalImpact(
+            version=row.version, members=members or 0, children=children or 0
+        )
+
+    def remove_empty_group(
+        self,
+        db: Session,
+        project_id: int,
+        group_id: UUID,
+        version: int,
+        *,
+        commit: bool = True,
+    ) -> None:
+        lock_project(db, project_id)
+        impact = self.group_removal_impact(db, project_id, group_id)
+        raise_if_version_conflict(
+            current_version=impact.version,
+            requested_version=version,
+            current=impact.model_dump(),
+        )
+        if impact.members or impact.children:
+            raise BadRequestError(
+                "所属する設計と子グループを整理してから削除してください"
+            )
+        db.execute(
+            delete(DesignPlacement).where(
+                DesignPlacement.project_id == project_id,
+                DesignPlacement.group_id == group_id,
+            )
+        )
+        db.execute(
+            delete(ScreenEdgePlacement).where(
+                ScreenEdgePlacement.project_id == project_id,
+                ScreenEdgePlacement.view_key == str(group_id),
+            )
+        )
+        db.delete(collection(db, project_id, group_id, "group"))
+        if commit:
+            db.commit()
+        else:
+            db.flush()
+
     def memberships(
         self, db: Session, project_id: int, specification_id: int
     ) -> MembershipUpdate:
@@ -235,6 +298,7 @@ class DesignWorkspaceService:
         commit: bool = True,
     ):
         """設計書と所属を同じ版として保存する。"""
+        lock_project(db, project_id)
         row = self.specifications.get(db, project_id, specification_id, lock=True)
         self.specifications.check_version(row, data.version)
         legal_groups = {item.id for item in self.collections(db, project_id, "group")}
@@ -851,6 +915,7 @@ class DesignWorkspaceService:
                             condition=item.get("condition", ""),
                             mode=item.get("mode") if kind == "screen" else None,
                             common=kind == "screen" and row["subtype"] == "layout",
+                            event_pending=kind == "screen" and not item.get("event_id"),
                             route_placement=routes.get((source, UUID(str(item["id"]))))
                             if kind == "screen"
                             else None,
