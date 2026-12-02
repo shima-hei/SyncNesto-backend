@@ -482,6 +482,64 @@ def test_batch_review_and_approval_apply_only_to_locked_target_versions(
     assert fixed["snapshot"]["dependencies"][0]["api_contract"]["defined"] is False
 
 
+def test_screen_list_detailed_draft_uses_same_idempotency_and_group_filters(
+    client, context
+):
+    _, project, specs = context
+    base = workspace(project)
+    groups = [
+        client.post(f"{base}/collections", json={"kind": "group", "name": name}).json()[
+            "id"
+        ]
+        for name in ("受付", "棚卸")
+    ]
+    request = {
+        "request_id": str(uuid4()),
+        "edits": [
+            {
+                "title": "詳細登録",
+                "draft": {
+                    "summary": "利用目的",
+                    "content": {
+                        "type": "screen",
+                        "route": "/detailed",
+                        "screen_kind": "detail",
+                    },
+                },
+                "group_ids": groups,
+            },
+            {"title": "クイック登録", "group_ids": groups[:1]},
+        ],
+    }
+    saved = client.post(f"{base}/screen-list/edits", json=request)
+    assert saved.status_code == 200, saved.text
+    detail, quick = saved.json()
+    assert client.post(f"{base}/screen-list/edits", json=request).json() == [
+        detail,
+        quick,
+    ]
+    row = client.get(f"{specs}/{detail['id']}").json()
+    assert row["summary"] == "利用目的" and row["content"]["route"] == "/detailed"
+    assert row["status"] == "draft" and row["content"].get("transitions", []) == []
+    active = client.get(
+        f"{base}/screen-list",
+        params={
+            "group_id": groups[0],
+            "filter_group_id": groups[1],
+            "q": f"SCR-{detail['id']:04d}",
+        },
+    )
+    assert active.status_code == 200, active.text
+    assert [item["id"] for item in active.json()["items"]] == [detail["id"]]
+    assert (
+        client.get(
+            f"{base}/screen-list",
+            params={"group_id": groups[0], "filter_group_id": groups[1]},
+        ).json()["total"]
+        == 1
+    )
+
+
 def test_screen_list_batches_match_versions_and_do_not_duplicate_on_retry(
     client, context, create_test_user
 ):
