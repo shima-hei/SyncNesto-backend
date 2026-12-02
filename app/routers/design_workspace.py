@@ -52,9 +52,14 @@ from app.schemas.screen_diagram_review import (
 )
 from app.schemas.screen_list import (
     ScreenListBatch,
+    ScreenListDuplicate,
+    ScreenListGroupCreate,
+    ScreenListImport,
+    ScreenListImportResult,
     ScreenListMember,
     ScreenListQuery,
     ScreenListRead,
+    ScreenListRow,
     ScreenListSaved,
 )
 from app.schemas.specification import SpecificationCommentUpdate, SpecificationRead
@@ -128,6 +133,54 @@ def design_screen_list(
 ):
     """案件の画面を関連、担当、表示条件とともに取得する。"""
     return screens.listing(db, project_id, params, user)
+
+
+@router.get("/screen-list/rows", response_model=list[ScreenListRow])
+def design_screen_rows(
+    project_id: int,
+    ids: Annotated[
+        list[Annotated[int, Field(gt=0, le=2_147_483_647)]],
+        Query(min_length=1, max_length=100),
+    ],
+    db: Db,
+    user: Editor,
+):
+    return screens.listing(
+        db, project_id, ScreenListQuery(page_size=100), user, screen_ids=ids
+    ).items
+
+
+@router.post("/screen-list/groups", status_code=201, response_model=CollectionRead)
+def create_screen_list_group(
+    project_id: int, data: ScreenListGroupCreate, db: Db, user: Editor
+):
+    return screens.create_group(db, project_id, user, data)
+
+
+@router.post("/screen-list/import", response_model=ScreenListImportResult)
+def import_screen_list(
+    project_id: int,
+    data: ScreenListImport,
+    db: Db,
+    user: Creator,
+    check_only: bool = False,
+):
+    if check_only and not screens.specifications.can_read_target(
+        db, user, project_id, "specification"
+    ):
+        raise ForbiddenError()
+    return screens.import_screens(db, project_id, user, data, check_only=check_only)
+
+
+@router.post(
+    "/screen-list/{source_id}/duplicate",
+    status_code=201,
+    response_model=ScreenListSaved,
+)
+def duplicate_screen_list_row(
+    project_id: int, source_id: int, data: ScreenListDuplicate, db: Db, user: Creator
+):
+    return screens.duplicate(db, project_id, user, source_id, data)
 
 
 @router.get("/screen-list/members", response_model=list[ScreenListMember])

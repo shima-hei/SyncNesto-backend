@@ -134,3 +134,52 @@ class ScreenListSaved(BaseModel):
     id: int
     version: int
     title: str
+
+
+class ScreenListDuplicate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    request_id: UUID
+    source_version: int = Field(gt=0)
+    title: str = Field(min_length=1, max_length=200)
+    route: str = Field(default="", max_length=1000)
+    assignee_id: int | None = Field(default=None, gt=0)
+    group_ids: list[UUID] = Field(default_factory=list, max_length=40)
+    include_api: bool = True
+    include_relations: bool = False
+    include_transitions: bool = False
+
+
+class ScreenListGroupCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    request_id: UUID
+    name: str = Field(min_length=1, max_length=200)
+    parent_id: UUID | None = None
+
+
+class ScreenListImportRow(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=200)
+    route: str = Field(default="", max_length=1000)
+    summary: str = Field(default="", max_length=10000)
+    screen_kind: ScreenKind = "other"
+    assignee_id: int | None = Field(default=None, gt=0)
+    group_ids: list[UUID] = Field(default_factory=list, max_length=40)
+
+
+class ScreenListImport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    request_id: UUID
+    rows: list[ScreenListImportRow] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def require_bounded_input(self):
+        data = self.model_dump_json(exclude_unset=True)
+        if len(data.encode("utf-8")) > 2 * 1024 * 1024:
+            raise ValueError("取り込めるデータは2 MiBまでです。")
+        return self
+
+
+class ScreenListImportResult(BaseModel):
+    saved: list[ScreenListSaved] = Field(default_factory=list)
+    matching_names: list[str] = Field(default_factory=list)
+    matching_routes: list[str] = Field(default_factory=list)

@@ -1320,3 +1320,216 @@ def test_diagram_review_is_project_scoped_and_revision_checked(
         == 403
     )
     assert client.get(foreign).status_code in {403, 404}
+
+
+def test_screen_list_retry_group_and_fetch_exact_ids(
+    client,
+    context,
+    create_test_project,
+    create_test_user,
+    assign_project_role,
+):
+    actor, project, specs = context
+    base = f"{workspace(project)}/screen-list"
+    parent = client.post(
+        base + "/groups", json={"request_id": str(uuid4()), "name": "受付"}
+    )
+    assert parent.status_code == 201, parent.text
+    command = {
+        "request_id": str(uuid4()),
+        "name": "受付詳細",
+        "parent_id": parent.json()["id"],
+    }
+    first = client.post(base + "/groups", json=command)
+    assert first.status_code == 201, first.text
+    assert client.post(base + "/groups", json=command).json() == first.json()
+    assert (
+        client.post(base + "/groups", json={**command, "name": "別名"}).status_code
+        == 409
+    )
+    assert len(client.get(workspace(project) + "/collections").json()) == 2
+
+    screen = create(client, specs, "screen")
+    api = create(client, specs, "api")
+    other = create_test_project()
+    assign_project_role(user=actor, project=other, role_key="project_admin")
+    foreign = create(client, f"/projects/{other.id}/specifications", "screen")
+    response = client.get(
+        base + "/rows", params={"ids": [foreign["id"], api["id"], screen["id"]]}
+    )
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [screen["id"]]
+    reader = create_test_user(email="read-only-v35@example.com")
+    assign_project_role(user=reader, project=project, role_key="viewer")
+    authorize_as(client, reader)
+    assert client.get(base + "/rows", params={"ids": [screen["id"]]}).status_code == 403
+    assert client.post(base + "/groups", json=command).status_code == 403
+
+
+def test_screen_duplicate_preserves_design_without_source_revision_or_edges(
+    client,
+    context,
+    create_test_user,
+    assign_project_role,
+):
+    _, project, specs = context
+    base = f"{workspace(project)}/screen-list"
+    source = create(client, specs, "screen")
+    target = create(client, specs, "screen")
+    api = create(client, specs, "api")
+    field, event, transition, step, board, component = (str(uuid4()) for _ in range(6))
+    edit = update_data(source)
+    edit["content"].update(
+        {
+            "route": "/original",
+            "fields": [{"id": field, "name": "確認", "options_api_id": api["id"]}],
+            "actions": [
+                {
+                    "id": event,
+                    "field_id": field,
+                    "steps": [
+                        {"id": step, "kind": "transition", "transition_id": transition},
+                        {
+                            "kind": "api",
+                            "specification_id": api["id"],
+                            "on_success": step,
+                            "api_use": {
+                                "items": [{"direction": "input", "field_ids": [field]}]
+                            },
+                        },
+                    ],
+                }
+            ],
+            "transitions": [
+                {"id": transition, "event_id": event, "target_id": target["id"]}
+            ],
+            "artboards": [
+                {
+                    "id": board,
+                    "components": [
+                        {
+                            "id": component,
+                            "kind": "button",
+                            "event_id": event,
+                            "field_id": field,
+                        },
+                    ],
+                }
+            ],
+            "representative_preview": {"kind": "wireframe", "target_id": board},
+        }
+    )
+    updated = client.patch(f"{specs}/{source['id']}", json=edit)
+    assert updated.status_code == 200, updated.text
+    source = updated.json()
+    url = f"{base}/{source['id']}/duplicate"
+    command = {
+        "request_id": str(uuid4()),
+        "title": "複製画面",
+        "source_version": source["version"],
+    }
+    wrong_source = client.post(url, json={**command, "source_version": 1})
+    assert wrong_source.status_code == 409
+    saved = client.post(url, json=command)
+    assert saved.status_code == 201, saved.text
+    result = saved.json()
+    assert client.post(url, json=command).json() == result
+    assert client.post(url, json={**command, "title": "重複不可"}).status_code == 409
+    assert source == client.get(f"{specs}/{source['id']}").json()
+    copied = client.get(f"{specs}/{result['id']}").json()
+    assert (
+        result["id"] != source["id"]
+        and copied["status"] == "draft"
+        and copied["version"] == 1
+    )
+    content = copied["content"]
+    assert (
+        not content["route"]
+        and not content["transitions"]
+        and not copied.get("assignee_id")
+    )
+    (copied_field,) = content["fields"]
+    (copied_event,) = content["actions"]
+    (copied_board,) = content["artboards"]
+    assert copied_board["id"] != board
+    assert content["representative_preview"]["target_id"] == copied_board["id"]
+    assert copied_board["components"][0]["id"] != component
+    assert copied_board["components"][0]["event_id"] == copied_event["id"] != event
+    assert copied_event["field_id"] == copied_field["id"] != field
+    assert copied_event["steps"][0]["id"] != step
+    assert not copied_event["steps"][0].get("transition_id")
+    assert copied_event["steps"][1]["on_success"] == copied_event["steps"][0]["id"]
+    assert copied_event["steps"][1]["api_use"]["items"][0]["field_ids"] == [
+        copied_field["id"]
+    ]
+    assert copied_event["steps"][1]["specification_id"] == api["id"]
+    excluded = client.post(
+        url,
+        json={
+            **command,
+            "request_id": str(uuid4()),
+            "include_api": False,
+            "include_transitions": True,
+        },
+    )
+    assert excluded.status_code == 201, excluded.text
+    content = client.get(f"{specs}/{excluded.json()['id']}").json()["content"]
+    assert not content["fields"][0].get("options_api_id")
+    assert not content["actions"][0]["steps"][1].get("api_use")
+    assert (
+        content["actions"][0]["steps"][0]["transition_id"]
+        == content["transitions"][0]["id"]
+        != transition
+    )
+    assert content["transitions"][0]["target_id"] == target["id"]
+    reader = create_test_user(email="screen-v35-reader@example.com")
+    assign_project_role(user=reader, project=project, role_key="viewer")
+    authorize_as(client, reader)
+    assert client.post(url, json=command).status_code == 403
+
+
+def test_screen_import_checks_matches_and_creates_only_drafts(client, context):
+    _, project, specs = context
+    existing = create(client, specs, "screen")
+    base = f"{workspace(project)}/screen-list"
+    command = {
+        "request_id": str(uuid4()),
+        "rows": [{"title": existing["title"], "route": "/import", "summary": "目的"}],
+    }
+    preview = client.post(base + "/import?check_only=true", json=command)
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == {
+        "saved": [],
+        "matching_names": [existing["title"].lower()],
+        "matching_routes": [],
+    }
+    assert client.get(base).json()["total"] == 1
+    saved = client.post(base + "/import", json=command)
+    assert saved.status_code == 200, saved.text
+    (row,) = saved.json()["saved"]
+    assert row["id"] != existing["id"]
+    assert client.post(base + "/import", json=command).json() == saved.json()
+    copy = client.get(f"{specs}/{row['id']}").json()
+    assert copy["status"] == "draft" and copy["summary"] == "目的"
+    assert copy["content"]["route"] == "/import" and not copy["content"]["transitions"]
+    assert (
+        client.post(
+            base + "/import",
+            json={**command, "rows": [{"title": "X", "id": existing["id"]}]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            base + "/import", json={**command, "rows": [{"title": "X"}] * 101}
+        ).status_code
+        == 422
+    )
+    massive = [
+        {"title": f"大量 {index}", "summary": "あ" * 10000} for index in range(80)
+    ]
+    assert (
+        client.post(base + "/import", json={**command, "rows": massive}).status_code
+        == 422
+    )
+    assert client.get(base).json()["total"] == 2
