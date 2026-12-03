@@ -5,7 +5,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.design_content import ArtifactKind, json_size, validate_document_tree
+from app.schemas.design_content import (
+    ArtifactKind,
+    DatabaseColumn,
+    json_size,
+    validate_document_tree,
+)
 from app.schemas.specification import SpecificationListItem
 
 DdlScope = Literal["table", "dependencies", "model"]
@@ -155,6 +160,15 @@ class GroupRemovalImpact(BaseModel):
     children: int
 
 
+class DictionaryColumns(BaseModel):
+    """対象ページのカラム定義とキー制約の投影。"""
+
+    columns: list[DatabaseColumn]
+    primary_keys: list[UUID]
+    foreign_keys: list[UUID]
+    not_null: list[UUID]
+
+
 class DesignNode(SpecificationListItem):
     """詳細文書を含めずに図・一覧を表示する。"""
 
@@ -164,6 +178,9 @@ class DesignNode(SpecificationListItem):
     group_ids: list[UUID] = Field(default_factory=list)
     placement: PlacementRead | None = None
     field_labels: list[str] = Field(default_factory=list)
+    dictionary_columns: DictionaryColumns | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     column_count: int | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

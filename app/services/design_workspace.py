@@ -625,8 +625,15 @@ class DesignWorkspaceService:
         screen_id: int | None = None,
         screen_kind: ScreenKind | None = None,
         thumbnails: bool = False,
+        dictionary_columns: bool = False,
     ) -> DesignDiagram:
         """設計書から画面遷移・外部キーを投影し、配置と統合する。"""
+        if dictionary_columns and (
+            kind != "database" or include_references or page_size > 20
+        ):
+            raise BadRequestError(
+                "横断辞書はDB設計を20テーブル以下のページで取得してください"
+            )
         view_key = diagram_view_key(group_id, screen_id)
         if screen_id is not None and kind != "screen":
             raise BadRequestError("画面別の図には画面設計を指定してください")
@@ -871,11 +878,29 @@ class DesignWorkspaceService:
                         for column_id in constraint.get("column_ids", []):
                             if code not in column_keys[column_id]:
                                 column_keys[column_id].append(code)
+            dictionary = None
+            if dictionary_columns:
+                ids_by_kind = {
+                    "primary_key": set(),
+                    "foreign_key": set(),
+                    "not_null": set(),
+                }
+                for definition in row["transitions"] or []:
+                    ids_for_kind = ids_by_kind.get(definition["kind"])
+                    if ids_for_kind is not None:
+                        ids_for_kind.update(definition.get("column_ids", []))
+                dictionary = {
+                    "columns": row["columns"] or [],
+                    "primary_keys": sorted(ids_by_kind["primary_key"]),
+                    "foreign_keys": sorted(ids_by_kind["foreign_key"]),
+                    "not_null": sorted(ids_by_kind["not_null"]),
+                }
             nodes.append(
                 DesignNode.model_validate(
                     {
                         **row,
                         "identifier": row["identifier"] or "",
+                        "dictionary_columns": dictionary,
                         "subtype": row["subtype"] or "",
                         "group_ids": memberships[source],
                         "placement": placements.get(source),

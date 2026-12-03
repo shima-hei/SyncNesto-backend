@@ -316,6 +316,7 @@ def design_diagram(
     screen_id: int | None = Query(default=None, ge=1),
     screen_kind: ScreenKind | None = None,
     thumbnails: bool = False,
+    dictionary_columns: bool = False,
     state: Literal["draft", "in_review", "changes_requested", "approved"] | None = None,
     namespace: str = Query(default="", max_length=63),
     q: str = Query(default="", max_length=200),
@@ -338,6 +339,7 @@ def design_diagram(
         screen_id=screen_id,
         screen_kind=screen_kind,
         thumbnails=thumbnails,
+        dictionary_columns=dictionary_columns,
     )
 
 

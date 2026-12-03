@@ -964,6 +964,24 @@ def test_database_ddl_executes_in_disposable_database(client, context, db):
     )
     assert searched["total"] == 1 and len(searched["edges"]) == 2
     assert searched["nodes"][0]["column_count"] == 3
+    summary = diagram(
+        client,
+        project,
+        "database",
+        namespace=name,
+        dictionary_columns=True,
+        page_size=1,
+    )
+    assert summary["total"] == 2 and len(summary["nodes"]) == 1
+    dictionary = summary["nodes"][0]["dictionary_columns"]
+    assert [column["physical_name"] for column in dictionary["columns"]] == [
+        "id",
+        "related",
+        "calculated",
+    ]
+    assert dictionary["primary_keys"] == [first_id]
+    assert dictionary["foreign_keys"] == [rows[0]["content"]["columns"][1]["id"]]
+    assert "dictionary_columns" not in searched["nodes"][0]
     assert searched["nodes"][0]["foreign_key_count"] == 1
     missing = client.get(
         f"{base}/ddl", params={"design_id": 2147483647, "scope": "table"}
