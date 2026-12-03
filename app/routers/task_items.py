@@ -1,6 +1,7 @@
 """タスク本体APIのルーティングを定義するモジュール。"""
 
 from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
@@ -19,6 +20,9 @@ from app.schemas.task import (
     RequirementTaskProgressRead,
     RequirementTaskRelationCreate,
     RequirementTaskRelationRead,
+    TaskBoardColumnPreview,
+    TaskBoardPreviewQuery,
+    TaskBoardPreviewResponse,
     TaskCreate,
     TaskHierarchyFilter,
     TaskListResponse,
@@ -95,6 +99,41 @@ def list_tasks(
             db,
             tasks,
         ),
+    )
+
+
+@router.get(
+    "/projects/{project_id}/tasks/board-preview",
+    response_model=TaskBoardPreviewResponse,
+)
+def read_task_board_preview(
+    project_id: int,
+    query: Annotated[TaskBoardPreviewQuery, Query()],
+    _: User = Depends(require_project_permission("task:read")),
+    db: Session = Depends(get_db),
+) -> TaskBoardPreviewResponse:
+    """既存の一覧条件に合う列の件数と表示カードを取得する。"""
+    columns = task_service.list_board_column_previews(db, project_id, query)
+    tasks = [task for items, _ in columns.values() for task in items]
+    child_counts = task_service.count_board_children(db, project_id, tasks)
+    presentation_data = task_presentation_data_service.get_task_presentation_data(
+        db, tasks, child_counts=child_counts
+    )
+    return TaskBoardPreviewResponse(
+        columns={
+            status: TaskBoardColumnPreview(
+                total=total,
+                items=task_presenter.build_task_responses(
+                    items, presentation_data=presentation_data
+                ),
+                child_counts={
+                    task.id: child_counts[task.id]
+                    for task in items
+                    if task.id in child_counts
+                },
+            )
+            for status, (items, total) in columns.items()
+        }
     )
 
 

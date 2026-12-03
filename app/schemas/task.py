@@ -193,6 +193,52 @@ class TaskListResponse(BaseModel):
     page_size: int
 
 
+class TaskBoardPreviewQuery(BaseModel):
+    """ボード初回表示または単一列の追加ページの条件。"""
+
+    page: int = Field(default=1, ge=1, le=2_147_483_647)
+    page_size: int = Field(default=20, ge=1, le=20)
+    fold_completed: bool = True
+    status: str | None = None
+    statuses: list[str] | None = Field(default=None, max_length=50)
+    exclude_statuses: list[str] | None = Field(default=None, max_length=50)
+    hierarchy: TaskHierarchyFilter | None = None
+    assignee_id: int | None = None
+    requirement_id: int | None = None
+    parent_task_id: int | None = None
+    phase_scope: PhaseScope | None = None
+    phase_id: int | None = Field(default=None, gt=0)
+    root_only: bool | None = None
+    start_date_from: date | None = None
+    due_date_to: date | None = None
+    overdue: bool | None = None
+    task_type: str | None = None
+    priority: str | None = None
+    tag: str | None = None
+    sort: str | None = None
+    q: str | None = None
+
+    @model_validator(mode="after")
+    def require_status_for_later_pages(self) -> "TaskBoardPreviewQuery":
+        if self.page > 1 and not self.status:
+            raise ValueError("追加ページでは状態を指定してください")
+        return self
+
+
+class TaskBoardColumnPreview(BaseModel):
+    """状態の総件数、表示カード、子が存在するカードの直接の子件数。"""
+
+    total: int
+    items: list[TaskRead]
+    child_counts: dict[int, int]
+
+
+class TaskBoardPreviewResponse(BaseModel):
+    """状態別の初回表示。該当タスクがない状態は省略する。"""
+
+    columns: dict[str, TaskBoardColumnPreview]
+
+
 class TaskTagListResponse(BaseModel):
     """プロジェクト内タスクタグ候補一覧レスポンスschema。"""
 

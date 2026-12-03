@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from threading import Barrier
 
 from fastapi.testclient import TestClient
@@ -17,6 +17,91 @@ from app.models.user import User
 from app.schemas.task import TaskCreate
 from app.services.task import TaskService
 from tests.helpers.auth import authorize_as
+
+
+def test_board_preview_matches_filtered_column_pages_and_folds_completed(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    """画面と同じ条件で件数を集計し、折りたたんだ状態は件数だけ返す。"""
+    viewer = create_test_user(email="board-viewer@example.com")
+    project = create_test_project()
+    other_project = create_test_project()
+    assign_project_role(user=viewer, project=project, role_key="viewer")
+    authorize_as(client, viewer)
+
+    by_code = {}
+    for code, status, tags in (
+        ("P-1", "backlog", ["visible"]),
+        ("P-2", "backlog", ["visible"]),
+        ("P-3", "backlog", ["other"]),
+        ("P-4", "done", ["visible"]),
+        ("P-5", "cancelled", ["visible"]),
+        ("P-6", "legacy-status", ["visible"]),
+    ):
+        by_code[code] = create_test_task(
+            project=project, task_code=code, status=status, tags=tags
+        )
+    create_test_task(project=other_project, status="backlog", tags=["visible"])
+    first_child = create_test_task(project=project)
+    second_child = create_test_task(project=project)
+    removed_child = create_test_task(project=project)
+    grandchild = create_test_task(project=project)
+    first_child.parent_task_id = by_code["P-2"].id
+    second_child.parent_task_id = by_code["P-1"].id
+    removed_child.parent_task_id = by_code["P-2"].id
+    removed_child.deleted_at = datetime.now(UTC)
+    grandchild.parent_task_id = first_child.id
+    db.commit()
+
+    path = f"/projects/{project.id}/tasks"
+    filters: dict[str, str | int | list[str]] = {
+        "tag": "visible",
+        "page_size": 1,
+        "sort": "code_desc",
+    }
+    backlog = client.get(path, params={**filters, "status": "backlog"}).json()
+    preview = client.get(f"{path}/board-preview", params=filters)
+    assert preview.status_code == 200
+    assert preview.json()["columns"] == {
+        "backlog": {
+            "total": 2,
+            "items": backlog["items"],
+            "child_counts": {str(by_code["P-2"].id): 1},
+        },
+        "done": {"total": 1, "items": [], "child_counts": {}},
+        "cancelled": {"total": 1, "items": [], "child_counts": {}},
+    }
+    assert backlog["items"][0]["task_code"] == "P-2"
+    second_params = {**filters, "status": "backlog", "page": 2}
+    second_list = client.get(path, params=second_params).json()
+    second = client.get(f"{path}/board-preview", params=second_params)
+    assert second.status_code == 200
+    assert second.json()["columns"] == {
+        "backlog": {
+            "total": 2,
+            "items": second_list["items"],
+            "child_counts": {str(by_code["P-1"].id): 1},
+        }
+    }
+    assert client.get(f"{path}/board-preview", params={"page": 2}).status_code == 422
+
+    filters["statuses"] = ["backlog", "done"]
+    filters["exclude_statuses"] = ["backlog"]
+    expanded = client.get(
+        f"{path}/board-preview", params={**filters, "fold_completed": False}
+    )
+    assert expanded.status_code == 200
+    assert list(expanded.json()["columns"]) == ["done"]
+    assert expanded.json()["columns"]["done"]["items"][0]["task_code"] == "P-4"
+
+    denied = client.get(f"/projects/{other_project.id}/tasks/board-preview")
+    assert denied.status_code == 403
+    assert "columns" not in denied.json()
 
 
 def test_create_task_returns_task_for_project_member(

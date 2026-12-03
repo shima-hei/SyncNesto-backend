@@ -3,7 +3,7 @@
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import delete, or_, select, text
+from sqlalchemy import case, delete, func, or_, select, text
 from sqlalchemy.orm import Session, aliased
 
 from app.models.task import (
@@ -48,6 +48,23 @@ class TaskRepository:
                 )
             ).all()
         )
+
+    def count_children_by_parent(
+        self, db: Session, project_id: int, task_ids: list[int]
+    ) -> dict[int, int]:
+        """ボードに表示するタスクの直接の子を、同じ案件内で集計する。"""
+        if not task_ids:
+            return {}
+        rows = db.execute(
+            select(Task.parent_task_id, func.count())
+            .where(
+                Task.project_id == project_id,
+                Task.parent_task_id.in_(task_ids),
+                Task.deleted_at.is_(None),
+            )
+            .group_by(Task.parent_task_id)
+        )
+        return {parent_id: count for parent_id, count in rows if parent_id is not None}
 
     def create(
         self,
@@ -293,6 +310,49 @@ class TaskRepository:
             "progress_desc": [Task.progress_percent.desc(), Task.id.desc()],
         }
         return sort_map.get(sort or "", [Task.sort_order.asc(), Task.id.asc()])
+
+    def list_board_column_previews(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        page_size: int,
+        fold_completed: bool,
+        sort: str | None,
+        **filters: Any,
+    ) -> dict[str, tuple[list[Task], int]]:
+        """一覧と同じ条件・順序で、状態別件数と先頭ページを取得する。"""
+        folded = ("done", "cancelled") if fold_completed else ()
+        ranked = (
+            self.filtered_query(db, project_id=project_id, **filters)
+            .with_entities(
+                Task.id,
+                Task.status,
+                func.count().over(partition_by=Task.status).label("total"),
+                func.row_number()
+                .over(partition_by=Task.status, order_by=self._build_order_by(sort))
+                .label("position"),
+            )
+            .subquery()
+        )
+        # 折りたたんだ列では件数を受け取るための先頭行だけをSQLで取得する。
+        limit = (
+            case((ranked.c.status.in_(folded), 1), else_=page_size)
+            if folded
+            else page_size
+        )
+        rows = db.execute(
+            select(Task, ranked.c.total)
+            .join(ranked, ranked.c.id == Task.id)
+            .where(ranked.c.position <= limit)
+            .order_by(ranked.c.status, ranked.c.position)
+        )
+        columns: dict[str, tuple[list[Task], int]] = {}
+        for task, total in rows:
+            items, _ = columns.setdefault(task.status, ([], total))
+            if task.status not in folded:
+                items.append(task)
+        return columns
 
     def list_tags(self, db: Session, project_id: int) -> list[str]:
         """プロジェクト内の未削除タスクで使われているタグを取得する。"""

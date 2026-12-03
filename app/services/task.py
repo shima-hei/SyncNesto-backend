@@ -38,6 +38,7 @@ from app.repositories.task_requirement import (
 )
 from app.schemas.task import (
     RequirementTaskProgressRead,
+    TaskBoardPreviewQuery,
     TaskCreate,
     TaskPlanningUpdate,
     TaskUpdate,
@@ -419,17 +420,15 @@ class TaskService:
         q: str | None = None,
     ) -> tuple[list[Task], int]:
         """プロジェクト内タスク一覧を取得する。"""
-        self._ensure_project_exists(db, project_id)
-        if requirement_id is not None:
-            self._ensure_requirement_in_project(db, project_id, requirement_id)
-        if parent_task_id is not None and root_only:
-            raise BadRequestError(error_messages.TASK_PARENT_FILTER_CONFLICT)
-        if parent_task_id is not None:
-            self._validate_parent_task(db, project_id, parent_task_id)
-        if phase_id is not None:
-            if phase_scope not in (None, "phase"):
-                raise BadRequestError(error_messages.TASK_PHASE_FILTER_CONFLICT)
-            TaskPhaseService().read(db, project_id, phase_id)
+        self._validate_list_scope(
+            db,
+            project_id,
+            requirement_id,
+            parent_task_id,
+            root_only,
+            phase_scope,
+            phase_id,
+        )
         return self.task_repository.list_paginated(
             db,
             project_id=project_id,
@@ -454,6 +453,71 @@ class TaskService:
             sort=sort,
             q=q,
         )
+
+    def list_board_column_previews(
+        self, db: Session, project_id: int, query: TaskBoardPreviewQuery
+    ) -> dict[str, tuple[list[Task], int]]:
+        """一覧と同じ案件境界を検証してボードの初回または追加ページを取得する。"""
+        self._validate_list_scope(
+            db,
+            project_id,
+            query.requirement_id,
+            query.parent_task_id,
+            query.root_only,
+            query.phase_scope,
+            query.phase_id,
+        )
+        statuses = [
+            status
+            for status in TASK_STATUS_LABELS
+            if query.statuses is None or status in query.statuses
+        ]
+        filters = query.model_dump(exclude={"page", "fold_completed", "statuses"})
+        if query.page > 1 and query.status is not None:
+            if query.status not in statuses:
+                return {}
+            return {
+                query.status: self.task_repository.list_paginated(
+                    db, project_id=project_id, page=query.page, **filters
+                )
+            }
+        return self.task_repository.list_board_column_previews(
+            db,
+            project_id=project_id,
+            statuses=statuses,
+            fold_completed=query.fold_completed,
+            **filters,
+        )
+
+    def count_board_children(
+        self, db: Session, project_id: int, tasks: list[Task]
+    ) -> dict[int, int]:
+        """ボードに表示する行の、同じ案件内の直接の子件数を返す。"""
+        return self.task_repository.count_children_by_parent(
+            db, project_id, [task.id for task in tasks]
+        )
+
+    def _validate_list_scope(
+        self,
+        db: Session,
+        project_id: int,
+        requirement_id: int | None,
+        parent_task_id: int | None,
+        root_only: bool | None,
+        phase_scope: PhaseScope | None,
+        phase_id: int | None,
+    ) -> None:
+        self._ensure_project_exists(db, project_id)
+        if requirement_id is not None:
+            self._ensure_requirement_in_project(db, project_id, requirement_id)
+        if parent_task_id is not None and root_only:
+            raise BadRequestError(error_messages.TASK_PARENT_FILTER_CONFLICT)
+        if parent_task_id is not None:
+            self._validate_parent_task(db, project_id, parent_task_id)
+        if phase_id is not None:
+            if phase_scope not in (None, "phase"):
+                raise BadRequestError(error_messages.TASK_PHASE_FILTER_CONFLICT)
+            TaskPhaseService().read(db, project_id, phase_id)
 
     def get_task(self, db: Session, task_id: int) -> Task:
         """タスクを取得する。"""

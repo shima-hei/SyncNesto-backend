@@ -46,12 +46,15 @@ class TaskPresentationDataService:
         self,
         db: Session,
         tasks: list[Task],
+        *,
+        child_counts: dict[int, int] | None = None,
     ) -> TaskPresentationData:
         """タスクレスポンス整形に必要な表示補助データを取得する。
 
         Args:
             db: DBセッション。
             tasks: レスポンスへ変換するタスク一覧。
+            child_counts: 呼び出し元が取得済みの直接の子件数。
 
         Returns:
             タスクレスポンス整形に必要な表示補助データ。
@@ -78,8 +81,10 @@ class TaskPresentationDataService:
                     db, sorted({task.project_id for task in tasks})
                 )
             },
-            task_ids_with_children=self.task_repository.list_ids_with_children(
-                db, task_ids
+            task_ids_with_children=(
+                set(child_counts)
+                if child_counts is not None
+                else self.task_repository.list_ids_with_children(db, task_ids)
             ),
             phase_fields=TaskPhaseRepository().presentation(db, tasks),
             requirements_by_task_id=requirements_by_task_id,
