@@ -1,5 +1,6 @@
 """OpenAPIとDB設計の出力、および選択したOpenAPI操作の取込。"""
 
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select, tuple_
@@ -10,6 +11,7 @@ from app.models.specification import Specification, SpecificationRevision
 from app.models.user import User
 from app.schemas.design_content import DatabaseSpecification
 from app.schemas.design_workspace import (
+    DdlScope,
     FormatExport,
     OpenApiChange,
     OpenApiImport,
@@ -21,14 +23,20 @@ from app.schemas.specification import (
     SpecificationRead,
 )
 from app.services.conflict import raise_if_version_conflict
-from app.services.design_ddl import generate_ddl
+from app.services.design_ddl import generate_ddl, label
 from app.services.design_openapi import (
+    METHODS,
+    TEMPLATE,
     check_document,
     legacy_operation,
     operations,
     path_metadata,
 )
-from app.services.design_workspace import collection, lock_project
+from app.services.design_workspace import (
+    DesignWorkspaceService,
+    collection,
+    lock_project,
+)
 from app.services.specification import SpecificationService
 
 
@@ -215,14 +223,121 @@ def import_specification(
     return OpenApiResult(changes=report, applied=len(updated))
 
 
+def _project_openapi(db: Session, project_id: int, *, inspect: bool) -> FormatExport:
+    """互換な仕様セットのみを1つの文書として出力する。"""
+    collections = DesignWorkspaceService().collections(db, project_id, "api_set")
+    combined: dict = {}
+    warnings: list[str] = []
+    for entry in [None, *collections]:
+        result = export_openapi(
+            db, project_id, entry.id if entry else None, None, None, inspect=True
+        )
+        document = result.document or {}
+        paths = document.get("paths", {})
+        warnings.extend(result.warnings)
+        root = {
+            key: value
+            for key, value in document.items()
+            if key not in {"info", "paths", "components"}
+        }
+        components = document.get("components", {})
+        if not isinstance(components, dict):
+            raise BadRequestError("共通定義をオブジェクトで指定してください")
+        if not paths and not components:
+            continue
+        if not combined:
+            combined = {
+                **root,
+                "info": {"title": "案件のAPI設計", "version": "0.1.0"},
+                "paths": {},
+                "components": {},
+            }
+        elif root != {
+            key: value
+            for key, value in combined.items()
+            if key not in {"info", "paths", "components"}
+        }:
+            raise BadRequestError(
+                "仕様セット間のOpenAPI版または共通設定が異なります。セットごとに出力してください"
+            )
+        for path, definition in paths.items():
+            target = combined["paths"].setdefault(path, {})
+            if not isinstance(definition, dict) or not isinstance(target, dict):
+                if target != {} and target != definition:
+                    raise BadRequestError(
+                        f"仕様セット間で同じパスの設定が競合します（{path}）"
+                    )
+                combined["paths"][path] = definition
+                continue
+            for key, value in definition.items():
+                if key in target and (key in METHODS or target[key] != value):
+                    raise BadRequestError(
+                        f"仕様セット間でパス・操作が競合します（{key} {path}）"
+                    )
+                target[key] = value
+        for category, definitions in components.items():
+            if category.startswith("x-"):
+                previous = combined["components"].setdefault(category, definitions)
+                if previous != definitions:
+                    raise BadRequestError(
+                        f"仕様セット間で共通定義の拡張が競合します（{category}）"
+                    )
+                continue
+            if not isinstance(definitions, dict):
+                raise BadRequestError("共通定義の分類をオブジェクトで指定してください")
+            target = combined["components"].setdefault(category, {})
+            for name, definition in definitions.items():
+                if name in target and target[name] != definition:
+                    raise BadRequestError(
+                        f"仕様セット間で共通定義が競合します（{category}/{name}）"
+                    )
+                target[name] = definition
+    if not combined:
+        combined = {
+            "openapi": "3.1.1",
+            "info": {"title": "案件のAPI設計", "version": "0.1.0"},
+            "paths": {},
+        }
+    operation_ids: set[str] = set()
+    path_templates: set[str] = set()
+    for path, methods in combined["paths"].items():
+        if not path.startswith("/"):
+            continue
+        template = TEMPLATE.sub("{}", path)
+        if template in path_templates:
+            raise BadRequestError(f"仕様セット間で同じ構造のパスが競合します（{path}）")
+        path_templates.add(template)
+        for method, operation in methods.items():
+            if method not in METHODS or not isinstance(operation, dict):
+                continue
+            operation_id = operation.get("operationId")
+            if isinstance(operation_id, str):
+                if operation_id in operation_ids:
+                    raise BadRequestError(
+                        f"仕様セット間で操作IDが重複しています（{operation_id}）"
+                    )
+                operation_ids.add(operation_id)
+    check_document(combined, require_resolved_refs=not inspect)
+    return FormatExport(document=combined, warnings=warnings)
+
+
 def export_openapi(
     db: Session,
     project_id: int,
     collection_id: UUID | None,
     design_id: int | None,
     revision: int | None,
+    *,
+    scope: Literal["project"] | None = None,
+    inspect: bool = False,
 ) -> FormatExport:
     """下書きの仕様セット、または指定された1操作の固定版を出力する。"""
+    if scope == "project":
+        if any(value is not None for value in (design_id, collection_id, revision)):
+            raise BadRequestError(
+                "案件全体の出力と個別の設計・版は同時に指定できません"
+            )
+        return _project_openapi(db, project_id, inspect=inspect)
     if revision is not None and design_id is None:
         raise BadRequestError("固定版の出力には設計IDを指定してください")
     rows: list[tuple[str, dict]] = []
@@ -282,8 +397,33 @@ def export_openapi(
             )
         }
         path[method].setdefault("summary", title)
-    check_document(document)
+    check_document(document, require_resolved_refs=not inspect)
     return FormatExport(document=document, warnings=warnings)
+
+
+def _foreign_key_targets(tables):
+    return {
+        constraint.target_id
+        for table in tables.values()
+        for constraint in table.constraints
+        if constraint.kind == "foreign_key" and constraint.target_id is not None
+    }
+
+
+def _read_ddl_tables(db, project_id, identifiers):
+    return {
+        row.id: DatabaseSpecification.model_validate(row.content)
+        for row in db.scalars(
+            select(Specification)
+            .where(
+                Specification.project_id == project_id,
+                Specification.kind == "database",
+                Specification.deleted_at.is_(None),
+                Specification.id.in_(identifiers),
+            )
+            .order_by(Specification.id)
+        )
+    }
 
 
 def export_ddl(
@@ -292,11 +432,15 @@ def export_ddl(
     collection_id: UUID | None,
     design_id: int | None,
     revision: int | None,
+    scope: DdlScope | None = None,
 ) -> FormatExport:
-    """DBモデルの現在値、または指定されたテーブルの固定版を出力する。"""
+    """保存済みのDB定義から指定範囲を出力する。"""
+    external_tables = {}
     if revision is not None:
         if design_id is None:
             raise BadRequestError("固定版の出力には設計IDを指定してください")
+        if scope not in (None, "table"):
+            raise BadRequestError("固定版の出力範囲はこのテーブルのみです")
         snapshot = (
             SpecificationService()
             .revision(db, project_id, design_id, revision)
@@ -305,18 +449,13 @@ def export_ddl(
         data = snapshot["content"]
         if data["type"] != "database":
             raise BadRequestError("DB設計を指定してください")
-        fixed_table = DatabaseSpecification.model_validate(data)
-        referenced_ids = {
-            item.target_id
-            for item in fixed_table.constraints
-            if item.kind == "foreign_key"
-        }
+        tables = {design_id: DatabaseSpecification.model_validate(data)}
+        referenced_ids = _foreign_key_targets(tables)
         pins = [
             (item["id"], item["version"])
             for item in snapshot.get("dependencies", [])
             if item["kind"] == "database" and item["id"] in referenced_ids
         ]
-        external_tables = {}
         if pins:
             stored = SpecificationRevision
             external_tables = {
@@ -330,9 +469,6 @@ def export_ddl(
                     )
                 )
             }
-        sql, warnings = generate_ddl(
-            {design_id: fixed_table}, external_tables=external_tables
-        )
     else:
         if design_id is not None:
             row = SpecificationService().get(db, project_id, design_id)
@@ -340,14 +476,64 @@ def export_ddl(
             if not isinstance(data, DatabaseSpecification):
                 raise BadRequestError("DB設計を指定してください")
             collection_id = data.collection_id
+            tables = {design_id: data}
+        elif scope in ("table", "dependencies"):
+            raise BadRequestError("この範囲の出力には設計IDを指定してください")
+
         if collection_id is not None:
             target = collection(db, project_id, collection_id, "db_model")
             if target.configuration.get("product", "PostgreSQL") != "PostgreSQL":
                 raise BadRequestError("DDLの出力対象はPostgreSQLです")
-        rows = format_rows(db, project_id, "database", collection_id)
-        if len(rows) > 500:
-            raise BadRequestError("一度に出力できるテーブルは500件までです")
-        sql, warnings = generate_ddl(
-            {row.id: DatabaseSpecification.model_validate(row.content) for row in rows}
-        )
-    return FormatExport(sql=sql, warnings=warnings)
+
+        if scope in (None, "model"):
+            rows = format_rows(db, project_id, "database", collection_id)
+            if len(rows) > 500:
+                raise BadRequestError("一度に出力できるテーブルは500件までです")
+            tables = {
+                row.id: DatabaseSpecification.model_validate(row.content)
+                for row in rows
+            }
+        if scope == "dependencies":
+            visited = set(tables)
+            frontier = _foreign_key_targets(tables) - visited
+            while frontier:
+                visited.update(frontier)
+                if len(visited) > 500:
+                    raise BadRequestError("一度に出力できるテーブルは500件までです")
+                next_tables = _read_ddl_tables(db, project_id, frontier)
+                for item_collection in {
+                    table.collection_id
+                    for table in next_tables.values()
+                    if table.collection_id is not None
+                    and table.collection_id != collection_id
+                }:
+                    target = collection(db, project_id, item_collection, "db_model")
+                    if (
+                        target.configuration.get("product", "PostgreSQL")
+                        != "PostgreSQL"
+                    ):
+                        raise BadRequestError("PostgreSQL以外のモデルに依存しています")
+                tables.update(next_tables)
+                frontier = _foreign_key_targets(next_tables) - visited
+        elif scope in ("table", "model"):
+            external_tables = _read_ddl_tables(
+                db, project_id, _foreign_key_targets(tables) - tables.keys()
+            )
+
+    sql, warnings = generate_ddl(tables, external_tables=external_tables)
+    return FormatExport(
+        sql=sql,
+        warnings=warnings,
+        table_count=(len(tables) if sql else 0) if scope is not None else None,
+        prerequisites=(
+            sorted(
+                {
+                    label(table)
+                    for key, table in external_tables.items()
+                    if key not in tables
+                }
+            )
+            if scope is not None and sql
+            else []
+        ),
+    )

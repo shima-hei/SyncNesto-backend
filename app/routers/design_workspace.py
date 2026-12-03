@@ -19,6 +19,7 @@ from app.schemas.design_workspace import (
     CollectionInput,
     CollectionKind,
     CollectionRead,
+    DdlScope,
     DesignDiagram,
     DesignImpactRead,
     DesignImpactUpdate,
@@ -315,6 +316,7 @@ def design_diagram(
     screen_id: int | None = Query(default=None, ge=1),
     screen_kind: ScreenKind | None = None,
     thumbnails: bool = False,
+    state: Literal["draft", "in_review", "changes_requested", "approved"] | None = None,
     namespace: str = Query(default="", max_length=63),
     q: str = Query(default="", max_length=200),
     page: int = Query(default=1, ge=1),
@@ -332,6 +334,7 @@ def design_diagram(
         collection_id=collection_id,
         include_references=include_references,
         namespace=namespace,
+        state=state,
         screen_id=screen_id,
         screen_kind=screen_kind,
         thumbnails=thumbnails,
@@ -476,9 +479,13 @@ def export_design_openapi(
     collection_id: UUID | None = None,
     design_id: int | None = Query(default=None, ge=1),
     revision: int | None = Query(default=None, ge=1),
+    scope: Literal["project"] | None = None,
+    inspect: bool = False,
 ):
     """仕様セットの下書き、または指定された固定版のOpenAPIを取得する。"""
-    return export_openapi(db, project_id, collection_id, design_id, revision)
+    return export_openapi(
+        db, project_id, collection_id, design_id, revision, scope=scope, inspect=inspect
+    )
 
 
 @router.get("/ddl", response_model=FormatExport)
@@ -489,9 +496,10 @@ def export_design_ddl(
     collection_id: UUID | None = None,
     design_id: int | None = Query(default=None, ge=1),
     revision: int | None = Query(default=None, ge=1),
+    scope: DdlScope | None = None,
 ):
     """PostgreSQL向けDDLを生成し、実DBには接続しない。"""
-    return export_ddl(db, project_id, collection_id, design_id, revision)
+    return export_ddl(db, project_id, collection_id, design_id, revision, scope)
 
 
 @router.get("/impact/{specification_id}", response_model=DesignImpactRead)

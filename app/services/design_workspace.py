@@ -621,6 +621,7 @@ class DesignWorkspaceService:
         collection_id: UUID | None = None,
         include_references: bool = False,
         namespace: str = "",
+        state: str | None = None,
         screen_id: int | None = None,
         screen_kind: ScreenKind | None = None,
         thumbnails: bool = False,
@@ -738,12 +739,28 @@ class DesignWorkspaceService:
             requested = requested.where(
                 Specification.content["namespace"].as_string() == namespace
             )
+        if state is not None:
+            requested = requested.where(Specification.status == state)
         if q:
             escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            code_prefix = {"api": "API", "screen": "SCR", "database": "DB"}[kind]
+            code = re.fullmatch(
+                rf"{code_prefix}-([0-9]{{1,10}})", q.strip(), re.IGNORECASE
+            )
+            identifier = projection.selected_columns["identifier"].element
+            subtype = projection.selected_columns["subtype"].element
             requested = requested.where(
                 or_(
-                    Specification.title.ilike(f"%{escaped}%", escape="\\"),
-                    Specification.summary.ilike(f"%{escaped}%", escape="\\"),
+                    Specification.title.ilike(pattern, escape="\\"),
+                    Specification.summary.ilike(pattern, escape="\\"),
+                    identifier.ilike(pattern, escape="\\"),
+                    func.concat_ws(" ", subtype, identifier).ilike(
+                        pattern, escape="\\"
+                    ),
+                    Specification.id == int(code.group(1))
+                    if code and int(code.group(1)) <= 2_147_483_647
+                    else False,
                 )
             )
         total = (
@@ -867,6 +884,18 @@ class DesignWorkspaceService:
                         )
                         if summarize_screens
                         else 0,
+                        "column_count": len(row["columns"] or [])
+                        if kind == "database"
+                        else None,
+                        "foreign_key_count": sum(
+                            item.get("kind") == "foreign_key"
+                            for item in (row["transitions"] or [])
+                        )
+                        if kind == "database"
+                        else None,
+                        "logical_relation_count": len(row["relationships"] or [])
+                        if kind == "database"
+                        else None,
                         "field_labels": [
                             " · ".join(
                                 [

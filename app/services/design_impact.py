@@ -205,6 +205,7 @@ def _outbound_api_impacts(db: Session, row: Specification):
             target_version=api.version,
             level=rating,
             detail=reason,
+            target_paths=[canonical_path] if canonical_path else [],
             change=DesignImpactDifference(
                 base_version=base,
                 current_version=api.version,
@@ -288,30 +289,33 @@ def _reference_impact(source: Specification, other: Specification):
     content = other.content
     related_keys = ("constraints", "relationships", "transitions", "shared_layouts")
     relations = [
-        item
+        (item, f"content/{kind}/{item['id']}")
         for kind in related_keys
         for item in content.get(kind, [])
-        if item.get("target_id") == source.id
+        if item.get("target_id") == source.id and item.get("id")
     ]
-    processes = [
-        step
-        for steps in (
-            content.get("processing_steps", []),
-            *(item.get("steps", []) for item in content.get("actions", [])),
-        )
-        for step in steps
-        if step.get("specification_id") == source.id
-    ]
-    option = any(
-        item.get("options_api_id") == source.id for item in content.get("fields", [])
-    )
-    if not relations and not processes and not option:
+    paths = [path for _, path in relations]
+    for step in content.get("processing_steps", []):
+        if step.get("specification_id") == source.id and step.get("id"):
+            paths.append(f"content/processing_steps/{step['id']}/name")
+    for action in content.get("actions", []):
+        for step in action.get("steps", []):
+            if (
+                step.get("specification_id") == source.id
+                and step.get("id")
+                and action.get("id")
+            ):
+                paths.append(f"content/actions/{action['id']}/steps/{step['id']}")
+    for item in content.get("fields", []):
+        if item.get("options_api_id") == source.id and item.get("id"):
+            paths.append(f"content/fields/{item['id']}/name")
+    if not paths:
         return None
     columns = {item["id"] for item in own.get("columns", [])}
     missing = any(
         item.get("kind") == "foreign_key"
         and not set(item.get("target_column_ids", [])) <= columns
-        for item in relations
+        for item, _ in relations
     )
     detail = (
         "外部キーが存在しない参照カラムを指しています。"
@@ -326,6 +330,7 @@ def _reference_impact(source: Specification, other: Specification):
         target_id=str(other.id),
         target_version=other.version,
         detail=detail,
+        target_paths=paths,
     )
 
 
@@ -502,6 +507,17 @@ def analyze_impact(
     if not changes:
         return _with_decisions(db, row, result)
     count = len(changes)
+    result.changes = [
+        DesignImpactDifference(
+            base_version=past.number,
+            current_version=row.version,
+            before=_impact_value(before.get(path, MISSING)),
+            after=_impact_value(after.get(path, MISSING)),
+            source_path=path[:300],
+        )
+        for path in changes[:100]
+        if len(path) <= 300
+    ]
     entries = result.items
     for target in SPECIFICATIONS.links(db, project_id, row.id, user):
         entries.append(

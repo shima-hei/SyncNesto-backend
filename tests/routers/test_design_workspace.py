@@ -932,6 +932,43 @@ def test_database_ddl_executes_in_disposable_database(client, context, db):
         )
         result = client.patch(f"{specs}/{row['id']}", json=update_data(row))
         assert result.status_code == 200, result.text
+    base = workspace(project)
+    design_id = rows[0]["id"]
+    table_only = client.get(
+        f"{base}/ddl", params={"design_id": design_id, "scope": "table"}
+    ).json()
+    assert table_only["table_count"] == 1
+    assert table_only["sql"].count("CREATE TABLE") == 1
+    assert f'"{name}"."loan"' in table_only["prerequisites"]
+    assert "REFERENCES" in table_only["sql"]
+    dependencies = client.get(
+        f"{base}/ddl", params={"design_id": design_id, "scope": "dependencies"}
+    ).json()
+    assert dependencies["table_count"] == 2
+    assert not dependencies.get("prerequisites")
+    assert dependencies["sql"].count("ALTER TABLE") == 2
+    assert dependencies["sql"].rfind("CREATE TABLE") < dependencies["sql"].find(
+        "ALTER TABLE"
+    )
+    model = client.get(
+        f"{base}/ddl", params={"design_id": design_id, "scope": "model"}
+    ).json()
+    assert model["table_count"] == 2 and model["sql"] == dependencies["sql"]
+    searched = diagram(
+        client,
+        project,
+        "database",
+        q=f"DB-{design_id:04}",
+        state="draft",
+        include_references=True,
+    )
+    assert searched["total"] == 1 and len(searched["edges"]) == 2
+    assert searched["nodes"][0]["column_count"] == 3
+    assert searched["nodes"][0]["foreign_key_count"] == 1
+    missing = client.get(
+        f"{base}/ddl", params={"design_id": 2147483647, "scope": "table"}
+    )
+    assert missing.status_code == 404
     sql = client.get(f"{workspace(project)}/ddl").json()["sql"]
     assert sql.count("ALTER TABLE") == 2
     graph = diagram(client, project, "database", namespace=name)
@@ -1533,3 +1570,64 @@ def test_screen_import_checks_matches_and_creates_only_drafts(client, context):
         == 422
     )
     assert client.get(base).json()["total"] == 2
+
+
+def test_openapi_project_export_rejects_conflicts_and_partial_inspection_is_opt_in(
+    client, context
+):
+    _, project, specs = context
+    base = workspace(project)
+    collections = [
+        client.post(
+            f"{base}/collections",
+            json={"kind": "api_set", "name": name},
+        ).json()
+        for name in ("Accounts", "Reports")
+    ]
+
+    def create_api(path, operation, collection_id=None):
+        response = client.post(
+            specs,
+            json={
+                "title": path,
+                "content": {
+                    "type": "api",
+                    "method": "GET",
+                    "path": path,
+                    "operation": operation,
+                    "collection_id": collection_id,
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    operation = {"responses": {"200": {"description": "OK"}}}
+    create_api("/accounts", operation, collections[0]["id"])
+    create_api("/reports", operation, collections[1]["id"])
+    result = client.get(f"{base}/openapi", params={"scope": "project"})
+    assert result.status_code == 200, result.text
+    assert set(result.json()["document"]["paths"]) == {"/accounts", "/reports"}
+
+    create_api("/accounts", operation, collections[1]["id"])
+    result = client.get(f"{base}/openapi", params={"scope": "project"})
+    assert result.status_code == 400
+    assert "/accounts" in result.text
+
+    reference = "#/components/schemas/NotAvailable"
+    identifier = create_api(
+        "/pending-schema",
+        {
+            "responses": {
+                "200": {
+                    "description": "OK",
+                    "content": {"application/json": {"schema": {"$ref": reference}}},
+                }
+            }
+        },
+    )
+    params = {"design_id": identifier}
+    assert client.get(f"{base}/openapi", params=params).status_code == 400
+    result = client.get(f"{base}/openapi", params={**params, "inspect": True})
+    assert result.status_code == 200, result.text
+    assert reference in result.text
