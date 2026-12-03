@@ -7,6 +7,7 @@ from fastapi import Response, status
 from fastapi.responses import JSONResponse
 from starlette.requests import Request
 
+from app.core.api_version import unversioned_api_path
 from app.core.config import settings
 from app.core.exceptions import CsrfTokenInvalidError
 
@@ -64,13 +65,14 @@ def should_check_csrf(request: Request) -> bool:
     Returns:
         CSRF検証が必要な場合はTrue。
     """
+    api_path = unversioned_api_path(request.url.path)
     return (
         request.method.upper() not in CSRF_SAFE_METHODS
-        and request.url.path not in CSRF_EXEMPT_PATHS
+        and api_path not in CSRF_EXEMPT_PATHS
         and (
             settings.auth_cookie_name in request.cookies
             or settings.mfa_cookie_name in request.cookies
-            or request.url.path == "/demo/start"
+            or api_path == "/demo/start"
         )
     )
 
