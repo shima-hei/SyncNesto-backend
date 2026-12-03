@@ -401,7 +401,7 @@ def test_all_business_routes_require_tenant_context(client):
         recipient_router,
         same_origin,
     )
-    from app.routers.mcp import router as mcp_router
+    from app.routers.mcp import browser_router as mcp_router
     from app.routers.notification_email import router as email_router
     from app.routers.shared_notifications import router as notification_router
 

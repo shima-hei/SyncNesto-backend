@@ -130,6 +130,8 @@ Secure Cookie、Cookie-only認証、明示したHost、DBの `verify-full` TLS�
 
 キー未設定・不一致はDBへ到達する前に `403 FORBIDDEN` になります。Vercelでキーが未設定・32文字未満ならBFFは `503 SERVICE_UNAVAILABLE` を返します。ローカルでは共有キーを省略できます。
 
+Web向け業務APIは既存URLと `/v1` 付きURLを受け付けます。両方のURLに同じBFF共有キー・ユーザー認証・権限判定・CSRF検証が適用され、レート制限の回数も共有します。Next.js BFFの `/api/v1` はFastAPIの `/v1` に対応します。MCPの直接接続、OAuthとメタデータ、ヘルスチェック、Cron専用の経路は、それぞれ既存のURLを使います。
+
 本番はIP単位にログイン10回/分、その他240回/分を制限し、超過は `429 RATE_LIMITED` と `Retry-After` を返します。BFFがVercelの `x-vercel-forwarded-for` から検証したIPだけを `X-Syncnesto-Client-IP` で転送します。このヘッダーもブラウザの入力を上書きし、バックエンドは共有キーの確認後に使用します。Server Guardの呼び出しは接続元IPを使います。既存のアカウント単位の失敗回数・ロックも維持します。
 
 カウンターはPostgreSQLの `request_limits` に保存し、複数worker・Vercel instance・再起動をまたいで共有します。DBの時刻で1分の時間枠を決め、原子的なupsertで同時要求の超過を防ぎます。IPは `SECRET_KEY` によるHMACにして保存します。全体6000回/分の上限でIPを増やす要求による行数の増加も抑え、古い時間枠の行は次の要求で削除します。業務処理に入る前に独立した短いDBトランザクションが発生し、カウンターDBが使えない場合は `503 SERVICE_UNAVAILABLE` で停止します。同一プロセス内でも回数を先に確認します。分散攻撃や無料枠の消費を完全に防ぐものではありません。
