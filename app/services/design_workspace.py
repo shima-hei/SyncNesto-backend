@@ -626,6 +626,7 @@ class DesignWorkspaceService:
         screen_kind: ScreenKind | None = None,
         thumbnails: bool = False,
         dictionary_columns: bool = False,
+        unclassified: bool = False,
     ) -> DesignDiagram:
         """設計書から画面遷移・外部キーを投影し、配置と統合する。"""
         if dictionary_columns and (
@@ -633,6 +634,10 @@ class DesignWorkspaceService:
         ):
             raise BadRequestError(
                 "横断辞書はDB設計を20テーブル以下のページで取得してください"
+            )
+        if unclassified and (group_id is not None or kind == "screen"):
+            raise BadRequestError(
+                "未分類はグループ未指定のAPI・DB設計に指定してください"
             )
         view_key = diagram_view_key(group_id, screen_id)
         if screen_id is not None and kind != "screen":
@@ -735,6 +740,15 @@ class DesignWorkspaceService:
                         DesignMembership.group_id == group_id,
                     )
                 )
+            )
+        if unclassified:
+            requested = requested.where(
+                ~select(DesignMembership.specification_id)
+                .where(
+                    DesignMembership.project_id == project_id,
+                    DesignMembership.specification_id == Specification.id,
+                )
+                .exists()
             )
         if collection_id is not None:
             requested = requested.where(

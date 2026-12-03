@@ -21,6 +21,55 @@ def diagram(client, project, kind, **params):
     return response.json()
 
 
+def test_unclassified_diagram_filters_before_count_and_pagination(client, context):
+    _, project, specs = context
+    root = workspace(project)
+
+    def table(name):
+        response = client.post(
+            specs,
+            json={
+                "title": name,
+                "content": {
+                    "type": "database",
+                    "namespace": "public",
+                    "physical_name": name,
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    first, second, third = (table(name) for name in ("a", "b", "c"))
+    response = client.post(
+        f"{root}/collections", json={"kind": "group", "name": "所属あり"}
+    )
+    assert response.status_code == 201, response.text
+    group_id = response.json()["id"]
+    membership = client.put(
+        f"{root}/memberships/{first['id']}",
+        json={"version": first["version"], "group_ids": [group_id]},
+    )
+    assert membership.status_code == 200, membership.text
+    pages = [
+        diagram(client, project, "database", unclassified=True, page=page, page_size=1)
+        for page in (1, 2)
+    ]
+    assert all(result["total"] == 2 for result in pages)
+    assert {row["id"] for result in pages for row in result["nodes"]} == {
+        second["id"],
+        third["id"],
+    }
+    assert diagram(client, project, "database")["total"] == 3
+    assert (
+        client.get(
+            f"{root}/diagram",
+            params={"kind": "database", "group_id": group_id, "unclassified": True},
+        ).status_code
+        == 400
+    )
+
+
 def test_graph_is_projection_and_layout_is_per_group(client, context):
     _, project, specs = context
     base = workspace(project)
