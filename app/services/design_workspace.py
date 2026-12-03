@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy import case, delete, false, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session, load_only
 from sqlalchemy.sql.expression import cast as sql_cast
@@ -760,7 +760,7 @@ class DesignWorkspaceService:
                     ),
                     Specification.id == int(code.group(1))
                     if code and int(code.group(1)) <= 2_147_483_647
-                    else False,
+                    else false(),
                 )
             )
         total = (
