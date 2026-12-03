@@ -26,6 +26,7 @@ from app.services.mcp_auth import McpAuthService
 from app.services.mcp_operations import McpOperationsService
 
 router = APIRouter(tags=["mcp"], dependencies=[Depends(require_mcp_enabled)])
+browser_router = APIRouter(tags=["mcp"], dependencies=[Depends(require_mcp_enabled)])
 service = McpAuthService()
 
 
@@ -148,7 +149,7 @@ async def revoke_token(request: Request, db: Session = Depends(get_normal_db)):
     return Response(status_code=200, headers={"Cache-Control": "no-store"})
 
 
-@router.get(
+@browser_router.get(
     "/integrations/mcp/authorization-requests/{request_id}",
     response_model=McpConsentRead,
 )
@@ -161,7 +162,7 @@ def consent(
     return service.consent(db, user, request_id)
 
 
-@router.post(
+@browser_router.post(
     "/integrations/mcp/authorization-requests/{request_id}/approve",
     response_model=McpRedirectRead,
 )
@@ -177,7 +178,7 @@ def approve(
     )
 
 
-@router.post(
+@browser_router.post(
     "/integrations/mcp/authorization-requests/{request_id}/deny",
     response_model=McpRedirectRead,
 )
@@ -190,20 +191,24 @@ def deny(
     return McpRedirectRead(redirect_url=service.deny(db, user, request_id))
 
 
-@router.get("/integrations/mcp/availability", response_model=McpAvailabilityRead)
+@browser_router.get(
+    "/integrations/mcp/availability", response_model=McpAvailabilityRead
+)
 def availability(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """連携開始前に本人の現在の利用資格だけを返す。"""
     return McpAvailabilityRead(can_connect=bool(service.available_projects(db, user)))
 
 
-@router.get("/integrations/mcp/connections", response_model=list[McpConnectionRead])
+@browser_router.get(
+    "/integrations/mcp/connections", response_model=list[McpConnectionRead]
+)
 def connections(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """秘密を含めず本人の接続だけを返す。"""
     service.validate_browser(db, user)
     return service.repository.list_connections(db, user.id)
 
 
-@router.delete("/integrations/mcp/connections/{connection_id}", status_code=204)
+@browser_router.delete("/integrations/mcp/connections/{connection_id}", status_code=204)
 def revoke_connection(
     connection_id: UUID,
     user: User = Depends(get_current_user),

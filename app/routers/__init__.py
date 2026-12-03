@@ -1,7 +1,12 @@
 """API routers."""
 
-from fastapi import Depends, FastAPI
+from functools import cache
+from typing import Any
 
+from fastapi import APIRouter, Depends, FastAPI
+from fastapi.openapi.utils import get_openapi
+
+from app.core.api_version import API_V1_PREFIX
 from app.core.tenant import get_current_tenant
 from app.routers import (
     account_actions,
@@ -57,32 +62,26 @@ from app.routers import (
 )
 
 
-def register_routers(app: FastAPI) -> None:
-    """アプリケーションのルーターを登録する。
+def include_business_routers(api: APIRouter) -> None:
+    """版付きURLと既存URLに共通の業務ルーターを登録する。"""
+    api.include_router(auth.router)
+    api.include_router(notification_email.router)
+    api.include_router(shared_notifications.router)
+    api.include_router(guest_fixed_approvals.shared_router)
+    api.include_router(guest_requirement_workflow.shared_router)
+    api.include_router(artifact_publication_access.shared_router)
+    api.include_router(body_images.shared_router)
+    api.include_router(guest_invitations.recipient_router)
+    api.include_router(guest_workspace.shared_router)
+    api.include_router(guest_workspace.comment_router)
+    api.include_router(guest_workspace.activity_router)
+    api.include_router(mfa.router)
+    api.include_router(mfa.operator_router)
+    api.include_router(mcp.browser_router)
+    api.include_router(demo.router)
+    api.include_router(account_actions.router)
+    api.include_router(drafts.router, dependencies=[Depends(get_current_tenant)])
 
-    Args:
-        app: ルーターを登録するFastAPIアプリケーション。
-    """
-    app.include_router(auth.router)
-    app.include_router(notification_email.router)
-    app.include_router(shared_notifications.router)
-    app.include_router(guest_fixed_approvals.shared_router)
-    app.include_router(guest_requirement_workflow.shared_router)
-    app.include_router(artifact_publication_access.shared_router)
-    app.include_router(body_images.shared_router)
-    app.include_router(guest_invitations.recipient_router)
-    app.include_router(guest_workspace.shared_router)
-    app.include_router(guest_workspace.comment_router)
-    app.include_router(guest_workspace.activity_router)
-    app.include_router(mfa.router)
-    app.include_router(mfa.operator_router)
-    app.include_router(mcp.router)
-    app.include_router(demo.router)
-    app.include_router(deleted_data_cleanup.router)
-    app.include_router(approval_mail_delivery.router)
-    app.include_router(account_actions.router)
-    app.include_router(drafts.router, dependencies=[Depends(get_current_tenant)])
-    app.include_router(health.router)
     for router in (
         artifact_publication_access.router,
         artifact_publications.router,
@@ -121,8 +120,37 @@ def register_routers(app: FastAPI) -> None:
         test_collaboration.router,
         test_issues.router,
     ):
-        app.include_router(router, dependencies=[Depends(get_current_tenant)])
-    app.include_router(users.router)
-    app.include_router(tenants.router)
-    app.include_router(system_management.router)
-    app.include_router(audit_logs.router)
+        api.include_router(router, dependencies=[Depends(get_current_tenant)])
+    api.include_router(users.router)
+    api.include_router(tenants.router)
+    api.include_router(system_management.router)
+    api.include_router(audit_logs.router)
+
+
+def register_routers(app: FastAPI) -> None:
+    """業務APIと、固有のURLを持つ運用・連携用ルーターを登録する。"""
+    app.include_router(mcp.router)
+    app.include_router(demo.cleanup_router)
+    app.include_router(deleted_data_cleanup.router)
+    app.include_router(approval_mail_delivery.router)
+    app.include_router(health.router)
+    include_business_routers(app.router)
+
+    v1 = APIRouter()
+    include_business_routers(v1)
+    app.include_router(v1, prefix=API_V1_PREFIX, include_in_schema=False)
+
+    if app.openapi_url is None:
+        return
+
+    @app.get(f"{API_V1_PREFIX}/openapi.json", include_in_schema=False)
+    @cache
+    def v1_openapi() -> dict[str, Any]:
+        """v1の利用者向けに、ベースパス付きのOpenAPIを返す。"""
+        return get_openapi(
+            title=app.title,
+            version="1.0.0",
+            openapi_version=app.openapi_version,
+            routes=v1.routes,
+            servers=[{"url": API_V1_PREFIX}],
+        )

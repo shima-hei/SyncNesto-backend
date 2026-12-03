@@ -17,6 +17,7 @@ from app.schemas.demo import DemoCleanupResult, DemoStatus
 from app.services.demo import IDLE_MINUTES, DemoService
 
 router = APIRouter(tags=["demo"])
+cleanup_router = APIRouter(tags=["demo"])
 service = DemoService()
 
 
@@ -87,7 +88,7 @@ def reset_demo(
     return start_response(db, request, response)
 
 
-@router.get(
+@cleanup_router.get(
     "/internal/demo/cleanup", response_model=DemoCleanupResult, include_in_schema=False
 )
 def cleanup_demo(request: Request) -> DemoCleanupResult:
