@@ -11,6 +11,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+from app.core.api_version import unversioned_api_path
 from app.core.config import settings
 from app.core.mcp import is_direct_mcp_request
 from app.db.session import request_is_demo
@@ -76,7 +77,8 @@ class IngressMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         client_ip = trusted_client_ip(request)
-        login = request.url.path.rstrip("/") in {
+        api_path = unversioned_api_path(request.url.path)
+        login = api_path.rstrip("/") in {
             "/auth/login",
             "/oauth/authorize",
             "/oauth/token",
@@ -97,6 +99,7 @@ class IngressMiddleware(BaseHTTPMiddleware):
         if count >= (10 if login else 240):
             return self.limited_response(ceil(self.window_seconds - (now - start)))
         self.buckets[key] = (start, count + 1)
+        demo_entry = settings.demo_mode and api_path in {"/demo/start", "/demo/csrf"}
         try:
             retry_after = await run_in_threadpool(
                 consume_request_budget,
@@ -104,13 +107,7 @@ class IngressMiddleware(BaseHTTPMiddleware):
                 login,
                 not login
                 and not is_direct_mcp_request(request.url.path, request.method)
-                and (
-                    request_is_demo(request)
-                    or (
-                        settings.demo_mode
-                        and request.url.path in {"/demo/start", "/demo/csrf"}
-                    )
-                ),
+                and (request_is_demo(request) or demo_entry),
             )
         except SQLAlchemyError:
             return JSONResponse(
