@@ -184,6 +184,60 @@ class TaskRead(TaskBase):
     model_config = {"from_attributes": True}
 
 
+class TaskBulkUpdateTarget(BaseModel):
+    """一括更新するタスクと編集時点の版。"""
+
+    id: int = Field(gt=0)
+    version: int = Field(gt=0)
+
+
+class TaskBulkUpdateFields(BaseModel):
+    """一覧の一括操作で編集できるフィールド。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: str | None = None
+    assignee_id: int | None = None
+    due_date: date | None = None
+    change_reason: str | None = None
+
+    @model_validator(mode="after")
+    def validate_changes(self):
+        if not self.model_fields_set & {"status", "assignee_id", "due_date"}:
+            raise ValueError("更新項目を指定してください")
+        if "status" in self.model_fields_set and self.status is None:
+            raise ValueError("ステータスにnullは指定できません")
+        return self
+
+
+class TaskBulkUpdate(BaseModel):
+    """同じ変更を案件内の複数タスクに適用する。"""
+
+    tasks: list[TaskBulkUpdateTarget] = Field(min_length=1, max_length=100)
+    changes: TaskBulkUpdateFields
+
+    @model_validator(mode="after")
+    def validate_unique_tasks(self):
+        if len({task.id for task in self.tasks}) != len(self.tasks):
+            raise ValueError("同じタスクを複数回指定できません")
+        return self
+
+
+class TaskBulkUpdateFailure(BaseModel):
+    """保存されなかった行の理由。"""
+
+    id: int
+    code: str
+    message: str
+
+
+class TaskBulkUpdateResponse(BaseModel):
+    """確定した更新内容と、更新できなかった行を返す。"""
+
+    saved: list[TaskRead]
+    failed: list[TaskBulkUpdateFailure]
+
+
 class TaskListResponse(BaseModel):
     """タスク一覧レスポンスschema。"""
 
@@ -509,6 +563,16 @@ class TaskMoveRequest(BaseModel):
     status: str
     sort_order: int
     version: int
+    change_reason: str | None = None
+
+
+class TaskBoardPlacement(BaseModel):
+    """カードを同じ列内または別列の指定位置へ移す。"""
+
+    status: str
+    version: int = Field(gt=0)
+    anchor_task_id: int | None = Field(default=None, gt=0)
+    after_anchor: bool = False
     change_reason: str | None = None
 
 

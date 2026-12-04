@@ -412,6 +412,60 @@ def test_update_task_uses_optimistic_lock(
     assert response.json()["current"]["description"] == task.description
 
 
+def test_bulk_task_update_keeps_successes_and_scopes_failures(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    project = create_test_project()
+    other_project = create_test_project()
+    first = create_test_task(project=project, task_code="FIRST")
+    stale = create_test_task(project=project, task_code="STALE")
+    other = create_test_task(project=other_project, task_code="OTHER")
+    manager = create_test_user(email="bulk-manager@example.com")
+    viewer = create_test_user(email="bulk-viewer@example.com")
+    assign_project_role(user=manager, project=project, role_key="manager")
+    assign_project_role(user=viewer, project=project, role_key="viewer")
+    path = f"/projects/{project.id}/tasks/bulk"
+    payload = {
+        "tasks": [
+            {"id": first.id, "version": first.version},
+            {"id": stale.id, "version": stale.version + 1},
+            {"id": other.id, "version": other.version},
+        ],
+        "changes": {"due_date": "2032-01-15"},
+    }
+    authorize_as(client, viewer)
+    assert client.patch(path, json=payload).status_code == 403
+
+    authorize_as(client, manager)
+    response = client.patch(path, json=payload)
+    assert response.status_code == 200
+    result = response.json()
+    assert [task["id"] for task in result["saved"]] == [first.id]
+    assert result["saved"][0]["due_date"] == "2032-01-15"
+    assert [(row["id"], row["code"]) for row in result["failed"]] == [
+        (stale.id, "VERSION_CONFLICT"),
+        (other.id, "NOT_FOUND"),
+    ]
+    replay = client.patch(path, json=payload)
+    assert replay.status_code == 200
+    assert replay.json()["saved"] == []
+    assert replay.json()["failed"][0]["code"] == "VERSION_CONFLICT"
+    assert db.query(TaskChangeLog).filter_by(target_id=first.id).count() == 1
+    assert (
+        db.query(AuditLog)
+        .filter_by(
+            resource_type="task", resource_id=first.id, event_type="task.updated"
+        )
+        .count()
+        == 1
+    )
+
+
 def test_update_task_rejects_self_parent(
     client: TestClient,
     create_test_user: Callable[..., User],
@@ -587,6 +641,63 @@ def test_move_task_updates_status_and_sort_order(
     assert response.json()["status"] == "in_progress"
     assert response.json()["sort_order"] == 3
     assert response.json()["actual_start_date"] == date.today().isoformat()
+
+
+def test_board_placement_splits_tied_ranks_and_preserves_other_columns(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    user = create_test_user(email="rank-manager@example.com")
+    project = create_test_project()
+    assign_project_role(user=user, project=project, role_key="manager")
+    authorize_as(client, user)
+    first = create_test_task(project=project, task_code="RANK-1", status="todo")
+    second = create_test_task(project=project, task_code="RANK-2", status="todo")
+    third = create_test_task(project=project, task_code="RANK-3", status="todo")
+    other = create_test_task(project=project, task_code="RANK-4", status="blocked")
+    ids = {task.task_code: task.id for task in (first, second, third, other)}
+    path = f"/projects/{project.id}/tasks/{third.id}/board-placement"
+    payload = {"version": third.version, "status": "todo", "anchor_task_id": second.id}
+
+    moved = client.post(path, json=payload)
+    assert moved.status_code == 200
+    assert client.post(path, json=payload).status_code == 409
+    rows = client.get(f"/projects/{project.id}/tasks", params={"status": "todo"})
+    assert [row["id"] for row in rows.json()["items"]] == [
+        ids["RANK-1"],
+        ids["RANK-3"],
+        ids["RANK-2"],
+    ]
+    db.refresh(other)
+    assert other.sort_order == 0
+    assert other.version == 1
+
+    new_version = moved.json()["version"]
+    rejected = client.post(
+        path,
+        json={
+            "version": new_version,
+            "status": "returned",
+            "anchor_task_id": None,
+        },
+    )
+    assert rejected.status_code == 400
+    placed = client.post(
+        path,
+        json={
+            "version": new_version,
+            "status": "returned",
+            "change_reason": "追加確認",
+        },
+    )
+    assert placed.status_code == 200
+    assert placed.json()["status"] == "returned"
+    history = client.get(f"/tasks/{third.id}/change-logs")
+    assert any(row["reason"] == "追加確認" for row in history.json()["items"])
 
 
 def test_gantt_returns_tasks_dependencies_and_milestones(

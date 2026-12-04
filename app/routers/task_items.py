@@ -23,6 +23,8 @@ from app.schemas.task import (
     TaskBoardColumnPreview,
     TaskBoardPreviewQuery,
     TaskBoardPreviewResponse,
+    TaskBulkUpdate,
+    TaskBulkUpdateResponse,
     TaskCreate,
     TaskHierarchyFilter,
     TaskListResponse,
@@ -149,6 +151,30 @@ def list_task_tags(
     """プロジェクト内で利用済みのタスクタグ候補を取得する。"""
     tags = task_service.list_task_tags(db, project_id)
     return task_presenter.build_task_tag_list_response(tags)
+
+
+@router.patch(
+    "/projects/{project_id}/tasks/bulk", response_model=TaskBulkUpdateResponse
+)
+def bulk_update_tasks(
+    project_id: int,
+    data: TaskBulkUpdate,
+    current_user: User = Depends(require_project_permission("task:update")),
+    db: Session = Depends(get_db),
+) -> TaskBulkUpdateResponse:
+    """案件の更新権限でタスク一覧の一括編集を保存する。"""
+    saved, failed = task_service.bulk_update_tasks(
+        db, project_id, data, current_user.id
+    )
+    presentation = task_presentation_data_service.get_task_presentation_data(db, saved)
+    response = TaskBulkUpdateResponse(
+        saved=task_presenter.build_task_responses(
+            saved, presentation_data=presentation
+        ),
+        failed=failed,
+    )
+    db.commit()
+    return response
 
 
 @router.post(

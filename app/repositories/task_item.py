@@ -3,8 +3,8 @@
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import case, delete, func, or_, select, text
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import case, delete, func, or_, select, text, update
+from sqlalchemy.orm import Session, aliased, load_only
 
 from app.models.task import (
     RequirementTaskRelation,
@@ -140,6 +140,66 @@ class TaskRepository:
             .filter(Task.id.in_(task_ids), Task.deleted_at.is_(None))
             .all()
         )
+
+    def lock_project_tasks(
+        self, db: Session, project_id: int, task_ids: list[int]
+    ) -> list[Task]:
+        """案件内の未削除タスクをID順でロックする。"""
+        return list(
+            db.scalars(
+                select(Task)
+                .where(
+                    Task.project_id == project_id,
+                    Task.id.in_(task_ids),
+                    Task.deleted_at.is_(None),
+                )
+                .order_by(Task.id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        )
+
+    def lock_board_destination(
+        self, db: Session, project_id: int, task_id: int, status: str
+    ) -> list[Task]:
+        """既存カードがない列への同時移動も順序づけ、ID順で行をロックする。"""
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(1398362938, :project_id)"),
+            {"project_id": project_id},
+        )
+        return list(
+            db.scalars(
+                select(Task)
+                .where(
+                    Task.project_id == project_id,
+                    or_(Task.id == task_id, Task.status == status),
+                    Task.deleted_at.is_(None),
+                )
+                .options(
+                    load_only(
+                        Task.status, Task.sort_order, Task.version, Task.updated_at
+                    )
+                )
+                .order_by(Task.id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        )
+
+    def rebase_board_ranks(self, db: Session, ranks: list[tuple[Task, int]]) -> None:
+        """順序用の値を詰め直し、補正だけで編集日時を変えない。"""
+        changes = [
+            {
+                "id": task.id,
+                "sort_order": rank,
+                "version": task.version + 1,
+                "updated_at": task.updated_at,
+            }
+            for task, rank in ranks
+            if task.sort_order != rank
+        ]
+        if changes:
+            db.execute(update(Task), changes)
 
     def get_by_project_code(
         self,
@@ -520,8 +580,6 @@ class TaskRepository:
         task.sort_order = sort_order
         task.updated_by = actor_id
         task.version += 1
-        db.commit()
-        db.refresh(task)
         return task
 
     def soft_delete(self, db: Session, *, task: Task, actor_id: int | None) -> Task:
