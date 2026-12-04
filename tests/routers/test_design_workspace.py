@@ -21,6 +21,70 @@ def diagram(client, project, kind, **params):
     return response.json()
 
 
+def test_explorer_projects_exact_api_memberships_without_list_pagination(
+    client, context, create_test_project
+):
+    _, project, specs = context
+    root = workspace(project)
+    groups = [
+        client.post(f"{root}/collections", json={"kind": "group", "name": name}).json()[
+            "id"
+        ]
+        for name in ("探索 A", "探索 B")
+    ]
+    methods = {}
+    for method in ("GET", "POST"):
+        response = client.post(
+            specs,
+            json={
+                "title": method,
+                "content": {
+                    "type": "api",
+                    "method": method,
+                    "path": "/projects/{id}/tasks",
+                    "operation": {
+                        "tags": ["案件", "タスク"],
+                        "parameters": [
+                            {
+                                "name": "id",
+                                "in": "path",
+                                "required": True,
+                                "schema": {"type": "integer"},
+                            }
+                        ],
+                        "responses": {"200": {"description": "OK"}},
+                    },
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        methods[method] = response.json()
+    get = methods["GET"]
+    response = client.put(
+        f"{root}/memberships/{get['id']}",
+        json={"version": get["version"], "group_ids": groups},
+    )
+    assert response.status_code == 200, response.text
+
+    response = client.get(f"{root}/explorer", params={"kind": "api", "page_size": 1})
+    assert response.status_code == 200, response.text
+    rows = {row["subtype"]: row for row in response.json()}
+    assert rows.keys() == methods.keys()
+    assert rows["GET"]["identifier"] == "/projects/{id}/tasks"
+    assert set(rows["GET"]["group_ids"]) == set(groups)
+    assert rows["GET"]["tags"] == ["案件", "タスク"]
+    assert "content" not in rows["GET"]
+    unclassified = client.get(
+        f"{root}/explorer", params={"kind": "api", "unclassified": True}
+    )
+    assert [row["id"] for row in unclassified.json()] == [methods["POST"]["id"]]
+    other = create_test_project()
+    assert (
+        client.get(f"{workspace(other)}/explorer", params={"kind": "api"}).status_code
+        == 403
+    )
+
+
 def test_unclassified_diagram_filters_before_count_and_pagination(client, context):
     _, project, specs = context
     root = workspace(project)

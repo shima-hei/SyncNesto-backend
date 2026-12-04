@@ -35,6 +35,8 @@ from app.schemas.design_workspace import (
     DesignCount,
     DesignDiagram,
     DesignEdge,
+    DesignExplorerKind,
+    DesignExplorerNode,
     DesignNode,
     DesignOverview,
     GroupRemovalImpact,
@@ -607,6 +609,87 @@ class DesignWorkspaceService:
             group_counts=group_counts,
             linked_requirements=linked,
         )
+
+    def explorer_nodes(
+        self,
+        db: Session,
+        project_id: int,
+        kind: DesignExplorerKind,
+        *,
+        group_id: UUID | None,
+        collection_id: UUID | None,
+        unclassified: bool,
+        namespace: str,
+    ) -> list[DesignExplorerNode]:
+        """認可済み案件の分類ツリーを、一覧ページと独立して投影する。"""
+        is_api = kind == "api"
+        if unclassified and group_id is not None:
+            raise BadRequestError("未分類はグループ未指定時に指定してください")
+        if namespace and is_api:
+            raise BadRequestError("スキーマはDB設計に指定してください")
+        group_membership = select(DesignMembership.group_id).where(
+            DesignMembership.project_id == project_id,
+            DesignMembership.specification_id == Specification.id,
+        )
+        set_key = Specification.content["collection_id"].as_string()
+        subtype = Specification.content["method" if is_api else "namespace"].as_string()
+        projection = select(
+            Specification.id,
+            Specification.title,
+            Specification.content["path" if is_api else "physical_name"]
+            .as_string()
+            .label("identifier"),
+            subtype.label("subtype"),
+            set_key.label("collection_id"),
+            Specification.content["operation"]["tags"].label("tags"),
+        ).where(
+            Specification.project_id == project_id,
+            Specification.kind == kind,
+            Specification.deleted_at.is_(None),
+        )
+        if collection_id is not None:
+            collection(
+                db, project_id, collection_id, "api_set" if is_api else "db_model"
+            )
+            projection = projection.where(set_key == str(collection_id))
+        if group_id is not None:
+            collection(db, project_id, group_id, "group")
+            projection = projection.where(
+                group_membership.where(DesignMembership.group_id == group_id).exists()
+            )
+        if unclassified:
+            projection = projection.where(~group_membership.exists())
+        if namespace:
+            projection = projection.where(subtype == namespace)
+
+        scope = projection.subquery()
+        rows = db.execute(
+            select(scope, DesignMembership.group_id)
+            .outerjoin(
+                DesignMembership,
+                (DesignMembership.project_id == project_id)
+                & (DesignMembership.specification_id == scope.c.id),
+            )
+            .order_by(scope.c.id, DesignMembership.group_id)
+        )
+        nodes: dict[int, DesignExplorerNode] = {}
+        for row in rows:
+            node = nodes.get(row.id)
+            if node is None:
+                node = DesignExplorerNode(
+                    id=row.id,
+                    kind=kind,
+                    title=row.title,
+                    identifier=row.identifier or "",
+                    subtype=row.subtype or "",
+                    collection_id=row.collection_id,
+                    group_ids=[],
+                    tags=[tag for tag in (row.tags or []) if isinstance(tag, str)],
+                )
+                nodes[row.id] = node
+            if row.group_id is not None:
+                node.group_ids.append(row.group_id)
+        return list(nodes.values())
 
     def diagram(
         self,

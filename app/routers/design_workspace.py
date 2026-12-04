@@ -21,6 +21,8 @@ from app.schemas.design_workspace import (
     CollectionRead,
     DdlScope,
     DesignDiagram,
+    DesignExplorerKind,
+    DesignExplorerNode,
     DesignImpactRead,
     DesignImpactUpdate,
     DesignOverview,
@@ -302,6 +304,29 @@ def update_design_memberships(
 ):
     """設計書の機能グループへの所属を変更する。"""
     return service.save_memberships(db, project_id, specification_id, data, user)
+
+
+@router.get("/explorer", response_model=list[DesignExplorerNode])
+def design_explorer(
+    project_id: int,
+    kind: DesignExplorerKind,
+    db: Db,
+    user: Reader,
+    group_id: UUID | None = None,
+    collection_id: UUID | None = None,
+    unclassified: bool = False,
+    namespace: str = Query(default="", max_length=63),
+):
+    """APIとDBの探索に必要な項目を一覧のページサイズと独立して返す。"""
+    return service.explorer_nodes(
+        db,
+        project_id,
+        kind,
+        group_id=group_id,
+        collection_id=collection_id,
+        unclassified=unclassified,
+        namespace=namespace,
+    )
 
 
 @router.get("/diagram", response_model=DesignDiagram)

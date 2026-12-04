@@ -169,6 +169,22 @@ class DictionaryColumns(BaseModel):
     not_null: list[UUID]
 
 
+DesignExplorerKind = Literal["api", "database"]
+
+
+class DesignExplorerNode(BaseModel):
+    """分類ツリーで必要な識別子と所属だけを取得する。"""
+
+    id: int
+    kind: DesignExplorerKind
+    title: str
+    identifier: str
+    subtype: str
+    collection_id: UUID | None
+    group_ids: list[UUID]
+    tags: list[str]
+
+
 class DesignNode(SpecificationListItem):
     """詳細文書を含めずに図・一覧を表示する。"""
 
