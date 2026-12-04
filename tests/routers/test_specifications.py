@@ -52,7 +52,7 @@ def test_review_thread_count_excludes_replies_and_is_project_scoped(
     count = f"{comments}/count"
     assert client.get(count).json() == 0
 
-    draft = {"specification_version": 1, "field_path": "title", "body": "指摘"}
+    draft = {"specification_version": 1, "field_path": "content", "body": "指摘"}
     root = client.post(comments, json=draft)
     assert root.status_code == 201, root.text
     note = root.json()
@@ -62,6 +62,13 @@ def test_review_thread_count_excludes_replies_and_is_project_scoped(
     assert reply.status_code == 201, reply.text
     assert len(client.get(comments).json()) == 2
     assert client.get(count).json() == 1
+
+    edited = client.patch(
+        f"{base}/{row['id']}",
+        json={**update_data(row), "content": {**row["content"], "notes": "追記"}},
+    )
+    assert edited.status_code == 200, edited.text
+    assert client.get(comments).json()[0]["anchor_changed"] is True
 
     resolved = client.patch(
         f"{comments}/{note['id']}",
