@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from app.models.specification import Specification
 from tests.helpers.auth import authorize_as
 from tests.routers.test_specifications import context as context
 from tests.routers.test_specifications import create, update_data
@@ -982,6 +983,82 @@ def test_openapi_preserves_path_item_and_checks_inherited_parameters(client, con
         ).status_code
         == 400
     )
+
+
+def test_legacy_foreign_key_targets_without_db_model_remain_editable(
+    client, context, db
+):
+    _, project, specs = context
+    source_column, target_column = str(uuid4()), str(uuid4())
+    target_response = client.post(
+        specs,
+        json={
+            "title": "参照先テーブル",
+            "content": {
+                "type": "database",
+                "physical_name": "legacy_target",
+                "columns": [
+                    {"id": target_column, "physical_name": "id", "data_type": "integer"}
+                ],
+            },
+        },
+    )
+    assert target_response.status_code == 201, target_response.text
+    target = db.get(Specification, target_response.json()["id"])
+    assert target is not None
+    target.content = {
+        key: value for key, value in target.content.items() if key != "collection_id"
+    }
+    db.commit()
+    table = {
+        "type": "database",
+        "physical_name": "legacy_source",
+        "columns": [
+            {"id": source_column, "physical_name": "target_id", "data_type": "integer"}
+        ],
+        "constraints": [
+            {
+                "kind": "foreign_key",
+                "name": "legacy_target_fk",
+                "column_ids": [source_column],
+                "target_id": target.id,
+                "target_column_ids": [target_column],
+            }
+        ],
+    }
+    created = client.post(specs, json={"title": "参照元テーブル", "content": table})
+    assert created.status_code == 201, created.text
+    row = created.json()
+    table["columns"].append({"id": str(uuid4()), "physical_name": "memo"})
+    url = f"{specs}/{row['id']}"
+    saved = client.patch(url, json={**update_data(row), "content": table})
+    assert saved.status_code == 200, saved.text
+    assert len(saved.json()["content"]["columns"]) == 2
+
+    model = client.post(
+        f"{workspace(project)}/collections",
+        json={"kind": "db_model", "name": "別モデル"},
+    )
+    assert model.status_code == 201, model.text
+    invalid = client.patch(
+        url,
+        json={
+            **update_data(saved.json()),
+            "content": {**table, "collection_id": model.json()["id"]},
+        },
+    )
+    assert invalid.status_code == 400, invalid.text
+    assert "同じDBモデル" in invalid.json()["message"]
+
+    target.content = {
+        key: value for key, value in target.content.items() if key != "columns"
+    }
+    db.commit()
+    missing_columns = client.patch(
+        url, json={**update_data(saved.json()), "content": table}
+    )
+    assert missing_columns.status_code == 400, missing_columns.text
+    assert "参照カラムが見つかりません" in missing_columns.json()["message"]
 
 
 def test_database_ddl_executes_in_disposable_database(client, context, db):
