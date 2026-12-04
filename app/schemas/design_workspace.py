@@ -231,6 +231,12 @@ class DesignEdge(BaseModel):
     )
     common: bool = Field(default=False, exclude_if=lambda value: not value)
     event_pending: bool = Field(default=False, exclude_if=lambda value: not value)
+    source_columns: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    target_columns: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     route_placement: ScreenEdgePlacementRead | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

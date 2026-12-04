@@ -961,6 +961,17 @@ class DesignWorkspaceService:
                 )
             }
 
+        column_names = (
+            {
+                row["id"]: {
+                    column["id"]: column["physical_name"] or column["name"]
+                    for column in row["columns"] or []
+                }
+                for row in rows
+            }
+            if kind == "database"
+            else {}
+        )
         nodes: list[DesignNode] = []
         edges: list[DesignEdge] = []
         for row in rows:
@@ -1067,6 +1078,14 @@ class DesignWorkspaceService:
                             mode=item.get("mode") if kind == "screen" else None,
                             common=kind == "screen" and row["subtype"] == "layout",
                             event_pending=kind == "screen" and not item.get("event_id"),
+                            source_columns=self._relation_column_names(
+                                item, "column_ids", column_names.get(source, {})
+                            ),
+                            target_columns=self._relation_column_names(
+                                item,
+                                "target_column_ids",
+                                column_names.get(target_id, {}),
+                            ),
                             route_placement=routes.get((source, UUID(str(item["id"]))))
                             if kind == "screen"
                             else None,
@@ -1087,6 +1106,10 @@ class DesignWorkspaceService:
             if kind == "screen" or item["kind"] == "foreign_key":
                 yield item
         yield from row["relationships"] or []
+
+    @staticmethod
+    def _relation_column_names(item: dict, field: str, names: dict) -> list[str]:
+        return [names.get(column_id, "—") for column_id in item.get(field, [])]
 
     @staticmethod
     def _column_label(item: dict) -> str:

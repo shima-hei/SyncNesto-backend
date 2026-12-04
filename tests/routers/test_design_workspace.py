@@ -1076,6 +1076,9 @@ def test_database_ddl_executes_in_disposable_database(client, context, db):
         include_references=True,
     )
     assert searched["total"] == 1 and len(searched["edges"]) == 2
+    assert [
+        (edge["source_columns"], edge["target_columns"]) for edge in searched["edges"]
+    ] == [(["related"], ["id"]), (["related"], ["id"])]
     assert searched["nodes"][0]["column_count"] == 3
     summary = diagram(
         client,
