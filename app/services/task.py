@@ -580,12 +580,13 @@ class TaskService:
         locked_task: Task | None = None,
     ) -> Task:
         """共通の排他・履歴・通知を同一transactionで更新する。"""
-        if locked_task is None and db.info.get("demo_id") is not None:
-            lock_active_demo(db)
-        task = locked_task
-        if task is None:
+        if locked_task is None:
+            if db.info.get("demo_id") is not None:
+                lock_active_demo(db)
             task = self.get_task(db, task_id)
             db.refresh(task, with_for_update=True)
+        else:
+            task = locked_task
         raise_if_version_conflict(
             current_version=task.version,
             requested_version=task_in.version,
