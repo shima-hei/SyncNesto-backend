@@ -172,6 +172,14 @@ def specification_comments(
     return service.comments(db, project_id, specification_id, page, page_size)
 
 
+@router.get("/{specification_id}/comments/count", response_model=int)
+def specification_review_thread_count(
+    project_id: int, specification_id: int, db: Db, user: Reader
+):
+    """未解決・解決済みの指摘件数を返す。返信は含めない。"""
+    return service.review_thread_count(db, project_id, specification_id)
+
+
 @router.post(
     "/{specification_id}/comments",
     response_model=SpecificationCommentRead,

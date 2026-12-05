@@ -4,6 +4,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from app.models.specification import Specification
 from tests.helpers.auth import authorize_as
 from tests.routers.test_specifications import context as context
 from tests.routers.test_specifications import create, update_data
@@ -19,6 +20,119 @@ def diagram(client, project, kind, **params):
     )
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def test_explorer_projects_exact_api_memberships_without_list_pagination(
+    client, context, create_test_project
+):
+    _, project, specs = context
+    root = workspace(project)
+    groups = [
+        client.post(f"{root}/collections", json={"kind": "group", "name": name}).json()[
+            "id"
+        ]
+        for name in ("探索 A", "探索 B")
+    ]
+    methods = {}
+    for method in ("GET", "POST"):
+        response = client.post(
+            specs,
+            json={
+                "title": method,
+                "content": {
+                    "type": "api",
+                    "method": method,
+                    "path": "/projects/{id}/tasks",
+                    "operation": {
+                        "tags": ["案件", "タスク"],
+                        "parameters": [
+                            {
+                                "name": "id",
+                                "in": "path",
+                                "required": True,
+                                "schema": {"type": "integer"},
+                            }
+                        ],
+                        "responses": {"200": {"description": "OK"}},
+                    },
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        methods[method] = response.json()
+    get = methods["GET"]
+    response = client.put(
+        f"{root}/memberships/{get['id']}",
+        json={"version": get["version"], "group_ids": groups},
+    )
+    assert response.status_code == 200, response.text
+
+    response = client.get(f"{root}/explorer", params={"kind": "api", "page_size": 1})
+    assert response.status_code == 200, response.text
+    rows = {row["subtype"]: row for row in response.json()}
+    assert rows.keys() == methods.keys()
+    assert rows["GET"]["identifier"] == "/projects/{id}/tasks"
+    assert set(rows["GET"]["group_ids"]) == set(groups)
+    assert rows["GET"]["tags"] == ["案件", "タスク"]
+    assert "content" not in rows["GET"]
+    unclassified = client.get(
+        f"{root}/explorer", params={"kind": "api", "unclassified": True}
+    )
+    assert [row["id"] for row in unclassified.json()] == [methods["POST"]["id"]]
+    other = create_test_project()
+    assert (
+        client.get(f"{workspace(other)}/explorer", params={"kind": "api"}).status_code
+        == 403
+    )
+
+
+def test_unclassified_diagram_filters_before_count_and_pagination(client, context):
+    _, project, specs = context
+    root = workspace(project)
+
+    def table(name):
+        response = client.post(
+            specs,
+            json={
+                "title": name,
+                "content": {
+                    "type": "database",
+                    "namespace": "public",
+                    "physical_name": name,
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    first, second, third = (table(name) for name in ("a", "b", "c"))
+    response = client.post(
+        f"{root}/collections", json={"kind": "group", "name": "所属あり"}
+    )
+    assert response.status_code == 201, response.text
+    group_id = response.json()["id"]
+    membership = client.put(
+        f"{root}/memberships/{first['id']}",
+        json={"version": first["version"], "group_ids": [group_id]},
+    )
+    assert membership.status_code == 200, membership.text
+    pages = [
+        diagram(client, project, "database", unclassified=True, page=page, page_size=1)
+        for page in (1, 2)
+    ]
+    assert all(result["total"] == 2 for result in pages)
+    assert {row["id"] for result in pages for row in result["nodes"]} == {
+        second["id"],
+        third["id"],
+    }
+    assert diagram(client, project, "database")["total"] == 3
+    assert (
+        client.get(
+            f"{root}/diagram",
+            params={"kind": "database", "group_id": group_id, "unclassified": True},
+        ).status_code
+        == 400
+    )
 
 
 def test_graph_is_projection_and_layout_is_per_group(client, context):
@@ -482,6 +596,64 @@ def test_batch_review_and_approval_apply_only_to_locked_target_versions(
     assert fixed["snapshot"]["dependencies"][0]["api_contract"]["defined"] is False
 
 
+def test_screen_list_detailed_draft_uses_same_idempotency_and_group_filters(
+    client, context
+):
+    _, project, specs = context
+    base = workspace(project)
+    groups = [
+        client.post(f"{base}/collections", json={"kind": "group", "name": name}).json()[
+            "id"
+        ]
+        for name in ("受付", "棚卸")
+    ]
+    request = {
+        "request_id": str(uuid4()),
+        "edits": [
+            {
+                "title": "詳細登録",
+                "draft": {
+                    "summary": "利用目的",
+                    "content": {
+                        "type": "screen",
+                        "route": "/detailed",
+                        "screen_kind": "detail",
+                    },
+                },
+                "group_ids": groups,
+            },
+            {"title": "クイック登録", "group_ids": groups[:1]},
+        ],
+    }
+    saved = client.post(f"{base}/screen-list/edits", json=request)
+    assert saved.status_code == 200, saved.text
+    detail, quick = saved.json()
+    assert client.post(f"{base}/screen-list/edits", json=request).json() == [
+        detail,
+        quick,
+    ]
+    row = client.get(f"{specs}/{detail['id']}").json()
+    assert row["summary"] == "利用目的" and row["content"]["route"] == "/detailed"
+    assert row["status"] == "draft" and row["content"].get("transitions", []) == []
+    active = client.get(
+        f"{base}/screen-list",
+        params={
+            "group_id": groups[0],
+            "filter_group_id": groups[1],
+            "q": f"SCR-{detail['id']:04d}",
+        },
+    )
+    assert active.status_code == 200, active.text
+    assert [item["id"] for item in active.json()["items"]] == [detail["id"]]
+    assert (
+        client.get(
+            f"{base}/screen-list",
+            params={"group_id": groups[0], "filter_group_id": groups[1]},
+        ).json()["total"]
+        == 1
+    )
+
+
 def test_screen_list_batches_match_versions_and_do_not_duplicate_on_retry(
     client, context, create_test_user
 ):
@@ -813,6 +985,82 @@ def test_openapi_preserves_path_item_and_checks_inherited_parameters(client, con
     )
 
 
+def test_legacy_foreign_key_targets_without_db_model_remain_editable(
+    client, context, db
+):
+    _, project, specs = context
+    source_column, target_column = str(uuid4()), str(uuid4())
+    target_response = client.post(
+        specs,
+        json={
+            "title": "参照先テーブル",
+            "content": {
+                "type": "database",
+                "physical_name": "legacy_target",
+                "columns": [
+                    {"id": target_column, "physical_name": "id", "data_type": "integer"}
+                ],
+            },
+        },
+    )
+    assert target_response.status_code == 201, target_response.text
+    target = db.get(Specification, target_response.json()["id"])
+    assert target is not None
+    target.content = {
+        key: value for key, value in target.content.items() if key != "collection_id"
+    }
+    db.commit()
+    table = {
+        "type": "database",
+        "physical_name": "legacy_source",
+        "columns": [
+            {"id": source_column, "physical_name": "target_id", "data_type": "integer"}
+        ],
+        "constraints": [
+            {
+                "kind": "foreign_key",
+                "name": "legacy_target_fk",
+                "column_ids": [source_column],
+                "target_id": target.id,
+                "target_column_ids": [target_column],
+            }
+        ],
+    }
+    created = client.post(specs, json={"title": "参照元テーブル", "content": table})
+    assert created.status_code == 201, created.text
+    row = created.json()
+    table["columns"].append({"id": str(uuid4()), "physical_name": "memo"})
+    url = f"{specs}/{row['id']}"
+    saved = client.patch(url, json={**update_data(row), "content": table})
+    assert saved.status_code == 200, saved.text
+    assert len(saved.json()["content"]["columns"]) == 2
+
+    model = client.post(
+        f"{workspace(project)}/collections",
+        json={"kind": "db_model", "name": "別モデル"},
+    )
+    assert model.status_code == 201, model.text
+    invalid = client.patch(
+        url,
+        json={
+            **update_data(saved.json()),
+            "content": {**table, "collection_id": model.json()["id"]},
+        },
+    )
+    assert invalid.status_code == 400, invalid.text
+    assert "同じDBモデル" in invalid.json()["message"]
+
+    target.content = {
+        key: value for key, value in target.content.items() if key != "columns"
+    }
+    db.commit()
+    missing_columns = client.patch(
+        url, json={**update_data(saved.json()), "content": table}
+    )
+    assert missing_columns.status_code == 400, missing_columns.text
+    assert "参照カラムが見つかりません" in missing_columns.json()["message"]
+
+
 def test_database_ddl_executes_in_disposable_database(client, context, db):
     _, project, specs = context
     name = "design_test_" + uuid4().hex[:10]
@@ -874,6 +1122,64 @@ def test_database_ddl_executes_in_disposable_database(client, context, db):
         )
         result = client.patch(f"{specs}/{row['id']}", json=update_data(row))
         assert result.status_code == 200, result.text
+    base = workspace(project)
+    design_id = rows[0]["id"]
+    table_only = client.get(
+        f"{base}/ddl", params={"design_id": design_id, "scope": "table"}
+    ).json()
+    assert table_only["table_count"] == 1
+    assert table_only["sql"].count("CREATE TABLE") == 1
+    assert f'"{name}"."loan"' in table_only["prerequisites"]
+    assert "REFERENCES" in table_only["sql"]
+    dependencies = client.get(
+        f"{base}/ddl", params={"design_id": design_id, "scope": "dependencies"}
+    ).json()
+    assert dependencies["table_count"] == 2
+    assert not dependencies.get("prerequisites")
+    assert dependencies["sql"].count("ALTER TABLE") == 2
+    assert dependencies["sql"].rfind("CREATE TABLE") < dependencies["sql"].find(
+        "ALTER TABLE"
+    )
+    model = client.get(
+        f"{base}/ddl", params={"design_id": design_id, "scope": "model"}
+    ).json()
+    assert model["table_count"] == 2 and model["sql"] == dependencies["sql"]
+    searched = diagram(
+        client,
+        project,
+        "database",
+        q=f"DB-{design_id:04}",
+        state="draft",
+        include_references=True,
+    )
+    assert searched["total"] == 1 and len(searched["edges"]) == 2
+    assert [
+        (edge["source_columns"], edge["target_columns"]) for edge in searched["edges"]
+    ] == [(["related"], ["id"]), (["related"], ["id"])]
+    assert searched["nodes"][0]["column_count"] == 3
+    summary = diagram(
+        client,
+        project,
+        "database",
+        namespace=name,
+        dictionary_columns=True,
+        page_size=1,
+    )
+    assert summary["total"] == 2 and len(summary["nodes"]) == 1
+    dictionary = summary["nodes"][0]["dictionary_columns"]
+    assert [column["physical_name"] for column in dictionary["columns"]] == [
+        "id",
+        "related",
+        "calculated",
+    ]
+    assert dictionary["primary_keys"] == [first_id]
+    assert dictionary["foreign_keys"] == [rows[0]["content"]["columns"][1]["id"]]
+    assert "dictionary_columns" not in searched["nodes"][0]
+    assert searched["nodes"][0]["foreign_key_count"] == 1
+    missing = client.get(
+        f"{base}/ddl", params={"design_id": 2147483647, "scope": "table"}
+    )
+    assert missing.status_code == 404
     sql = client.get(f"{workspace(project)}/ddl").json()["sql"]
     assert sql.count("ALTER TABLE") == 2
     graph = diagram(client, project, "database", namespace=name)
@@ -1262,3 +1568,277 @@ def test_diagram_review_is_project_scoped_and_revision_checked(
         == 403
     )
     assert client.get(foreign).status_code in {403, 404}
+
+
+def test_screen_list_retry_group_and_fetch_exact_ids(
+    client,
+    context,
+    create_test_project,
+    create_test_user,
+    assign_project_role,
+):
+    actor, project, specs = context
+    base = f"{workspace(project)}/screen-list"
+    parent = client.post(
+        base + "/groups", json={"request_id": str(uuid4()), "name": "受付"}
+    )
+    assert parent.status_code == 201, parent.text
+    command = {
+        "request_id": str(uuid4()),
+        "name": "受付詳細",
+        "parent_id": parent.json()["id"],
+    }
+    first = client.post(base + "/groups", json=command)
+    assert first.status_code == 201, first.text
+    assert client.post(base + "/groups", json=command).json() == first.json()
+    assert (
+        client.post(base + "/groups", json={**command, "name": "別名"}).status_code
+        == 409
+    )
+    assert len(client.get(workspace(project) + "/collections").json()) == 2
+
+    screen = create(client, specs, "screen")
+    api = create(client, specs, "api")
+    other = create_test_project()
+    assign_project_role(user=actor, project=other, role_key="project_admin")
+    foreign = create(client, f"/projects/{other.id}/specifications", "screen")
+    response = client.get(
+        base + "/rows", params={"ids": [foreign["id"], api["id"], screen["id"]]}
+    )
+    assert response.status_code == 200, response.text
+    assert [row["id"] for row in response.json()] == [screen["id"]]
+    reader = create_test_user(email="read-only-v35@example.com")
+    assign_project_role(user=reader, project=project, role_key="viewer")
+    authorize_as(client, reader)
+    assert client.get(base + "/rows", params={"ids": [screen["id"]]}).status_code == 403
+    assert client.post(base + "/groups", json=command).status_code == 403
+
+
+def test_screen_duplicate_preserves_design_without_source_revision_or_edges(
+    client,
+    context,
+    create_test_user,
+    assign_project_role,
+):
+    _, project, specs = context
+    base = f"{workspace(project)}/screen-list"
+    source = create(client, specs, "screen")
+    target = create(client, specs, "screen")
+    api = create(client, specs, "api")
+    field, event, transition, step, board, component = (str(uuid4()) for _ in range(6))
+    edit = update_data(source)
+    edit["content"].update(
+        {
+            "route": "/original",
+            "fields": [{"id": field, "name": "確認", "options_api_id": api["id"]}],
+            "actions": [
+                {
+                    "id": event,
+                    "field_id": field,
+                    "steps": [
+                        {"id": step, "kind": "transition", "transition_id": transition},
+                        {
+                            "kind": "api",
+                            "specification_id": api["id"],
+                            "on_success": step,
+                            "api_use": {
+                                "items": [{"direction": "input", "field_ids": [field]}]
+                            },
+                        },
+                    ],
+                }
+            ],
+            "transitions": [
+                {"id": transition, "event_id": event, "target_id": target["id"]}
+            ],
+            "artboards": [
+                {
+                    "id": board,
+                    "components": [
+                        {
+                            "id": component,
+                            "kind": "button",
+                            "event_id": event,
+                            "field_id": field,
+                        },
+                    ],
+                }
+            ],
+            "representative_preview": {"kind": "wireframe", "target_id": board},
+        }
+    )
+    updated = client.patch(f"{specs}/{source['id']}", json=edit)
+    assert updated.status_code == 200, updated.text
+    source = updated.json()
+    url = f"{base}/{source['id']}/duplicate"
+    command = {
+        "request_id": str(uuid4()),
+        "title": "複製画面",
+        "source_version": source["version"],
+    }
+    wrong_source = client.post(url, json={**command, "source_version": 1})
+    assert wrong_source.status_code == 409
+    saved = client.post(url, json=command)
+    assert saved.status_code == 201, saved.text
+    result = saved.json()
+    assert client.post(url, json=command).json() == result
+    assert client.post(url, json={**command, "title": "重複不可"}).status_code == 409
+    assert source == client.get(f"{specs}/{source['id']}").json()
+    copied = client.get(f"{specs}/{result['id']}").json()
+    assert (
+        result["id"] != source["id"]
+        and copied["status"] == "draft"
+        and copied["version"] == 1
+    )
+    content = copied["content"]
+    assert (
+        not content["route"]
+        and not content["transitions"]
+        and not copied.get("assignee_id")
+    )
+    (copied_field,) = content["fields"]
+    (copied_event,) = content["actions"]
+    (copied_board,) = content["artboards"]
+    assert copied_board["id"] != board
+    assert content["representative_preview"]["target_id"] == copied_board["id"]
+    assert copied_board["components"][0]["id"] != component
+    assert copied_board["components"][0]["event_id"] == copied_event["id"] != event
+    assert copied_event["field_id"] == copied_field["id"] != field
+    assert copied_event["steps"][0]["id"] != step
+    assert not copied_event["steps"][0].get("transition_id")
+    assert copied_event["steps"][1]["on_success"] == copied_event["steps"][0]["id"]
+    assert copied_event["steps"][1]["api_use"]["items"][0]["field_ids"] == [
+        copied_field["id"]
+    ]
+    assert copied_event["steps"][1]["specification_id"] == api["id"]
+    excluded = client.post(
+        url,
+        json={
+            **command,
+            "request_id": str(uuid4()),
+            "include_api": False,
+            "include_transitions": True,
+        },
+    )
+    assert excluded.status_code == 201, excluded.text
+    content = client.get(f"{specs}/{excluded.json()['id']}").json()["content"]
+    assert not content["fields"][0].get("options_api_id")
+    assert not content["actions"][0]["steps"][1].get("api_use")
+    assert (
+        content["actions"][0]["steps"][0]["transition_id"]
+        == content["transitions"][0]["id"]
+        != transition
+    )
+    assert content["transitions"][0]["target_id"] == target["id"]
+    reader = create_test_user(email="screen-v35-reader@example.com")
+    assign_project_role(user=reader, project=project, role_key="viewer")
+    authorize_as(client, reader)
+    assert client.post(url, json=command).status_code == 403
+
+
+def test_screen_import_checks_matches_and_creates_only_drafts(client, context):
+    _, project, specs = context
+    existing = create(client, specs, "screen")
+    base = f"{workspace(project)}/screen-list"
+    command = {
+        "request_id": str(uuid4()),
+        "rows": [{"title": existing["title"], "route": "/import", "summary": "目的"}],
+    }
+    preview = client.post(base + "/import?check_only=true", json=command)
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == {
+        "saved": [],
+        "matching_names": [existing["title"].lower()],
+        "matching_routes": [],
+    }
+    assert client.get(base).json()["total"] == 1
+    saved = client.post(base + "/import", json=command)
+    assert saved.status_code == 200, saved.text
+    (row,) = saved.json()["saved"]
+    assert row["id"] != existing["id"]
+    assert client.post(base + "/import", json=command).json() == saved.json()
+    copy = client.get(f"{specs}/{row['id']}").json()
+    assert copy["status"] == "draft" and copy["summary"] == "目的"
+    assert copy["content"]["route"] == "/import" and not copy["content"]["transitions"]
+    assert (
+        client.post(
+            base + "/import",
+            json={**command, "rows": [{"title": "X", "id": existing["id"]}]},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            base + "/import", json={**command, "rows": [{"title": "X"}] * 101}
+        ).status_code
+        == 422
+    )
+    massive = [
+        {"title": f"大量 {index}", "summary": "あ" * 10000} for index in range(80)
+    ]
+    assert (
+        client.post(base + "/import", json={**command, "rows": massive}).status_code
+        == 422
+    )
+    assert client.get(base).json()["total"] == 2
+
+
+def test_openapi_project_export_rejects_conflicts_and_partial_inspection_is_opt_in(
+    client, context
+):
+    _, project, specs = context
+    base = workspace(project)
+    collections = [
+        client.post(
+            f"{base}/collections",
+            json={"kind": "api_set", "name": name},
+        ).json()
+        for name in ("Accounts", "Reports")
+    ]
+
+    def create_api(path, operation, collection_id=None):
+        response = client.post(
+            specs,
+            json={
+                "title": path,
+                "content": {
+                    "type": "api",
+                    "method": "GET",
+                    "path": path,
+                    "operation": operation,
+                    "collection_id": collection_id,
+                },
+            },
+        )
+        assert response.status_code == 201, response.text
+        return response.json()["id"]
+
+    operation = {"responses": {"200": {"description": "OK"}}}
+    create_api("/accounts", operation, collections[0]["id"])
+    create_api("/reports", operation, collections[1]["id"])
+    result = client.get(f"{base}/openapi", params={"scope": "project"})
+    assert result.status_code == 200, result.text
+    assert set(result.json()["document"]["paths"]) == {"/accounts", "/reports"}
+
+    create_api("/accounts", operation, collections[1]["id"])
+    result = client.get(f"{base}/openapi", params={"scope": "project"})
+    assert result.status_code == 400
+    assert "/accounts" in result.text
+
+    reference = "#/components/schemas/NotAvailable"
+    identifier = create_api(
+        "/pending-schema",
+        {
+            "responses": {
+                "200": {
+                    "description": "OK",
+                    "content": {"application/json": {"schema": {"$ref": reference}}},
+                }
+            }
+        },
+    )
+    params = {"design_id": identifier}
+    assert client.get(f"{base}/openapi", params=params).status_code == 400
+    result = client.get(f"{base}/openapi", params={**params, "inspect": True})
+    assert result.status_code == 200, result.text
+    assert reference in result.text

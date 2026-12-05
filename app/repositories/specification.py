@@ -373,16 +373,18 @@ class SpecificationRepository:
             query = query.offset((page - 1) * page_size).limit(page_size)
         return db.scalars(query).all()
 
-    def comment_count(self, db: Session, specification_id: int) -> int:
+    def comment_count(
+        self, db: Session, specification_id: int, *, roots_only: bool = False
+    ) -> int:
         """投稿数の検証で指摘本文を転送しない。"""
-        return (
-            db.scalar(
-                select(func.count())
-                .select_from(SpecificationComment)
-                .where(SpecificationComment.specification_id == specification_id)
-            )
-            or 0
+        query = (
+            select(func.count())
+            .select_from(SpecificationComment)
+            .where(SpecificationComment.specification_id == specification_id)
         )
+        if roots_only:
+            query = query.where(SpecificationComment.parent_id.is_(None))
+        return db.scalar(query) or 0
 
     def has_unresolved_comments(self, db: Session, specification_id: int) -> bool:
         """承認可否に必要な存在だけを調べる。"""

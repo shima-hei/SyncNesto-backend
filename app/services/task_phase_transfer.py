@@ -9,6 +9,7 @@ from app.core import error_messages
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.db.demo_scope import lock_active_demo
 from app.models.task import Task
+from app.repositories.task_item import TaskRepository
 from app.schemas.task import TaskUpdate
 from app.schemas.task_phase import (
     PhaseArchiveMove,
@@ -65,19 +66,7 @@ class PhaseTransferService:
             return []
         # Keep the task-before-phase order of single task edits. Child inserts
         # may still take key-share locks on the task IDs while a move is running.
-        return list(
-            db.scalars(
-                select(Task)
-                .where(
-                    Task.project_id == project_id,
-                    Task.id.in_(ids),
-                    Task.deleted_at.is_(None),
-                )
-                .order_by(Task.id)
-                .with_for_update(key_share=True)
-                .execution_options(populate_existing=True)
-            )
-        )
+        return TaskRepository().lock_project_tasks(db, project_id, ids)
 
     def _move(
         self,

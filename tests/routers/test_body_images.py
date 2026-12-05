@@ -242,3 +242,53 @@ def test_mockup_upload_uses_private_storage_and_keeps_fixed_image(
         )
     )
     assert reference.status_code == 200 and reference.content == body_storage
+
+
+def test_duplicate_screen_keeps_project_images_with_new_local_layout_ids(
+    client,
+    access_fixture,
+    body_storage,
+    create_test_project,
+    assign_project_role,
+):
+    ctx = access_fixture
+    root = f"/projects/{ctx['project'].id}"
+    upload = client.post(
+        f"{root}/body-images/specification/upload",
+        files={"file": ("layout.png", body_storage, "image/png")},
+    )
+    assert upload.status_code == 201, upload.text
+    asset = upload.json()["id"]
+    layer, mockup = str(uuid4()), str(uuid4())
+    html = f'<img src="/api/body-images/{asset}" alt="表示確認">'
+    create_response = client.post(
+        f"{root}/specifications",
+        json={
+            "title": "参考画像つき画面",
+            "content": {
+                "type": "screen",
+                "layout_images": [{"id": layer, "image_id": asset}],
+                "mockups": [{"id": mockup, "html": html}],
+                "representative_preview": {"kind": "image", "target_id": asset},
+            },
+        },
+    )
+    assert create_response.status_code == 201, create_response.text
+    source = create_response.json()
+    options = {
+        "request_id": str(uuid4()),
+        "source_version": source["version"],
+        "title": "複製",
+    }
+    path = f"design-workspace/screen-list/{source['id']}/duplicate"
+    duplicated = client.post(f"{root}/{path}", json=options)
+    assert duplicated.status_code == 201, duplicated.text
+    copy = client.get(f"{root}/specifications/{duplicated.json()['id']}").json()
+    assert copy["content"]["layout_images"][0]["image_id"] == asset
+    assert copy["content"]["layout_images"][0]["id"] != layer
+    assert copy["content"]["mockups"][0]["id"] != mockup
+    assert copy["content"]["mockups"][0]["html"] == html
+    assert copy["content"]["representative_preview"]["target_id"] == asset
+    other = create_test_project()
+    assign_project_role(user=ctx["user"], project=other, role_key="project_admin")
+    assert client.post(f"/projects/{other.id}/{path}", json=options).status_code == 404

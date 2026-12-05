@@ -5,8 +5,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.schemas.design_content import ArtifactKind, json_size, validate_document_tree
+from app.schemas.design_content import (
+    ArtifactKind,
+    DatabaseColumn,
+    json_size,
+    validate_document_tree,
+)
 from app.schemas.specification import SpecificationListItem
+
+DdlScope = Literal["table", "dependencies", "model"]
 
 CollectionKind = Literal["group", "api_set", "db_model", "screen_audience"]
 OpenApiComponentKind = Literal[
@@ -153,6 +160,31 @@ class GroupRemovalImpact(BaseModel):
     children: int
 
 
+class DictionaryColumns(BaseModel):
+    """対象ページのカラム定義とキー制約の投影。"""
+
+    columns: list[DatabaseColumn]
+    primary_keys: list[UUID]
+    foreign_keys: list[UUID]
+    not_null: list[UUID]
+
+
+DesignExplorerKind = Literal["api", "database"]
+
+
+class DesignExplorerNode(BaseModel):
+    """分類ツリーで必要な識別子と所属だけを取得する。"""
+
+    id: int
+    kind: DesignExplorerKind
+    title: str
+    identifier: str
+    subtype: str
+    collection_id: UUID | None
+    group_ids: list[UUID]
+    tags: list[str]
+
+
 class DesignNode(SpecificationListItem):
     """詳細文書を含めずに図・一覧を表示する。"""
 
@@ -162,6 +194,18 @@ class DesignNode(SpecificationListItem):
     group_ids: list[UUID] = Field(default_factory=list)
     placement: PlacementRead | None = None
     field_labels: list[str] = Field(default_factory=list)
+    dictionary_columns: DictionaryColumns | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    column_count: int | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    foreign_key_count: int | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    logical_relation_count: int | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     pending_count: int = Field(default=0, exclude_if=lambda value: value == 0)
     tags: list[str] = Field(default_factory=list)
     thumbnail: list[ScreenThumbnailLayer] = Field(
@@ -187,6 +231,12 @@ class DesignEdge(BaseModel):
     )
     common: bool = Field(default=False, exclude_if=lambda value: not value)
     event_pending: bool = Field(default=False, exclude_if=lambda value: not value)
+    source_columns: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+    target_columns: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     route_placement: ScreenEdgePlacementRead | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -257,6 +307,12 @@ class FormatExport(BaseModel):
 
     document: dict | None = None
     sql: str = ""
+    table_count: int | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    prerequisites: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -277,6 +333,9 @@ class DesignImpactItem(BaseModel):
     target_id: str
     container_id: int | None = None
     target_version: int | None = None
+    target_paths: list[str] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     detail: str
     status: Literal["pending", "confirmed", "needs_action"] = "pending"
     change: "DesignImpactDifference | None" = Field(
@@ -315,6 +374,9 @@ class DesignImpactRead(BaseModel):
     source_version: int
     base_version: int | None
     items: list[DesignImpactItem]
+    changes: list[DesignImpactDifference] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
     database_uses: list[ScreenDatabaseReference] = Field(
         default_factory=list, exclude_if=lambda value: not value
     )

@@ -594,3 +594,40 @@ def test_diagram_comment_and_group_removal_use_workspace_services(design_mcp):
         ).status_code
         == 404
     )
+
+
+def test_http_screen_import_and_duplicate_share_existing_mcp_projection(
+    client,
+    context,
+    design_mcp,
+):
+    _, project, _ = context
+    path = f"/projects/{project.id}/design-workspace/screen-list"
+    created = client.post(
+        path + "/import",
+        json={
+            "request_id": str(uuid4()),
+            "rows": [
+                {"title": "一括登録とMCP", "summary": "利用目的", "route": "/qa-sheet"}
+            ],
+        },
+    )
+    assert created.status_code == 200, created.text
+    (first,) = created.json()["saved"]
+    duplicate = client.post(
+        path + f"/{first['id']}/duplicate",
+        json={
+            "request_id": str(uuid4()),
+            "source_version": first["version"],
+            "title": "複製とMCP",
+        },
+    )
+    assert duplicate.status_code == 201, duplicate.text
+    for expected in (first, duplicate.json()):
+        looked_up = design_mcp(
+            "list_design_screens", key=False, filters={"q": f"SCR-{expected['id']:04d}"}
+        )
+        assert looked_up.status_code == 200, looked_up.text
+        (item,) = looked_up.json()["items"]
+        assert item["id"] == expected["id"] and item["title"] == expected["title"]
+        assert item["version"] == 1 and item["status"] == "draft"

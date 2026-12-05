@@ -35,6 +35,58 @@ def update_data(row):
     return {key: row[key] for key in ("title", "summary", "content", "version")}
 
 
+def test_review_thread_count_excludes_replies_and_is_project_scoped(
+    client, context, create_test_project, assign_project_role
+):
+    user, _, base = context
+    created = client.post(
+        base,
+        json={
+            "title": "受注",
+            "content": {"type": "database", "physical_name": "orders"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    row = created.json()
+    comments = f"{base}/{row['id']}/comments"
+    count = f"{comments}/count"
+    assert client.get(count).json() == 0
+
+    draft = {"specification_version": 1, "field_path": "content", "body": "指摘"}
+    root = client.post(comments, json=draft)
+    assert root.status_code == 201, root.text
+    note = root.json()
+    reply = client.post(
+        comments, json={**draft, "body": "返信", "parent_id": note["id"]}
+    )
+    assert reply.status_code == 201, reply.text
+    assert len(client.get(comments).json()) == 2
+    assert client.get(count).json() == 1
+
+    edited = client.patch(
+        f"{base}/{row['id']}",
+        json={**update_data(row), "content": {**row["content"], "notes": "追記"}},
+    )
+    assert edited.status_code == 200, edited.text
+    assert client.get(comments).json()[0]["anchor_changed"] is True
+
+    resolved = client.patch(
+        f"{comments}/{note['id']}",
+        json={"version": note["version"], "is_resolved": True},
+    )
+    assert resolved.status_code == 200, resolved.text
+    assert client.get(count).json() == 1
+
+    other = create_test_project()
+    assign_project_role(user=user, project=other, role_key="project_admin")
+    assert (
+        client.get(
+            f"/projects/{other.id}/specifications/{row['id']}/comments/count"
+        ).status_code
+        == 404
+    )
+
+
 def test_review_fix_reopen_and_history(client, context):
     """指摘先の更新を通知し、確認・解決後にだけ承認できる。"""
     _, _, base = context

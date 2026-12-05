@@ -167,7 +167,7 @@ def legacy_operation(content: ApiSpecification) -> dict:
     return operation
 
 
-def check_document(document: dict) -> None:
+def check_document(document: dict, *, require_resolved_refs: bool = True) -> None:
     """3.1系の文書形・ローカルJSONポインタ・サイズを検証する。"""
     try:
         validate_document_tree(document)
@@ -189,6 +189,8 @@ def check_document(document: dict) -> None:
     paths = document.get("paths", {})
     if not isinstance(paths, dict):
         raise BadRequestError("OpenAPI pathsはオブジェクトにしてください")
+    if not require_resolved_refs:
+        return
     stack = [document]
     while stack:
         value = stack.pop()

@@ -9,12 +9,14 @@ from sqlalchemy.orm import Session
 
 from app.core import error_messages
 from app.core.exceptions import (
+    AppError,
     BadRequestError,
     DuplicateResourceError,
     ForbiddenError,
     NotFoundError,
 )
 from app.core.task_types import DEFAULT_TASK_CODE_PREFIX, TASK_CODE_PREFIX_BY_TYPE
+from app.db.demo_scope import lock_active_demo
 from app.models.notification import NotificationTargetType, NotificationType
 from app.models.task import (
     Milestone,
@@ -38,6 +40,9 @@ from app.repositories.task_requirement import (
 )
 from app.schemas.task import (
     RequirementTaskProgressRead,
+    TaskBoardPreviewQuery,
+    TaskBulkUpdate,
+    TaskBulkUpdateFailure,
     TaskCreate,
     TaskPlanningUpdate,
     TaskUpdate,
@@ -419,17 +424,15 @@ class TaskService:
         q: str | None = None,
     ) -> tuple[list[Task], int]:
         """プロジェクト内タスク一覧を取得する。"""
-        self._ensure_project_exists(db, project_id)
-        if requirement_id is not None:
-            self._ensure_requirement_in_project(db, project_id, requirement_id)
-        if parent_task_id is not None and root_only:
-            raise BadRequestError(error_messages.TASK_PARENT_FILTER_CONFLICT)
-        if parent_task_id is not None:
-            self._validate_parent_task(db, project_id, parent_task_id)
-        if phase_id is not None:
-            if phase_scope not in (None, "phase"):
-                raise BadRequestError(error_messages.TASK_PHASE_FILTER_CONFLICT)
-            TaskPhaseService().read(db, project_id, phase_id)
+        self._validate_list_scope(
+            db,
+            project_id,
+            requirement_id,
+            parent_task_id,
+            root_only,
+            phase_scope,
+            phase_id,
+        )
         return self.task_repository.list_paginated(
             db,
             project_id=project_id,
@@ -454,6 +457,71 @@ class TaskService:
             sort=sort,
             q=q,
         )
+
+    def list_board_column_previews(
+        self, db: Session, project_id: int, query: TaskBoardPreviewQuery
+    ) -> dict[str, tuple[list[Task], int]]:
+        """一覧と同じ案件境界を検証してボードの初回または追加ページを取得する。"""
+        self._validate_list_scope(
+            db,
+            project_id,
+            query.requirement_id,
+            query.parent_task_id,
+            query.root_only,
+            query.phase_scope,
+            query.phase_id,
+        )
+        statuses = [
+            status
+            for status in TASK_STATUS_LABELS
+            if query.statuses is None or status in query.statuses
+        ]
+        filters = query.model_dump(exclude={"page", "fold_completed", "statuses"})
+        if query.page > 1 and query.status is not None:
+            if query.status not in statuses:
+                return {}
+            return {
+                query.status: self.task_repository.list_paginated(
+                    db, project_id=project_id, page=query.page, **filters
+                )
+            }
+        return self.task_repository.list_board_column_previews(
+            db,
+            project_id=project_id,
+            statuses=statuses,
+            fold_completed=query.fold_completed,
+            **filters,
+        )
+
+    def count_board_children(
+        self, db: Session, project_id: int, tasks: list[Task]
+    ) -> dict[int, int]:
+        """ボードに表示する行の、同じ案件内の直接の子件数を返す。"""
+        return self.task_repository.count_children_by_parent(
+            db, project_id, [task.id for task in tasks]
+        )
+
+    def _validate_list_scope(
+        self,
+        db: Session,
+        project_id: int,
+        requirement_id: int | None,
+        parent_task_id: int | None,
+        root_only: bool | None,
+        phase_scope: PhaseScope | None,
+        phase_id: int | None,
+    ) -> None:
+        self._ensure_project_exists(db, project_id)
+        if requirement_id is not None:
+            self._ensure_requirement_in_project(db, project_id, requirement_id)
+        if parent_task_id is not None and root_only:
+            raise BadRequestError(error_messages.TASK_PARENT_FILTER_CONFLICT)
+        if parent_task_id is not None:
+            self._validate_parent_task(db, project_id, parent_task_id)
+        if phase_id is not None:
+            if phase_scope not in (None, "phase"):
+                raise BadRequestError(error_messages.TASK_PHASE_FILTER_CONFLICT)
+            TaskPhaseService().read(db, project_id, phase_id)
 
     def get_task(self, db: Session, task_id: int) -> Task:
         """タスクを取得する。"""
@@ -512,19 +580,17 @@ class TaskService:
         locked_task: Task | None = None,
     ) -> Task:
         """共通の排他・履歴・通知を同一transactionで更新する。"""
-        if db.info.get("demo_id") is not None:
-            from app.db.demo_scope import lock_active_demo
-
-            lock_active_demo(db)
-        task = locked_task
-        if task is None:
+        if locked_task is None:
+            if db.info.get("demo_id") is not None:
+                lock_active_demo(db)
             task = self.get_task(db, task_id)
             db.refresh(task, with_for_update=True)
-        current = self._build_task_conflict_current(db, task)
+        else:
+            task = locked_task
         raise_if_version_conflict(
             current_version=task.version,
             requested_version=task_in.version,
-            current=current,
+            current=lambda: self._build_task_conflict_current(db, task),
         )
         if planning_only:
             self._validate_planning_update(db, task, task_in)
@@ -624,6 +690,8 @@ class TaskService:
                 commit=False,
             )
         except IntegrityError as exc:
+            if db.in_nested_transaction():
+                raise
             raise_duplicate_after_rollback(
                 db,
                 error_messages.TASK_CODE_ALREADY_EXISTS,
@@ -680,6 +748,7 @@ class TaskService:
                 project_id=task.project_id,
                 resource_id=task.id,
                 metadata={"updated_fields": updated_fields},
+                commit=False,
             )
         if locked_task is None:
             if "estimated_minutes" in updated_fields:
@@ -696,7 +765,7 @@ class TaskService:
         *,
         planning_only: bool = False,
     ) -> Task:
-        """既にロックしたタスクを更新し、履歴の追加とcommitを呼び出し元に委ねる。"""
+        """既にロックしたタスクを更新し、見積履歴とcommitを呼び出し元に委ねる。"""
         return self._update_task(
             db,
             task_id=task.id,
@@ -705,6 +774,48 @@ class TaskService:
             planning_only=planning_only,
             locked_task=task,
         )
+
+    def bulk_update_tasks(
+        self, db: Session, project_id: int, data: TaskBulkUpdate, actor_id: int
+    ) -> tuple[list[Task], list[TaskBulkUpdateFailure]]:
+        """未保存の行を切り離し、確定できる更新をトランザクションにまとめる。"""
+        if db.info.get("demo_id") is not None:
+            lock_active_demo(db)
+        tasks = {
+            task.id: task
+            for task in self.task_repository.lock_project_tasks(
+                db, project_id, [target.id for target in data.tasks]
+            )
+        }
+        changes = data.changes.model_dump(exclude_unset=True)
+        saved: list[Task] = []
+        failed: list[TaskBulkUpdateFailure] = []
+        for target in data.tasks:
+            task = tasks.get(target.id)
+            try:
+                if task is None:
+                    raise NotFoundError(error_messages.TASK_NOT_FOUND)
+                update = TaskUpdate(version=target.version, **changes)
+                if update.status == "returned" and task.status == "returned":
+                    update.change_reason = None
+                with db.begin_nested():
+                    self.update_locked_task(db, task, update, actor_id)
+                saved.append(task)
+            except AppError as exc:
+                failed.append(
+                    TaskBulkUpdateFailure(
+                        id=target.id, code=exc.code, message=exc.message
+                    )
+                )
+            except IntegrityError:
+                failed.append(
+                    TaskBulkUpdateFailure(
+                        id=target.id,
+                        code=BadRequestError.code,
+                        message=BadRequestError.message,
+                    )
+                )
+        return saved, failed
 
     def delete_task(self, db: Session, *, task_id: int, actor_id: int | None) -> None:
         """タスクを論理削除する。"""
@@ -1235,6 +1346,7 @@ class TaskService:
             new_value=change_log_entry.new_value,
             reason=reason,
             changed_by=actor_id,
+            commit=False,
         )
 
     def _record_change(
@@ -1250,6 +1362,7 @@ class TaskService:
         new_value: dict | None = None,
         reason: str | None = None,
         changed_by: int | None = None,
+        commit: bool = True,
     ) -> None:
         """タスク変更履歴を記録する。"""
         self.change_log_repository.create(
@@ -1263,6 +1376,7 @@ class TaskService:
             new_value=new_value,
             reason=reason,
             changed_by=changed_by,
+            commit=commit,
         )
 
     def _record_audit(
@@ -1274,6 +1388,7 @@ class TaskService:
         project_id: int,
         resource_id: int,
         metadata: dict[str, Any],
+        commit: bool = True,
     ) -> None:
         """タスク操作の監査ログを記録する。"""
         self.audit_log_service.record(
@@ -1284,4 +1399,5 @@ class TaskService:
             resource_type="task",
             resource_id=resource_id,
             metadata=metadata,
+            commit=commit,
         )

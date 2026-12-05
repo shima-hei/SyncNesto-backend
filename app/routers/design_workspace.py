@@ -19,7 +19,10 @@ from app.schemas.design_workspace import (
     CollectionInput,
     CollectionKind,
     CollectionRead,
+    DdlScope,
     DesignDiagram,
+    DesignExplorerKind,
+    DesignExplorerNode,
     DesignImpactRead,
     DesignImpactUpdate,
     DesignOverview,
@@ -52,9 +55,14 @@ from app.schemas.screen_diagram_review import (
 )
 from app.schemas.screen_list import (
     ScreenListBatch,
+    ScreenListDuplicate,
+    ScreenListGroupCreate,
+    ScreenListImport,
+    ScreenListImportResult,
     ScreenListMember,
     ScreenListQuery,
     ScreenListRead,
+    ScreenListRow,
     ScreenListSaved,
 )
 from app.schemas.specification import SpecificationCommentUpdate, SpecificationRead
@@ -128,6 +136,54 @@ def design_screen_list(
 ):
     """案件の画面を関連、担当、表示条件とともに取得する。"""
     return screens.listing(db, project_id, params, user)
+
+
+@router.get("/screen-list/rows", response_model=list[ScreenListRow])
+def design_screen_rows(
+    project_id: int,
+    ids: Annotated[
+        list[Annotated[int, Field(gt=0, le=2_147_483_647)]],
+        Query(min_length=1, max_length=100),
+    ],
+    db: Db,
+    user: Editor,
+):
+    return screens.listing(
+        db, project_id, ScreenListQuery(page_size=100), user, screen_ids=ids
+    ).items
+
+
+@router.post("/screen-list/groups", status_code=201, response_model=CollectionRead)
+def create_screen_list_group(
+    project_id: int, data: ScreenListGroupCreate, db: Db, user: Editor
+):
+    return screens.create_group(db, project_id, user, data)
+
+
+@router.post("/screen-list/import", response_model=ScreenListImportResult)
+def import_screen_list(
+    project_id: int,
+    data: ScreenListImport,
+    db: Db,
+    user: Creator,
+    check_only: bool = False,
+):
+    if check_only and not screens.specifications.can_read_target(
+        db, user, project_id, "specification"
+    ):
+        raise ForbiddenError()
+    return screens.import_screens(db, project_id, user, data, check_only=check_only)
+
+
+@router.post(
+    "/screen-list/{source_id}/duplicate",
+    status_code=201,
+    response_model=ScreenListSaved,
+)
+def duplicate_screen_list_row(
+    project_id: int, source_id: int, data: ScreenListDuplicate, db: Db, user: Creator
+):
+    return screens.duplicate(db, project_id, user, source_id, data)
 
 
 @router.get("/screen-list/members", response_model=list[ScreenListMember])
@@ -250,6 +306,29 @@ def update_design_memberships(
     return service.save_memberships(db, project_id, specification_id, data, user)
 
 
+@router.get("/explorer", response_model=list[DesignExplorerNode])
+def design_explorer(
+    project_id: int,
+    kind: DesignExplorerKind,
+    db: Db,
+    user: Reader,
+    group_id: UUID | None = None,
+    collection_id: UUID | None = None,
+    unclassified: bool = False,
+    namespace: str = Query(default="", max_length=63),
+):
+    """APIとDBの探索に必要な項目を一覧のページサイズと独立して返す。"""
+    return service.explorer_nodes(
+        db,
+        project_id,
+        kind,
+        group_id=group_id,
+        collection_id=collection_id,
+        unclassified=unclassified,
+        namespace=namespace,
+    )
+
+
 @router.get("/diagram", response_model=DesignDiagram)
 def design_diagram(
     project_id: int,
@@ -262,6 +341,9 @@ def design_diagram(
     screen_id: int | None = Query(default=None, ge=1),
     screen_kind: ScreenKind | None = None,
     thumbnails: bool = False,
+    dictionary_columns: bool = False,
+    unclassified: bool = False,
+    state: Literal["draft", "in_review", "changes_requested", "approved"] | None = None,
     namespace: str = Query(default="", max_length=63),
     q: str = Query(default="", max_length=200),
     page: int = Query(default=1, ge=1),
@@ -279,9 +361,12 @@ def design_diagram(
         collection_id=collection_id,
         include_references=include_references,
         namespace=namespace,
+        state=state,
         screen_id=screen_id,
         screen_kind=screen_kind,
         thumbnails=thumbnails,
+        dictionary_columns=dictionary_columns,
+        unclassified=unclassified,
     )
 
 
@@ -423,9 +508,13 @@ def export_design_openapi(
     collection_id: UUID | None = None,
     design_id: int | None = Query(default=None, ge=1),
     revision: int | None = Query(default=None, ge=1),
+    scope: Literal["project"] | None = None,
+    inspect: bool = False,
 ):
     """仕様セットの下書き、または指定された固定版のOpenAPIを取得する。"""
-    return export_openapi(db, project_id, collection_id, design_id, revision)
+    return export_openapi(
+        db, project_id, collection_id, design_id, revision, scope=scope, inspect=inspect
+    )
 
 
 @router.get("/ddl", response_model=FormatExport)
@@ -436,9 +525,10 @@ def export_design_ddl(
     collection_id: UUID | None = None,
     design_id: int | None = Query(default=None, ge=1),
     revision: int | None = Query(default=None, ge=1),
+    scope: DdlScope | None = None,
 ):
     """PostgreSQL向けDDLを生成し、実DBには接続しない。"""
-    return export_ddl(db, project_id, collection_id, design_id, revision)
+    return export_ddl(db, project_id, collection_id, design_id, revision, scope)
 
 
 @router.get("/impact/{specification_id}", response_model=DesignImpactRead)

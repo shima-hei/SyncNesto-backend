@@ -223,11 +223,11 @@ def check_design_references(
             if constraint.kind != "foreign_key" or constraint.target_id is None:
                 continue
             reference = rows[constraint.target_id][1]
-            if reference["collection_id"] != (
+            if reference.get("collection_id") != (
                 str(content.collection_id) if content.collection_id else None
             ):
                 raise BadRequestError("外部キーの参照先は同じDBモデルにしてください")
-            target_columns = {item["id"] for item in reference["columns"]}
+            target_columns = {item.get("id") for item in reference.get("columns", [])}
             if (
                 not {str(identifier) for identifier in constraint.target_column_ids}
                 <= target_columns

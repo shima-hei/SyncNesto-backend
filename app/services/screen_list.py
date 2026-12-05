@@ -1,11 +1,14 @@
 """画面一覧を関連付きで取得し、複数行を一つのトランザクションで保存する。"""
 
+import re
 from collections import defaultdict
+from uuid import UUID
 
 from sqlalchemy import cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.exceptions import (
     BadRequestError,
     ConflictError,
@@ -22,10 +25,17 @@ from app.models.requirement import Requirement, RequirementDocument
 from app.models.specification import Specification, SpecificationLink
 from app.models.tenant import TenantMember
 from app.models.user import User
-from app.schemas.design_workspace import CollectionInput
+from app.repositories.specification import TARGETS
+from app.schemas.design_workspace import CollectionInput, CollectionRead
 from app.schemas.screen_list import (
     ScreenListBatch,
+    ScreenListDraft,
+    ScreenListDuplicate,
+    ScreenListEdit,
     ScreenListGroup,
+    ScreenListGroupCreate,
+    ScreenListImport,
+    ScreenListImportResult,
     ScreenListMember,
     ScreenListQuery,
     ScreenListRead,
@@ -47,7 +57,9 @@ from app.services.design_workspace import (
     replace_memberships,
     screen_pending_count,
 )
+from app.services.screen_duplicate import clone_screen_content
 from app.services.specification import SpecificationService
+from app.services.storage import StorageService
 
 
 class ScreenListService:
@@ -57,9 +69,25 @@ class ScreenListService:
 
     @staticmethod
     def members(db: Session, project_id: int) -> list[ScreenListMember]:
-        rows = db.execute(
+        rows = ScreenListService.member_query(db, project_id).all()
+        storage = StorageService().for_demo(db)
+        return [
+            ScreenListMember(
+                id=row.id,
+                name=row.name,
+                avatar_url=storage.generate_presigned_url(row.avatar_key)
+                if row.avatar_key != settings.default_avatar_key
+                else None,
+            )
+            for row in rows
+        ]
+
+    @staticmethod
+    def member_query(db: Session, project_id: int, user_ids: set[int] | None = None):
+        query = (
             select(
                 User.id,
+                User.avatar_key,
                 func.coalesce(TenantMember.display_name, User.name).label("name"),
             )
             .join(ProjectMember, ProjectMember.user_id == User.id)
@@ -79,7 +107,9 @@ class ScreenListService:
             )
             .order_by(TenantMember.display_name, User.name, User.id)
         )
-        return [ScreenListMember(id=row.id, name=row.name) for row in rows]
+        if user_ids is not None:
+            query = query.where(User.id.in_(user_ids))
+        return db.execute(query)
 
     @staticmethod
     def groups(db: Session, project_id: int, ids: list[int]):
@@ -172,10 +202,23 @@ class ScreenListService:
             return {}
         summaries = {
             row.id: ScreenListReference(
-                id=row.id, title=row.title, code=f"API-{row.id:04d}"
+                id=row.id,
+                title=row.title,
+                code=f"API-{row.id:04d}",
+                provisional=bool(row.provisional),
+                method=row.method,
+                path=row.path or None,
             )
             for row in db.execute(
-                select(Specification.id, Specification.title).where(
+                select(
+                    Specification.id,
+                    Specification.title,
+                    Specification.content["provisional"]
+                    .as_boolean()
+                    .label("provisional"),
+                    Specification.content["method"].as_string().label("method"),
+                    Specification.content["path"].as_string().label("path"),
+                ).where(
                     Specification.project_id == project_id,
                     Specification.deleted_at.is_(None),
                     Specification.kind == "api",
@@ -189,7 +232,13 @@ class ScreenListService:
         }
 
     def listing(
-        self, db: Session, project_id: int, filters: ScreenListQuery, actor: User
+        self,
+        db: Session,
+        project_id: int,
+        filters: ScreenListQuery,
+        actor: User,
+        *,
+        screen_ids: list[int] | None = None,
     ) -> ScreenListRead:
         spec = Specification
         route = func.coalesce(spec.content["route"].as_string(), "")
@@ -234,13 +283,17 @@ class ScreenListService:
                 spec.deleted_at.is_(None),
             )
         )
-        if filters.group_id is not None:
-            collection(db, project_id, filters.group_id, "group")
+        if screen_ids is not None:
+            query = query.where(spec.id.in_(screen_ids))
+        for group_id in dict.fromkeys((filters.group_id, filters.filter_group_id)):
+            if group_id is None:
+                continue
+            collection(db, project_id, group_id, "group")
             query = query.where(
                 exists().where(
                     DesignMembership.project_id == project_id,
                     DesignMembership.specification_id == spec.id,
-                    DesignMembership.group_id == filters.group_id,
+                    DesignMembership.group_id == group_id,
                 )
             )
         if filters.unclassified:
@@ -252,12 +305,16 @@ class ScreenListService:
                 ),
             )
         if filters.q:
-            query = query.where(
-                or_(
-                    spec.title.icontains(filters.q, autoescape=True),
-                    route.icontains(filters.q, autoescape=True),
-                )
-            )
+            term = filters.q.strip()
+            code = re.fullmatch(r"(?:SCR-)?(\d{1,10})", term, re.IGNORECASE)
+            screen_id = int(code[1]) if code else 0
+            matches = [
+                spec.title.icontains(term, autoescape=True),
+                route.icontains(term, autoescape=True),
+            ]
+            if 0 < screen_id <= 2_147_483_647:
+                matches.append(spec.id == screen_id)
+            query = query.where(or_(*matches))
         if filters.status is not None:
             query = query.where(spec.status == filters.status)
         if filters.screen_kind is not None:
@@ -287,11 +344,23 @@ class ScreenListService:
         ids = [row.id for row in rows]
         groups = self.groups(db, project_id, ids)
         apis = self.api_references(db, project_id, rows)
-        requirements = (
-            self.requirements(db, project_id, ids)
-            if self.specifications.can_read_target(db, actor, project_id, "requirement")
-            else {}
+        requirements_available = self.specifications.can_read_target(
+            db, actor, project_id, "requirement"
         )
+        requirements = (
+            self.requirements(db, project_id, ids) if requirements_available else {}
+        )
+        owner_ids = {row.assignee_id for row in rows if row.assignee_id is not None}
+        avatars = {}
+        if owner_ids:
+            owners = self.member_query(db, project_id, owner_ids).all()
+            storage = StorageService().for_demo(db)
+            avatars = {
+                owner.id: storage.generate_presigned_url(owner.avatar_key)
+                for owner in owners
+                if owner.id in owner_ids
+                and owner.avatar_key != settings.default_avatar_key
+            }
         return ScreenListRead(
             items=[
                 ScreenListRow.model_validate(
@@ -310,7 +379,12 @@ class ScreenListService:
                         groups=groups.get(row.id, []),
                         related_apis=apis.get(row.id, []),
                         related_requirements=requirements.get(row.id, []),
-                        assignee={"id": row.assignee_id, "name": row.assignee_name}
+                        related_requirements_available=requirements_available,
+                        assignee={
+                            "id": row.assignee_id,
+                            "name": row.assignee_name,
+                            "avatar_url": avatars.get(row.assignee_id),
+                        }
                         if row.assignee_id is not None and row.assignee_name is not None
                         else None,
                     )
@@ -330,25 +404,34 @@ class ScreenListService:
         data: ScreenListBatch,
         *,
         commit: bool = True,
+        receipt_signature: str | None = None,
     ) -> list[ScreenListSaved]:
-        signature = digest(data.model_dump(mode="json", exclude_unset=True))
-        lock_project(db, project_id)
-        receipt = db.get(ScreenListEditReceipt, (project_id, actor.id, data.request_id))
-        if receipt is not None:
-            if receipt.request_digest != signature:
-                raise ConflictError()
-            return [ScreenListSaved.model_validate(row) for row in receipt.result]
-        if any(
-            edit.id is None for edit in data.edits
-        ) and not self.specifications.authorization.has_project_permission(
-            db, user=actor, project_id=project_id, permission_code="document:create"
+        can_update = data.new_group_name is not None or any(
+            edit.id is not None for edit in data.edits
+        )
+        can_create = any(edit.id is None for edit in data.edits)
+        permissions = self.specifications.authorization
+        for required, permission in (
+            (can_update, "document:update"),
+            (can_create, "document:create"),
         ):
-            raise ForbiddenError()
+            if required and not permissions.has_project_permission(
+                db, user=actor, project_id=project_id, permission_code=permission
+            ):
+                raise ForbiddenError()
+        signature = receipt_signature or digest(
+            data.model_dump(mode="json", exclude_unset=True)
+        )
+        receipt = self.request_receipt(
+            db, project_id, actor, data.request_id, signature
+        )
+        if receipt is not None:
+            return [ScreenListSaved.model_validate(row) for row in receipt.result]
         owners = {
             edit.assignee_id for edit in data.edits if edit.assignee_id is not None
         }
         if owners and not owners <= {
-            member.id for member in self.members(db, project_id)
+            member.id for member in self.member_query(db, project_id, owners)
         }:
             raise BadRequestError(
                 "担当者は案件に所属する有効なメンバーから指定してください"
@@ -390,7 +473,11 @@ class ScreenListService:
                 row = self.specifications.stage_create(
                     db,
                     project_id,
-                    SpecificationCreate(title=edit.title or "", content=screen),
+                    SpecificationCreate(
+                        title=edit.title or "",
+                        summary=edit.draft.summary if edit.draft else "",
+                        content=edit.draft.content if edit.draft else screen,
+                    ),
                     actor,
                     assignee_id=edit.assignee_id,
                 )
@@ -433,3 +520,195 @@ class ScreenListService:
             for row, action in changed:
                 self.specifications.audit(db, row, actor.id, action)
         return edited
+
+    @staticmethod
+    def request_receipt(
+        db: Session, project_id: int, actor: User, request_id: UUID, signature: str
+    ) -> ScreenListEditReceipt | None:
+        lock_project(db, project_id)
+        receipt = db.get(ScreenListEditReceipt, (project_id, actor.id, request_id))
+        if receipt is not None and receipt.request_digest != signature:
+            raise ConflictError()
+        return receipt
+
+    def create_group(
+        self, db: Session, project_id: int, actor: User, data: ScreenListGroupCreate
+    ) -> CollectionRead:
+        signature = digest({"screen_list_group": data.model_dump(mode="json")})
+        receipt = self.request_receipt(
+            db, project_id, actor, data.request_id, signature
+        )
+        if receipt:
+            return CollectionRead.model_validate(receipt.result[0])
+        group = self.workspace.save_collection(
+            db,
+            project_id,
+            None,
+            CollectionInput(kind="group", name=data.name, parent_id=data.parent_id),
+            commit=False,
+        )
+        result = CollectionRead.model_validate(group)
+        db.add(
+            ScreenListEditReceipt(
+                project_id=project_id,
+                actor_id=actor.id,
+                request_id=data.request_id,
+                request_digest=signature,
+                result=[result.model_dump(mode="json")],
+            )
+        )
+        db.commit()
+        return result
+
+    def import_screens(
+        self,
+        db: Session,
+        project_id: int,
+        actor: User,
+        data: ScreenListImport,
+        *,
+        check_only: bool,
+    ) -> ScreenListImportResult:
+        if check_only:
+            names = {row.title.lower() for row in data.rows}
+            routes = {row.route.lower() for row in data.rows if row.route}
+            title = func.lower(Specification.title)
+            route = func.lower(Specification.content["route"].as_string())
+            existing = db.execute(
+                select(title, route)
+                .where(
+                    Specification.project_id == project_id,
+                    Specification.kind == "screen",
+                    Specification.deleted_at.is_(None),
+                    or_(title.in_(names), route.in_(routes)),
+                )
+                .distinct()
+            )
+            matching_names, matching_routes = set(), set()
+            for name, path in existing:
+                if name in names:
+                    matching_names.add(name)
+                if path in routes:
+                    matching_routes.add(path)
+            return ScreenListImportResult(
+                matching_names=sorted(matching_names),
+                matching_routes=sorted(matching_routes),
+            )
+        edits = [
+            ScreenListEdit(
+                title=row.title,
+                group_ids=row.group_ids,
+                assignee_id=row.assignee_id,
+                draft=ScreenListDraft(
+                    summary=row.summary,
+                    content=ScreenSpecification(
+                        route=row.route,
+                        screen_kind=row.screen_kind,
+                    ),
+                ),
+            )
+            for row in data.rows
+        ]
+        saved = self.save(
+            db,
+            project_id,
+            actor,
+            ScreenListBatch(request_id=data.request_id, edits=edits),
+            receipt_signature=digest({"screen_import": data.model_dump(mode="json")}),
+        )
+        return ScreenListImportResult(saved=saved)
+
+    def duplicate(
+        self,
+        db: Session,
+        project_id: int,
+        actor: User,
+        source_id: int,
+        data: ScreenListDuplicate,
+    ) -> ScreenListSaved:
+        if not self.specifications.can_read_target(
+            db, actor, project_id, "specification"
+        ):
+            raise ForbiddenError()
+        signature = digest(
+            {"source": source_id, "screen_duplicate": data.model_dump(mode="json")}
+        )
+        receipt = self.request_receipt(
+            db, project_id, actor, data.request_id, signature
+        )
+        if receipt:
+            return ScreenListSaved.model_validate(receipt.result[0])
+        source = self.specifications.get(db, project_id, source_id, lock=True)
+        if source.kind != "screen":
+            raise NotFoundError()
+        self.specifications.check_version(source, data.source_version)
+        links = self.specifications.links(db, project_id, source_id, actor)
+        original = ScreenSpecification.model_validate(source.content)
+        api_ids: set[int] = set()
+        if data.include_api:
+            requested = {
+                item.options_api_id for item in original.fields if item.options_api_id
+            }
+            requested.update(
+                step.specification_id
+                for action in original.actions
+                for step in action.steps
+                if step.kind == "api" and step.specification_id
+            )
+            requested.update(item.target_id for item in original.mappings)
+            requested.update(
+                int(link.target_id)
+                for link in links
+                if link.target_type == "specification" and link.target_kind == "api"
+            )
+            if requested:
+                api_ids = set(
+                    db.scalars(
+                        select(Specification.id).where(
+                            Specification.project_id == project_id,
+                            Specification.kind == "api",
+                            Specification.deleted_at.is_(None),
+                            Specification.id.in_(requested),
+                        )
+                    )
+                )
+        content = clone_screen_content(original, source_id, data, api_ids)
+        [result] = self.save(
+            db,
+            project_id,
+            actor,
+            ScreenListBatch(
+                request_id=data.request_id,
+                edits=[
+                    ScreenListEdit(
+                        title=data.title,
+                        assignee_id=data.assignee_id,
+                        group_ids=data.group_ids,
+                        draft=ScreenListDraft(summary=source.summary, content=content),
+                    ),
+                ],
+            ),
+            commit=False,
+            receipt_signature=signature,
+        )
+        for link in links:
+            is_api = (
+                link.target_type == "specification" and int(link.target_id) in api_ids
+            )
+            is_relation = data.include_relations and link.target_type in {
+                "requirement",
+                "task",
+                "test_item",
+            }
+            if is_api or is_relation:
+                key = TARGETS[link.target_type][1]
+                target = (
+                    UUID(link.target_id)
+                    if key == "test_item_id"
+                    else int(link.target_id)
+                )
+                db.add(SpecificationLink(specification_id=result.id, **{key: target}))
+        db.commit()
+        row = self.specifications.get(db, project_id, result.id)
+        self.specifications.audit(db, row, actor.id, "created")
+        return result

@@ -5,7 +5,7 @@ from collections import defaultdict
 from typing import cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import case, delete, func, or_, select
+from sqlalchemy import case, delete, false, func, or_, select
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session, load_only
 from sqlalchemy.sql.expression import cast as sql_cast
@@ -35,6 +35,8 @@ from app.schemas.design_workspace import (
     DesignCount,
     DesignDiagram,
     DesignEdge,
+    DesignExplorerKind,
+    DesignExplorerNode,
     DesignNode,
     DesignOverview,
     GroupRemovalImpact,
@@ -608,6 +610,87 @@ class DesignWorkspaceService:
             linked_requirements=linked,
         )
 
+    def explorer_nodes(
+        self,
+        db: Session,
+        project_id: int,
+        kind: DesignExplorerKind,
+        *,
+        group_id: UUID | None,
+        collection_id: UUID | None,
+        unclassified: bool,
+        namespace: str,
+    ) -> list[DesignExplorerNode]:
+        """認可済み案件の分類ツリーを、一覧ページと独立して投影する。"""
+        is_api = kind == "api"
+        if unclassified and group_id is not None:
+            raise BadRequestError("未分類はグループ未指定時に指定してください")
+        if namespace and is_api:
+            raise BadRequestError("スキーマはDB設計に指定してください")
+        group_membership = select(DesignMembership.group_id).where(
+            DesignMembership.project_id == project_id,
+            DesignMembership.specification_id == Specification.id,
+        )
+        set_key = Specification.content["collection_id"].as_string()
+        subtype = Specification.content["method" if is_api else "namespace"].as_string()
+        projection = select(
+            Specification.id,
+            Specification.title,
+            Specification.content["path" if is_api else "physical_name"]
+            .as_string()
+            .label("identifier"),
+            subtype.label("subtype"),
+            set_key.label("collection_id"),
+            Specification.content["operation"]["tags"].label("tags"),
+        ).where(
+            Specification.project_id == project_id,
+            Specification.kind == kind,
+            Specification.deleted_at.is_(None),
+        )
+        if collection_id is not None:
+            collection(
+                db, project_id, collection_id, "api_set" if is_api else "db_model"
+            )
+            projection = projection.where(set_key == str(collection_id))
+        if group_id is not None:
+            collection(db, project_id, group_id, "group")
+            projection = projection.where(
+                group_membership.where(DesignMembership.group_id == group_id).exists()
+            )
+        if unclassified:
+            projection = projection.where(~group_membership.exists())
+        if namespace:
+            projection = projection.where(subtype == namespace)
+
+        scope = projection.subquery()
+        rows = db.execute(
+            select(scope, DesignMembership.group_id)
+            .outerjoin(
+                DesignMembership,
+                (DesignMembership.project_id == project_id)
+                & (DesignMembership.specification_id == scope.c.id),
+            )
+            .order_by(scope.c.id, DesignMembership.group_id)
+        )
+        nodes: dict[int, DesignExplorerNode] = {}
+        for row in rows:
+            node = nodes.get(row.id)
+            if node is None:
+                node = DesignExplorerNode(
+                    id=row.id,
+                    kind=kind,
+                    title=row.title,
+                    identifier=row.identifier or "",
+                    subtype=row.subtype or "",
+                    collection_id=row.collection_id,
+                    group_ids=[],
+                    tags=[tag for tag in (row.tags or []) if isinstance(tag, str)],
+                )
+                nodes[row.id] = node
+            if row.group_id is not None:
+                node.group_ids.append(row.group_id)
+        return list(nodes.values())
+
     def diagram(
         self,
         db: Session,
@@ -621,11 +704,24 @@ class DesignWorkspaceService:
         collection_id: UUID | None = None,
         include_references: bool = False,
         namespace: str = "",
+        state: str | None = None,
         screen_id: int | None = None,
         screen_kind: ScreenKind | None = None,
         thumbnails: bool = False,
+        dictionary_columns: bool = False,
+        unclassified: bool = False,
     ) -> DesignDiagram:
         """設計書から画面遷移・外部キーを投影し、配置と統合する。"""
+        if dictionary_columns and (
+            kind != "database" or include_references or page_size > 20
+        ):
+            raise BadRequestError(
+                "横断辞書はDB設計を20テーブル以下のページで取得してください"
+            )
+        if unclassified and (group_id is not None or kind == "screen"):
+            raise BadRequestError(
+                "未分類はグループ未指定のAPI・DB設計に指定してください"
+            )
         view_key = diagram_view_key(group_id, screen_id)
         if screen_id is not None and kind != "screen":
             raise BadRequestError("画面別の図には画面設計を指定してください")
@@ -728,6 +824,15 @@ class DesignWorkspaceService:
                     )
                 )
             )
+        if unclassified:
+            requested = requested.where(
+                ~select(DesignMembership.specification_id)
+                .where(
+                    DesignMembership.project_id == project_id,
+                    DesignMembership.specification_id == Specification.id,
+                )
+                .exists()
+            )
         if collection_id is not None:
             requested = requested.where(
                 Specification.content["collection_id"].as_string() == str(collection_id)
@@ -738,12 +843,28 @@ class DesignWorkspaceService:
             requested = requested.where(
                 Specification.content["namespace"].as_string() == namespace
             )
+        if state is not None:
+            requested = requested.where(Specification.status == state)
         if q:
             escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            code_prefix = {"api": "API", "screen": "SCR", "database": "DB"}[kind]
+            code = re.fullmatch(
+                rf"{code_prefix}-([0-9]{{1,10}})", q.strip(), re.IGNORECASE
+            )
+            identifier = projection.selected_columns["identifier"].element
+            subtype = projection.selected_columns["subtype"].element
             requested = requested.where(
                 or_(
-                    Specification.title.ilike(f"%{escaped}%", escape="\\"),
-                    Specification.summary.ilike(f"%{escaped}%", escape="\\"),
+                    Specification.title.ilike(pattern, escape="\\"),
+                    Specification.summary.ilike(pattern, escape="\\"),
+                    identifier.ilike(pattern, escape="\\"),
+                    func.concat_ws(" ", subtype, identifier).ilike(
+                        pattern, escape="\\"
+                    ),
+                    Specification.id == int(code.group(1))
+                    if code and int(code.group(1)) <= 2_147_483_647
+                    else false(),
                 )
             )
         total = (
@@ -840,6 +961,17 @@ class DesignWorkspaceService:
                 )
             }
 
+        column_names = (
+            {
+                row["id"]: {
+                    column["id"]: column["physical_name"] or column["name"]
+                    for column in row["columns"] or []
+                }
+                for row in rows
+            }
+            if kind == "database"
+            else {}
+        )
         nodes: list[DesignNode] = []
         edges: list[DesignEdge] = []
         for row in rows:
@@ -854,11 +986,29 @@ class DesignWorkspaceService:
                         for column_id in constraint.get("column_ids", []):
                             if code not in column_keys[column_id]:
                                 column_keys[column_id].append(code)
+            dictionary = None
+            if dictionary_columns:
+                ids_by_kind = {
+                    "primary_key": set(),
+                    "foreign_key": set(),
+                    "not_null": set(),
+                }
+                for definition in row["transitions"] or []:
+                    ids_for_kind = ids_by_kind.get(definition["kind"])
+                    if ids_for_kind is not None:
+                        ids_for_kind.update(definition.get("column_ids", []))
+                dictionary = {
+                    "columns": row["columns"] or [],
+                    "primary_keys": sorted(ids_by_kind["primary_key"]),
+                    "foreign_keys": sorted(ids_by_kind["foreign_key"]),
+                    "not_null": sorted(ids_by_kind["not_null"]),
+                }
             nodes.append(
                 DesignNode.model_validate(
                     {
                         **row,
                         "identifier": row["identifier"] or "",
+                        "dictionary_columns": dictionary,
                         "subtype": row["subtype"] or "",
                         "group_ids": memberships[source],
                         "placement": placements.get(source),
@@ -867,6 +1017,18 @@ class DesignWorkspaceService:
                         )
                         if summarize_screens
                         else 0,
+                        "column_count": len(row["columns"] or [])
+                        if kind == "database"
+                        else None,
+                        "foreign_key_count": sum(
+                            item.get("kind") == "foreign_key"
+                            for item in (row["transitions"] or [])
+                        )
+                        if kind == "database"
+                        else None,
+                        "logical_relation_count": len(row["relationships"] or [])
+                        if kind == "database"
+                        else None,
                         "field_labels": [
                             " · ".join(
                                 [
@@ -916,6 +1078,14 @@ class DesignWorkspaceService:
                             mode=item.get("mode") if kind == "screen" else None,
                             common=kind == "screen" and row["subtype"] == "layout",
                             event_pending=kind == "screen" and not item.get("event_id"),
+                            source_columns=self._relation_column_names(
+                                item, "column_ids", column_names.get(source, {})
+                            ),
+                            target_columns=self._relation_column_names(
+                                item,
+                                "target_column_ids",
+                                column_names.get(target_id, {}),
+                            ),
                             route_placement=routes.get((source, UUID(str(item["id"]))))
                             if kind == "screen"
                             else None,
@@ -936,6 +1106,10 @@ class DesignWorkspaceService:
             if kind == "screen" or item["kind"] == "foreign_key":
                 yield item
         yield from row["relationships"] or []
+
+    @staticmethod
+    def _relation_column_names(item: dict, field: str, names: dict) -> list[str]:
+        return [names.get(column_id, "—") for column_id in item.get(field, [])]
 
     @staticmethod
     def _column_label(item: dict) -> str:

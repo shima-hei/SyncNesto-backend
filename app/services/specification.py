@@ -349,6 +349,12 @@ class SpecificationService:
         db.commit()
         self.audit(db, row, user.id, "deleted")
 
+    def review_thread_count(
+        self, db: Session, project_id: int, specification_id: int
+    ) -> int:
+        row = self.get(db, project_id, specification_id)
+        return self.repository.comment_count(db, row.id, roots_only=True)
+
     def comments(
         self,
         db: Session,

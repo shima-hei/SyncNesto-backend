@@ -91,6 +91,12 @@ def design_field(row, path: str) -> str | None:
 
 def review_snapshot(row, path: str) -> str | None:
     """レイアウト上の領域を検証し、対象版と照合できる指摘値を返す。"""
+    if path == "content" and row.kind == "database":
+        return json.dumps(
+            {"title": row.title, "summary": row.summary, "content": row.content},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
     if path == "screen" and row.kind == "screen":
         return json.dumps(
             {
