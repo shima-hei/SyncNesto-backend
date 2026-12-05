@@ -4,6 +4,7 @@ import jwt
 from fastapi import Cookie, Depends, Header, Request, Response
 from sqlalchemy.orm import Session
 
+from app.core.api_version import unversioned_api_path
 from app.core.config import settings
 from app.core.exceptions import (
     AuthenticationRequiredError,
@@ -101,11 +102,12 @@ def get_authenticated_user(
     db.info["auth_token_exp"] = payload.get("exp")
     request.state.auth_session_id = user_session.id
 
+    api_path = unversioned_api_path(request.url.path)
     review = ReviewAccountService().validate(db, user)
     if (
         review is not None
-        and request.url.path.startswith("/auth/")
-        and not (request.url.path == "/auth/me" and request.method == "GET")
+        and api_path.startswith("/auth/")
+        and not (api_path == "/auth/me" and request.method == "GET")
     ):
         raise ForbiddenError()
 
@@ -113,9 +115,12 @@ def get_authenticated_user(
         access_token is not None
         and not db.info["password_setup_only"]
         and not (
-            db.info.get("demo_id") and request.url.path in {"/auth/me", "/demo/status"}
+            request.method == "GET"
+            and api_path == "/auth/me"
+            and request.headers.get("X-Syncnesto-Session-Refresh") == "skip"
         )
-        and session_service.should_refresh_session(user_session)
+        and not (db.info.get("demo_id") and api_path in {"/auth/me", "/demo/status"})
+        and session_service.should_refresh_session(user_session, payload)
     ):
         session_service.refresh_session_cookie(db, response, user, user_session)
 

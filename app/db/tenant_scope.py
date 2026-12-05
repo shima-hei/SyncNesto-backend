@@ -17,6 +17,22 @@ OWNERS = {
         ("phase_id", "project_phases", "id"),
     ],
     "requirement_document_creation_receipts": [("project_id", "projects", "id")],
+    "requirement_workflow_requests": [("project_id", "projects", "id")],
+    "requirement_workflow_participants": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_workflow_guest_bindings": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_confirmations": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_threads": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_thread_events": [
+        ("thread_id", "requirement_review_threads", "id")
+    ],
     "requirement_verification_requests": [
         ("plan_id", "requirement_verification_plans", "id")
     ],
@@ -47,6 +63,14 @@ OWNERS = {
     "artifact_publication_events": [("project_id", "projects", "id")],
     "artifact_publications": [("project_id", "projects", "id")],
     "artifact_publication_nodes": [("publication_id", "artifact_publications", "id")],
+    "shared_publication_comments": [("publication_id", "artifact_publications", "id")],
+    "shared_publication_comment_files": [
+        ("publication_id", "artifact_publications", "id")
+    ],
+    "shared_publication_comment_mentions": [
+        ("publication_id", "artifact_publications", "id")
+    ],
+    "guest_project_profiles": [("project_id", "projects", "id")],
     "fixed_approval_requests": [("project_id", "projects", "id")],
     "fixed_approval_events": [("approval_id", "fixed_approval_requests", "id")],
     "fixed_approval_requirement_bases": [
@@ -64,16 +88,47 @@ OWNERS = {
     "mcp_credentials": [("connection_id", "mcp_connections", "id")],
     "mcp_operation_receipts": [("connection_id", "mcp_connections", "id")],
     "project_documents": [("project_id", "projects", "id")],
+    "design_impact_decisions": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+    ],
+    "design_collections": [("project_id", "projects", "id")],
+    "design_review_requests": [("project_id", "projects", "id")],
+    "design_review_request_targets": [("project_id", "projects", "id")],
+    "wireframe_part_revisions": [("project_id", "projects", "id")],
+    "design_memberships": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+        ("group_id", "design_collections", "id"),
+    ],
+    "design_placements": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+    ],
+    "screen_edge_placements": [
+        ("project_id", "projects", "id"),
+        ("source_id", "specifications", "id"),
+    ],
     "specifications": [("project_id", "projects", "id")],
+    "screen_list_edit_receipts": [("project_id", "projects", "id")],
     "specification_revisions": [("specification_id", "specifications", "id")],
-    "specification_comments": [("specification_id", "specifications", "id")],
+    "specification_comments": [
+        ("specification_id", "specifications", "id"),
+        ("diagram_project_id", "projects", "id"),
+    ],
     "specification_links": [("specification_id", "specifications", "id")],
     "document_revisions": [("document_id", "project_documents", "id")],
     "document_attachments": [("document_id", "project_documents", "id")],
+    "comment_images": [("project_id", "projects", "id")],
     "document_links": [("document_id", "project_documents", "id")],
     "project_members": [("project_id", "projects", "id")],
     "requirement_documents": [("project_id", "projects", "id")],
     "tasks": [("project_id", "projects", "id")],
+    "task_gantt_orders": [("task_id", "tasks", "id")],
+    "task_estimate_revisions": [("task_id", "tasks", "id")],
+    "task_estimate_baselines": [
+        ("estimate_revision_id", "task_estimate_revisions", "id")
+    ],
     "boards": [("project_id", "projects", "id")],
     "milestones": [("project_id", "projects", "id")],
     "task_change_logs": [("project_id", "projects", "id")],
@@ -180,7 +235,8 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
                 for column, parent in MENTION_OWNERS.items()
             )
         )
-    return and_(
+    join_conditions = or_ if name == "specification_comments" else and_
+    return join_conditions(
         *(
             table.c[column].in_(
                 select(Base.metadata.tables[parent].c[key]).where(

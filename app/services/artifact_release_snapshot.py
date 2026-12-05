@@ -9,7 +9,7 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
@@ -26,7 +26,7 @@ from app.models.requirement import (
     RequirementDocument,
     RequirementSection,
 )
-from app.models.specification import Specification
+from app.models.specification import Specification, SpecificationRevision
 from app.schemas.artifact_release import ArtifactPreview, ArtifactPreviewRequest
 from app.services.artifact_test_design import graph_nodes
 from app.services.test_design import TestDesignService
@@ -52,6 +52,25 @@ def canonical_bytes(value: Any) -> bytes:
 def digest(value: Any) -> str:
     """schemaで指定したJSONの内容hashを返す。"""
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
+
+
+def requirement_snapshot_payload(requirement: Requirement) -> dict:
+    """要件本文として固定・比較する属性をそろえる。"""
+    return {
+        key: getattr(requirement, key)
+        for key in (
+            "requirement_code",
+            "requirement_type",
+            "category",
+            "title",
+            "description",
+            "rationale",
+            "acceptance_criteria",
+            "priority",
+            "status",
+            "source",
+        )
+    }
 
 
 @dataclass
@@ -102,30 +121,18 @@ class ArtifactSnapshotBuilder:
                     raise BadRequestError(
                         error_messages.ARTIFACT_TEST_GRAPH_INVALID
                     ) from None
+                from app.services.body_image import image_references
+
                 nodes = graph_nodes(graph, canonical_bytes)
+                image_ids = image_references(graph.description)
+                if image_ids:
+                    nodes[0]["payload"]["body_image_ids"] = sorted(map(str, image_ids))
                 nodes[0]["position"] = index
                 for node in nodes:
                     self._append_node(snapshot, node)
             elif ref.kind == "specification":
-                row = db.scalar(
-                    select(Specification).where(
-                        Specification.id == ref.id,
-                        Specification.project_id == project_id,
-                        Specification.deleted_at.is_(None),
-                    )
-                )
-                self._version(row, ref.version)
-                assert row is not None
-                self._append(
-                    snapshot,
-                    "specification",
-                    row,
-                    None,
-                    index,
-                    {
-                        k: copy.deepcopy(getattr(row, k))
-                        for k in ("title", "kind", "summary", "content", "status")
-                    },
+                self._specification(
+                    db, project_id, snapshot, ref.id, ref.version, index
                 )
             elif ref.kind == "requirement_document":
                 document = self._document(db, project_id, ref.id)
@@ -184,6 +191,9 @@ class ArtifactSnapshotBuilder:
                         raise NotFoundError()
                 self._version(requirement, ref.version)
                 self._requirement(db, snapshot, requirement, None, index)
+        from app.services.body_image import ensure_snapshot_images
+
+        ensure_snapshot_images(db, project_id, snapshot.nodes)
         snapshot.title = snapshot.nodes[0]["payload"]["title"]
         snapshot.scope_digest = digest(
             {
@@ -204,6 +214,51 @@ class ArtifactSnapshotBuilder:
             raise NotFoundError()
         if row.version != expected:
             raise VersionConflictError({"version": row.version})
+
+    @staticmethod
+    def _specification(db, project_id, snapshot, identifier, version, position):
+        row = db.scalar(
+            select(Specification).where(
+                Specification.id == identifier,
+                Specification.project_id == project_id,
+                Specification.deleted_at.is_(None),
+            )
+        )
+        if row is None:
+            raise NotFoundError()
+        fields = ("title", "kind", "summary", "content", "status")
+        revision = SpecificationRevision
+        frozen = None
+        if row.version != version or row.status == "approved":
+            frozen = db.scalar(
+                select(revision.snapshot).where(
+                    revision.specification_id == row.id,
+                    revision.number == version,
+                    revision.snapshot["status"].as_string() == "approved",
+                )
+            )
+        if frozen is None:
+            ArtifactSnapshotBuilder._version(row, version)
+            payload = {key: copy.deepcopy(getattr(row, key)) for key in fields}
+        else:
+            payload = {key: copy.deepcopy(frozen[key]) for key in fields}
+            if "dependencies" in frozen:
+                payload["design_dependencies"] = [
+                    {"id": dependency["id"], "version": dependency["version"]}
+                    for dependency in frozen["dependencies"]
+                ]
+            if "placements" in frozen:
+                payload["design_placement"] = next(
+                    (item for item in frozen["placements"] if item["view"] == "all"),
+                    None,
+                )
+            if "edge_placements" in frozen:
+                payload["design_edge_placements"] = [
+                    item for item in frozen["edge_placements"] if item["view"] == "all"
+                ]
+        ArtifactSnapshotBuilder._append(
+            snapshot, "specification", row, None, position, payload, version=version
+        )
 
     @staticmethod
     def _document(db: Session, project_id: int, document_id: int):
@@ -237,17 +292,15 @@ class ArtifactSnapshotBuilder:
                 .where(
                     Requirement.document_id == document_id,
                     Requirement.deleted_at.is_(None),
-                    or_(
-                        Requirement.section_id.is_(None),
-                        Requirement.section_id.in_([s.id for s in sections]),
-                    ),
                 )
                 .order_by(Requirement.id)
             )
         )
         groups: dict[int | None, list[Requirement]] = {}
+        active_sections = {section.id for section in sections}
         for item in requirements:
-            groups.setdefault(item.section_id, []).append(item)
+            section_id = item.section_id if item.section_id in active_sections else None
+            groups.setdefault(section_id, []).append(item)
         detail_groups: dict[int, list[RequirementDetail]] = {}
         for detail in db.scalars(
             select(RequirementDetail)
@@ -290,21 +343,7 @@ class ArtifactSnapshotBuilder:
             requirement,
             parent,
             position,
-            {
-                k: getattr(requirement, k)
-                for k in (
-                    "requirement_code",
-                    "requirement_type",
-                    "category",
-                    "title",
-                    "description",
-                    "rationale",
-                    "acceptance_criteria",
-                    "priority",
-                    "status",
-                    "source",
-                )
-            },
+            requirement_snapshot_payload(requirement),
         )
         if details is None:
             details = db.scalars(
@@ -326,7 +365,7 @@ class ArtifactSnapshotBuilder:
             )
 
     @staticmethod
-    def _append(snapshot, kind, row, parent, position, payload) -> str:
+    def _append(snapshot, kind, row, parent, position, payload, *, version=None) -> str:
         """本文を切り捨てず、応答可能な大きさだけを受け入れる。"""
         key = f"{kind}:{row.id}"
         if key in snapshot.seen:
@@ -337,7 +376,9 @@ class ArtifactSnapshotBuilder:
             "position": position,
             "node_kind": kind,
             "source_id": row.id,
-            "source_version": getattr(row, "version", None),
+            "source_version": getattr(row, "version", None)
+            if version is None
+            else version,
             "payload": payload,
         }
         return ArtifactSnapshotBuilder._append_node(snapshot, node)

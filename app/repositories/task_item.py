@@ -3,17 +3,19 @@
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import or_, select, text
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy import case, delete, func, or_, select, text, update
+from sqlalchemy.orm import Session, aliased, load_only
 
 from app.models.task import (
     RequirementTaskRelation,
     Task,
+    TaskGanttOrder,
 )
 from app.schemas.task import (
     TaskCreate,
     TaskUpdate,
 )
+from app.schemas.task_phase import PhaseScope
 
 
 class TaskRepository:
@@ -46,6 +48,23 @@ class TaskRepository:
                 )
             ).all()
         )
+
+    def count_children_by_parent(
+        self, db: Session, project_id: int, task_ids: list[int]
+    ) -> dict[int, int]:
+        """ボードに表示するタスクの直接の子を、同じ案件内で集計する。"""
+        if not task_ids:
+            return {}
+        rows = db.execute(
+            select(Task.parent_task_id, func.count())
+            .where(
+                Task.project_id == project_id,
+                Task.parent_task_id.in_(task_ids),
+                Task.deleted_at.is_(None),
+            )
+            .group_by(Task.parent_task_id)
+        )
+        return {parent_id: count for parent_id, count in rows if parent_id is not None}
 
     def create(
         self,
@@ -122,6 +141,66 @@ class TaskRepository:
             .all()
         )
 
+    def lock_project_tasks(
+        self, db: Session, project_id: int, task_ids: list[int]
+    ) -> list[Task]:
+        """案件内の未削除タスクをID順でロックする。"""
+        return list(
+            db.scalars(
+                select(Task)
+                .where(
+                    Task.project_id == project_id,
+                    Task.id.in_(task_ids),
+                    Task.deleted_at.is_(None),
+                )
+                .order_by(Task.id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        )
+
+    def lock_board_destination(
+        self, db: Session, project_id: int, task_id: int, status: str
+    ) -> list[Task]:
+        """既存カードがない列への同時移動も順序づけ、ID順で行をロックする。"""
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(1398362938, :project_id)"),
+            {"project_id": project_id},
+        )
+        return list(
+            db.scalars(
+                select(Task)
+                .where(
+                    Task.project_id == project_id,
+                    or_(Task.id == task_id, Task.status == status),
+                    Task.deleted_at.is_(None),
+                )
+                .options(
+                    load_only(
+                        Task.status, Task.sort_order, Task.version, Task.updated_at
+                    )
+                )
+                .order_by(Task.id)
+                .with_for_update(key_share=True)
+                .execution_options(populate_existing=True)
+            )
+        )
+
+    def rebase_board_ranks(self, db: Session, ranks: list[tuple[Task, int]]) -> None:
+        """順序用の値を詰め直し、補正だけで編集日時を変えない。"""
+        changes = [
+            {
+                "id": task.id,
+                "sort_order": rank,
+                "version": task.version + 1,
+                "updated_at": task.updated_at,
+            }
+            for task, rank in ranks
+            if task.sort_order != rank
+        ]
+        if changes:
+            db.execute(update(Task), changes)
+
     def get_by_project_code(
         self,
         db: Session,
@@ -140,31 +219,29 @@ class TaskRepository:
             .first()
         )
 
-    def get_max_auto_task_number(self, db: Session, project_id: int) -> int:
-        """プロジェクト内の自動採番タスクコード最大番号を取得する。
-
-        Args:
-            db: DBセッション。
-            project_id: プロジェクトID。
-
-        Returns:
-            `TASK-001` 形式の最大番号。存在しない場合は0。
-        """
-        result = db.execute(
+    def get_next_auto_task_number(
+        self, db: Session, project_id: int, prefix: str
+    ) -> int:
+        """案件内の自動採番を直列化し、接頭辞ごとに次の番号を取得する。"""
+        db.execute(
+            text("SELECT pg_advisory_xact_lock(1398362937, :project_id)"),
+            {"project_id": project_id},
+        )
+        # 旧形式のゼロ埋めと、論理削除済みのコードも連番に含める。
+        maximum = db.execute(
             text(
                 """
                 SELECT COALESCE(
-                    MAX(CAST(substring(task_code from '^TASK-(\\d+)$') AS INTEGER)),
+                    MAX(CAST(substring(task_code from :pattern) AS NUMERIC)),
                     0
                 )
                 FROM tasks
                 WHERE project_id = :project_id
-                  AND task_code ~ '^TASK-[0-9]+$'
                 """
             ),
-            {"project_id": project_id},
+            {"project_id": project_id, "pattern": f"^{prefix}-([0-9]+)$"},
         ).scalar_one()
-        return int(result)
+        return int(maximum) + 1
 
     def filtered_query(
         self,
@@ -178,6 +255,8 @@ class TaskRepository:
         assignee_id: int | None = None,
         requirement_id: int | None = None,
         parent_task_id: int | None = None,
+        phase_scope: PhaseScope | None = None,
+        phase_id: int | None = None,
         root_only: bool | None = None,
         start_date_from: date | None = None,
         due_date_to: date | None = None,
@@ -199,6 +278,10 @@ class TaskRepository:
             ).filter(RequirementTaskRelation.requirement_id == requirement_id)
         if parent_task_id is not None:
             query = query.filter(Task.parent_task_id == parent_task_id)
+        if phase_scope is not None:
+            query = query.filter(Task.phase_scope == phase_scope)
+        if phase_id is not None:
+            query = query.filter(Task.phase_id == phase_id)
         if root_only:
             query = query.filter(Task.parent_task_id.is_(None))
         if status is not None:
@@ -288,6 +371,49 @@ class TaskRepository:
         }
         return sort_map.get(sort or "", [Task.sort_order.asc(), Task.id.asc()])
 
+    def list_board_column_previews(
+        self,
+        db: Session,
+        *,
+        project_id: int,
+        page_size: int,
+        fold_completed: bool,
+        sort: str | None,
+        **filters: Any,
+    ) -> dict[str, tuple[list[Task], int]]:
+        """一覧と同じ条件・順序で、状態別件数と先頭ページを取得する。"""
+        folded = ("done", "cancelled") if fold_completed else ()
+        ranked = (
+            self.filtered_query(db, project_id=project_id, **filters)
+            .with_entities(
+                Task.id,
+                Task.status,
+                func.count().over(partition_by=Task.status).label("total"),
+                func.row_number()
+                .over(partition_by=Task.status, order_by=self._build_order_by(sort))
+                .label("position"),
+            )
+            .subquery()
+        )
+        # 折りたたんだ列では件数を受け取るための先頭行だけをSQLで取得する。
+        limit = (
+            case((ranked.c.status.in_(folded), 1), else_=page_size)
+            if folded
+            else page_size
+        )
+        rows = db.execute(
+            select(Task, ranked.c.total)
+            .join(ranked, ranked.c.id == Task.id)
+            .where(ranked.c.position <= limit)
+            .order_by(ranked.c.status, ranked.c.position)
+        )
+        columns: dict[str, tuple[list[Task], int]] = {}
+        for task, total in rows:
+            items, _ = columns.setdefault(task.status, ([], total))
+            if task.status not in folded:
+                items.append(task)
+        return columns
+
     def list_tags(self, db: Session, project_id: int) -> list[str]:
         """プロジェクト内の未削除タスクで使われているタグを取得する。"""
         rows = db.execute(
@@ -335,7 +461,52 @@ class TaskRepository:
             query = query.filter(
                 or_(Task.start_date.is_(None), Task.start_date <= end_date)
             )
-        return query.order_by(Task.start_date, Task.due_date, Task.id).all()
+        return (
+            query.outerjoin(TaskGanttOrder, TaskGanttOrder.task_id == Task.id)
+            .order_by(*self._gantt_order_by())
+            .all()
+        )
+
+    @staticmethod
+    def _gantt_order_by():
+        return (
+            TaskGanttOrder.sort_order.asc().nulls_last(),
+            Task.start_date,
+            Task.due_date,
+            Task.id,
+        )
+
+    def gantt_siblings(self, db: Session, task: Task) -> list[int]:
+        """未表示のタスクも含めて、同じ階層の並びと所属を固定する。"""
+        return list(
+            db.scalars(
+                select(Task.id)
+                .outerjoin(TaskGanttOrder, TaskGanttOrder.task_id == Task.id)
+                .where(
+                    Task.project_id == task.project_id,
+                    Task.phase_scope == task.phase_scope,
+                    Task.phase_id == task.phase_id,
+                    Task.parent_task_id == task.parent_task_id,
+                    Task.deleted_at.is_(None),
+                )
+                .order_by(*self._gantt_order_by())
+                .with_for_update(of=Task)
+            )
+        )
+
+    def save_gantt_order(self, db: Session, task_ids: list[int]) -> None:
+        existing = {
+            row.task_id: row
+            for row in db.scalars(
+                select(TaskGanttOrder).where(TaskGanttOrder.task_id.in_(task_ids))
+            )
+        }
+        for index, task_id in enumerate(task_ids):
+            row = existing.get(task_id)
+            if row is None:
+                db.add(TaskGanttOrder(task_id=task_id, sort_order=index))
+            elif row.sort_order != index:
+                row.sort_order = index
 
     def update(
         self,
@@ -347,6 +518,7 @@ class TaskRepository:
         commit: bool = True,
     ) -> Task:
         """タスクを更新する。"""
+        scope = (task.phase_scope, task.phase_id, task.parent_task_id)
         for field in [
             "parent_task_id",
             "task_code",
@@ -364,6 +536,8 @@ class TaskRepository:
             "progress_percent",
             "estimated_minutes",
             "actual_minutes",
+            "planned_minutes",
+            "remaining_minutes",
             "estimated_basis",
             "actual_basis",
             "sort_order",
@@ -382,6 +556,9 @@ class TaskRepository:
             )
         task.updated_by = actor_id
         task.version += 1
+        if scope != (task.phase_scope, task.phase_id, task.parent_task_id):
+            db.flush([task])
+            db.execute(delete(TaskGanttOrder).where(TaskGanttOrder.task_id == task.id))
         if commit:
             db.commit()
         else:
@@ -403,8 +580,6 @@ class TaskRepository:
         task.sort_order = sort_order
         task.updated_by = actor_id
         task.version += 1
-        db.commit()
-        db.refresh(task)
         return task
 
     def soft_delete(self, db: Session, *, task: Task, actor_id: int | None) -> Task:

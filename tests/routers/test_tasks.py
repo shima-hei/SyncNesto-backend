@@ -1,17 +1,107 @@
 """タスク管理APIのテスト。"""
 
 from collections.abc import Callable
-from datetime import date, timedelta
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, date, datetime, timedelta
+from threading import Barrier
 
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.db.session import session_local
 from app.models.audit_log import AuditLog
 from app.models.project import Project, ProjectMember
 from app.models.requirement import Requirement, RequirementDocument
 from app.models.task import Board, Task, TaskChangeLog, TaskDependency
 from app.models.user import User
+from app.schemas.task import TaskCreate
+from app.services.task import TaskService
 from tests.helpers.auth import authorize_as
+
+
+def test_board_preview_matches_filtered_column_pages_and_folds_completed(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    """画面と同じ条件で件数を集計し、折りたたんだ状態は件数だけ返す。"""
+    viewer = create_test_user(email="board-viewer@example.com")
+    project = create_test_project()
+    other_project = create_test_project()
+    assign_project_role(user=viewer, project=project, role_key="viewer")
+    authorize_as(client, viewer)
+
+    by_code = {}
+    for code, status, tags in (
+        ("P-1", "backlog", ["visible"]),
+        ("P-2", "backlog", ["visible"]),
+        ("P-3", "backlog", ["other"]),
+        ("P-4", "done", ["visible"]),
+        ("P-5", "cancelled", ["visible"]),
+        ("P-6", "legacy-status", ["visible"]),
+    ):
+        by_code[code] = create_test_task(
+            project=project, task_code=code, status=status, tags=tags
+        )
+    create_test_task(project=other_project, status="backlog", tags=["visible"])
+    first_child = create_test_task(project=project)
+    second_child = create_test_task(project=project)
+    removed_child = create_test_task(project=project)
+    grandchild = create_test_task(project=project)
+    first_child.parent_task_id = by_code["P-2"].id
+    second_child.parent_task_id = by_code["P-1"].id
+    removed_child.parent_task_id = by_code["P-2"].id
+    removed_child.deleted_at = datetime.now(UTC)
+    grandchild.parent_task_id = first_child.id
+    db.commit()
+
+    path = f"/projects/{project.id}/tasks"
+    filters: dict[str, str | int | list[str]] = {
+        "tag": "visible",
+        "page_size": 1,
+        "sort": "code_desc",
+    }
+    backlog = client.get(path, params={**filters, "status": "backlog"}).json()
+    preview = client.get(f"{path}/board-preview", params=filters)
+    assert preview.status_code == 200
+    assert preview.json()["columns"] == {
+        "backlog": {
+            "total": 2,
+            "items": backlog["items"],
+            "child_counts": {str(by_code["P-2"].id): 1},
+        },
+        "done": {"total": 1, "items": [], "child_counts": {}},
+        "cancelled": {"total": 1, "items": [], "child_counts": {}},
+    }
+    assert backlog["items"][0]["task_code"] == "P-2"
+    second_params = {**filters, "status": "backlog", "page": 2}
+    second_list = client.get(path, params=second_params).json()
+    second = client.get(f"{path}/board-preview", params=second_params)
+    assert second.status_code == 200
+    assert second.json()["columns"] == {
+        "backlog": {
+            "total": 2,
+            "items": second_list["items"],
+            "child_counts": {str(by_code["P-1"].id): 1},
+        }
+    }
+    assert client.get(f"{path}/board-preview", params={"page": 2}).status_code == 422
+
+    filters["statuses"] = ["backlog", "done"]
+    filters["exclude_statuses"] = ["backlog"]
+    expanded = client.get(
+        f"{path}/board-preview", params={**filters, "fold_completed": False}
+    )
+    assert expanded.status_code == 200
+    assert list(expanded.json()["columns"]) == ["done"]
+    assert expanded.json()["columns"]["done"]["items"][0]["task_code"] == "P-4"
+
+    denied = client.get(f"/projects/{other_project.id}/tasks/board-preview")
+    assert denied.status_code == 403
+    assert "columns" not in denied.json()
 
 
 def test_create_task_returns_task_for_project_member(
@@ -105,11 +195,12 @@ def test_create_task_generates_task_code_when_omitted(
     )
 
     assert first_response.status_code == 201
-    assert first_response.json()["task_code"] == "TASK-001"
+    assert first_response.json()["task_code"] == "TASK-1"
+    assert first_response.json()["task_type_name"] == "タスク"
     assert second_response.status_code == 201
-    assert second_response.json()["task_code"] == "TASK-002"
+    assert second_response.json()["task_code"] == "TASK-2"
     assert blank_response.status_code == 201
-    assert blank_response.json()["task_code"] == "TASK-003"
+    assert blank_response.json()["task_code"] == "TASK-3"
 
 
 def test_create_task_generates_task_code_per_project(
@@ -138,9 +229,36 @@ def test_create_task_generates_task_code_per_project(
     )
 
     assert first_response.status_code == 201
-    assert first_response.json()["task_code"] == "TASK-010"
+    assert first_response.json()["task_code"] == "TASK-10"
     assert second_response.status_code == 201
-    assert second_response.json()["task_code"] == "TASK-001"
+    assert second_response.json()["task_code"] == "TASK-1"
+
+
+def test_concurrent_task_code_allocation(
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+) -> None:
+    """同じ案件・接頭辞への同時起票で採番が重複しない。"""
+    user_id = create_test_user().id
+    project_id = create_test_project().id
+    workers = 8
+    ready = Barrier(workers, timeout=15)
+
+    def create_review(index: int) -> str:
+        with session_local() as session:
+            ready.wait()
+            task = TaskService().create_task(
+                session,
+                project_id=project_id,
+                actor_id=user_id,
+                task_in=TaskCreate(title=f"Review {index}", task_type="review"),
+            )
+            return task.task_code
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        codes = set(executor.map(create_review, range(workers)))
+
+    assert codes == {f"REVIEW-{number}" for number in range(1, workers + 1)}
 
 
 def test_list_tasks_filters_by_requirement_and_overdue(
@@ -179,8 +297,7 @@ def test_list_tasks_filters_by_requirement_and_overdue(
     )
 
     response = client.get(
-        f"/projects/{project.id}/tasks"
-        f"?requirement_id={requirement.id}&overdue=true"
+        f"/projects/{project.id}/tasks?requirement_id={requirement.id}&overdue=true"
     )
 
     assert response.status_code == 200
@@ -293,6 +410,60 @@ def test_update_task_uses_optimistic_lock(
     assert response.json()["code"] == "VERSION_CONFLICT"
     assert response.json()["current"]["id"] == task.id
     assert response.json()["current"]["description"] == task.description
+
+
+def test_bulk_task_update_keeps_successes_and_scopes_failures(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    project = create_test_project()
+    other_project = create_test_project()
+    first = create_test_task(project=project, task_code="FIRST")
+    stale = create_test_task(project=project, task_code="STALE")
+    other = create_test_task(project=other_project, task_code="OTHER")
+    manager = create_test_user(email="bulk-manager@example.com")
+    viewer = create_test_user(email="bulk-viewer@example.com")
+    assign_project_role(user=manager, project=project, role_key="manager")
+    assign_project_role(user=viewer, project=project, role_key="viewer")
+    path = f"/projects/{project.id}/tasks/bulk"
+    payload = {
+        "tasks": [
+            {"id": first.id, "version": first.version},
+            {"id": stale.id, "version": stale.version + 1},
+            {"id": other.id, "version": other.version},
+        ],
+        "changes": {"due_date": "2032-01-15"},
+    }
+    authorize_as(client, viewer)
+    assert client.patch(path, json=payload).status_code == 403
+
+    authorize_as(client, manager)
+    response = client.patch(path, json=payload)
+    assert response.status_code == 200
+    result = response.json()
+    assert [task["id"] for task in result["saved"]] == [first.id]
+    assert result["saved"][0]["due_date"] == "2032-01-15"
+    assert [(row["id"], row["code"]) for row in result["failed"]] == [
+        (stale.id, "VERSION_CONFLICT"),
+        (other.id, "NOT_FOUND"),
+    ]
+    replay = client.patch(path, json=payload)
+    assert replay.status_code == 200
+    assert replay.json()["saved"] == []
+    assert replay.json()["failed"][0]["code"] == "VERSION_CONFLICT"
+    assert db.query(TaskChangeLog).filter_by(target_id=first.id).count() == 1
+    assert (
+        db.query(AuditLog)
+        .filter_by(
+            resource_type="task", resource_id=first.id, event_type="task.updated"
+        )
+        .count()
+        == 1
+    )
 
 
 def test_update_task_rejects_self_parent(
@@ -470,6 +641,63 @@ def test_move_task_updates_status_and_sort_order(
     assert response.json()["status"] == "in_progress"
     assert response.json()["sort_order"] == 3
     assert response.json()["actual_start_date"] == date.today().isoformat()
+
+
+def test_board_placement_splits_tied_ranks_and_preserves_other_columns(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    user = create_test_user(email="rank-manager@example.com")
+    project = create_test_project()
+    assign_project_role(user=user, project=project, role_key="manager")
+    authorize_as(client, user)
+    first = create_test_task(project=project, task_code="RANK-1", status="todo")
+    second = create_test_task(project=project, task_code="RANK-2", status="todo")
+    third = create_test_task(project=project, task_code="RANK-3", status="todo")
+    other = create_test_task(project=project, task_code="RANK-4", status="blocked")
+    ids = {task.task_code: task.id for task in (first, second, third, other)}
+    path = f"/projects/{project.id}/tasks/{third.id}/board-placement"
+    payload = {"version": third.version, "status": "todo", "anchor_task_id": second.id}
+
+    moved = client.post(path, json=payload)
+    assert moved.status_code == 200
+    assert client.post(path, json=payload).status_code == 409
+    rows = client.get(f"/projects/{project.id}/tasks", params={"status": "todo"})
+    assert [row["id"] for row in rows.json()["items"]] == [
+        ids["RANK-1"],
+        ids["RANK-3"],
+        ids["RANK-2"],
+    ]
+    db.refresh(other)
+    assert other.sort_order == 0
+    assert other.version == 1
+
+    new_version = moved.json()["version"]
+    rejected = client.post(
+        path,
+        json={
+            "version": new_version,
+            "status": "returned",
+            "anchor_task_id": None,
+        },
+    )
+    assert rejected.status_code == 400
+    placed = client.post(
+        path,
+        json={
+            "version": new_version,
+            "status": "returned",
+            "change_reason": "追加確認",
+        },
+    )
+    assert placed.status_code == 200
+    assert placed.json()["status"] == "returned"
+    history = client.get(f"/tasks/{third.id}/change-logs")
+    assert any(row["reason"] == "追加確認" for row in history.json()["items"])
 
 
 def test_gantt_returns_tasks_dependencies_and_milestones(
@@ -695,9 +923,7 @@ def test_task_change_logs_return_field_values(
     assert response.status_code == 200
     body = response.json()
     assert body["total"] == 1
-    status_log = next(
-        item for item in body["items"] if item["field_name"] == "status"
-    )
+    status_log = next(item for item in body["items"] if item["field_name"] == "status")
     assert status_log["action"] == "status_changed"
     assert status_log["old_value"] == {"code": "backlog", "label": "バックログ"}
     assert status_log["new_value"] == {
@@ -745,9 +971,7 @@ def test_task_change_logs_create_single_dedicated_log_for_single_field_changes(
         assert response.status_code == 200
         body = response.json()
         assert body["total"] == 2
-        update_logs = [
-            item for item in body["items"] if item["action"] != "created"
-        ]
+        update_logs = [item for item in body["items"] if item["action"] != "created"]
         assert len(update_logs) == 1
         assert update_logs[0]["action"] == expected_action
         assert update_logs[0]["field_name"] == field_name

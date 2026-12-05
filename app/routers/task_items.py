@@ -1,6 +1,7 @@
 """タスク本体APIのルーティングを定義するモジュール。"""
 
 from datetime import date
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
@@ -19,6 +20,11 @@ from app.schemas.task import (
     RequirementTaskProgressRead,
     RequirementTaskRelationCreate,
     RequirementTaskRelationRead,
+    TaskBoardColumnPreview,
+    TaskBoardPreviewQuery,
+    TaskBoardPreviewResponse,
+    TaskBulkUpdate,
+    TaskBulkUpdateResponse,
     TaskCreate,
     TaskHierarchyFilter,
     TaskListResponse,
@@ -27,6 +33,7 @@ from app.schemas.task import (
     TaskTagListResponse,
     TaskUpdate,
 )
+from app.schemas.task_phase import PhaseScope
 
 router = APIRouter(tags=["tasks"])
 
@@ -46,6 +53,8 @@ def list_tasks(
     assignee_id: int | None = Query(default=None),
     requirement_id: int | None = Query(default=None),
     parent_task_id: int | None = Query(default=None),
+    phase_scope: PhaseScope | None = Query(default=None),
+    phase_id: int | None = Query(default=None, gt=0),
     root_only: bool | None = Query(default=None),
     start_date_from: date | None = Query(default=None),
     due_date_to: date | None = Query(default=None),
@@ -71,6 +80,8 @@ def list_tasks(
         assignee_id=assignee_id,
         requirement_id=requirement_id,
         parent_task_id=parent_task_id,
+        phase_scope=phase_scope,
+        phase_id=phase_id,
         root_only=root_only,
         start_date_from=start_date_from,
         due_date_to=due_date_to,
@@ -94,6 +105,41 @@ def list_tasks(
 
 
 @router.get(
+    "/projects/{project_id}/tasks/board-preview",
+    response_model=TaskBoardPreviewResponse,
+)
+def read_task_board_preview(
+    project_id: int,
+    query: Annotated[TaskBoardPreviewQuery, Query()],
+    _: User = Depends(require_project_permission("task:read")),
+    db: Session = Depends(get_db),
+) -> TaskBoardPreviewResponse:
+    """既存の一覧条件に合う列の件数と表示カードを取得する。"""
+    columns = task_service.list_board_column_previews(db, project_id, query)
+    tasks = [task for items, _ in columns.values() for task in items]
+    child_counts = task_service.count_board_children(db, project_id, tasks)
+    presentation_data = task_presentation_data_service.get_task_presentation_data(
+        db, tasks, child_counts=child_counts
+    )
+    return TaskBoardPreviewResponse(
+        columns={
+            status: TaskBoardColumnPreview(
+                total=total,
+                items=task_presenter.build_task_responses(
+                    items, presentation_data=presentation_data
+                ),
+                child_counts={
+                    task.id: child_counts[task.id]
+                    for task in items
+                    if task.id in child_counts
+                },
+            )
+            for status, (items, total) in columns.items()
+        }
+    )
+
+
+@router.get(
     "/projects/{project_id}/tasks/tags",
     response_model=TaskTagListResponse,
 )
@@ -105,6 +151,30 @@ def list_task_tags(
     """プロジェクト内で利用済みのタスクタグ候補を取得する。"""
     tags = task_service.list_task_tags(db, project_id)
     return task_presenter.build_task_tag_list_response(tags)
+
+
+@router.patch(
+    "/projects/{project_id}/tasks/bulk", response_model=TaskBulkUpdateResponse
+)
+def bulk_update_tasks(
+    project_id: int,
+    data: TaskBulkUpdate,
+    current_user: User = Depends(require_project_permission("task:update")),
+    db: Session = Depends(get_db),
+) -> TaskBulkUpdateResponse:
+    """案件の更新権限でタスク一覧の一括編集を保存する。"""
+    saved, failed = task_service.bulk_update_tasks(
+        db, project_id, data, current_user.id
+    )
+    presentation = task_presentation_data_service.get_task_presentation_data(db, saved)
+    response = TaskBulkUpdateResponse(
+        saved=task_presenter.build_task_responses(
+            saved, presentation_data=presentation
+        ),
+        failed=failed,
+    )
+    db.commit()
+    return response
 
 
 @router.post(
