@@ -7,7 +7,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
+from app.db.demo_scope import lock_active_demo
 from app.models.task import Board, BoardColumn, Task
 from app.repositories.project import ProjectRepository
 from app.repositories.task_board import BoardColumnRepository, BoardRepository
@@ -18,14 +19,21 @@ from app.schemas.task import (
     BoardColumnUpdate,
     BoardCreate,
     BoardUpdate,
+    TaskBoardPlacement,
     TaskMoveRequest,
+    TaskUpdate,
 )
 from app.services.conflict import (
     build_conflict_current,
     raise_duplicate_after_rollback,
     raise_if_version_conflict,
 )
+from app.services.task import TaskService
 from app.services.task_presentation import TaskPresentationDataService
+
+BOARD_RANK_STEP = 1024
+MIN_SORT_ORDER = -(2**31)
+MAX_SORT_ORDER = 2**31 - 1
 
 BOARD_CONFLICT_CURRENT_FIELDS = (
     "name",
@@ -305,19 +313,19 @@ class TaskBoardService:
     ) -> Task:
         """ボード上のタスクを移動する。"""
         board = self.get_board(db, board_id)
+        if db.info.get("demo_id") is not None:
+            lock_active_demo(db)
         task = self._get_task(db, task_id)
         if task.project_id != board.project_id:
             raise NotFoundError(error_messages.TASK_NOT_FOUND)
+        db.refresh(task, with_for_update=True)
         raise_if_version_conflict(
             current_version=task.version,
             requested_version=move_in.version,
-            current=self._build_task_conflict_current(db, task),
+            current=lambda: self._build_task_conflict_current(db, task),
         )
         old_values = {"status": task.status, "sort_order": task.sort_order}
         if move_in.status == "returned" and task.status != "returned":
-            from app.schemas.task import TaskUpdate
-            from app.services.task import TaskService
-
             return TaskService().update_task(
                 db,
                 task_id=task.id,
@@ -357,8 +365,106 @@ class TaskBoardService:
             old_value=old_values,
             new_value={"status": task.status, "sort_order": task.sort_order},
             changed_by=actor_id,
+            commit=False,
         )
+        db.commit()
         return task
+
+    def place_task(
+        self,
+        db: Session,
+        project_id: int,
+        task_id: int,
+        move: TaskBoardPlacement,
+        actor_id: int,
+        task_service: TaskService,
+    ) -> Task:
+        """列の状態とカードの順位を、履歴・通知と一緒に確定する。"""
+        if db.info.get("demo_id") is not None:
+            lock_active_demo(db)
+        rows = self.task_repository.lock_board_destination(
+            db, project_id, task_id, move.status
+        )
+        task = next((row for row in rows if row.id == task_id), None)
+        if task is None:
+            raise NotFoundError(error_messages.TASK_NOT_FOUND)
+        raise_if_version_conflict(
+            current_version=task.version,
+            requested_version=move.version,
+            current=lambda: self._build_task_conflict_current(db, task),
+        )
+        if move.anchor_task_id == task.id:
+            if task.status == move.status:
+                return task
+            raise ConflictError("移動先のカードを確認してください")
+
+        destination = sorted(
+            (row for row in rows if row.id != task_id),
+            key=lambda row: (row.sort_order, row.id),
+        )
+        position = len(destination)
+        if move.anchor_task_id is not None:
+            position = next(
+                (
+                    index
+                    for index, row in enumerate(destination)
+                    if row.id == move.anchor_task_id
+                ),
+                -1,
+            )
+            if position < 0:
+                raise ConflictError("移動先のカードが更新されました")
+            position += int(move.after_anchor)
+
+        unchanged = task.status == move.status and position == sum(
+            (row.sort_order, row.id) < (task.sort_order, task.id) for row in destination
+        )
+        if unchanged:
+            return task
+        db.refresh(task)
+        rank = self._board_rank(destination, position)
+        if rank is None:
+            step = min(BOARD_RANK_STEP, MAX_SORT_ORDER // (len(destination) + 2))
+            self.task_repository.rebase_board_ranks(
+                db,
+                [
+                    (row, (index + int(index >= position)) * step)
+                    for index, row in enumerate(destination)
+                ],
+            )
+            rank = position * step
+
+        update = TaskUpdate(
+            version=move.version, sort_order=rank, change_reason=move.change_reason
+        )
+        if task.status != move.status:
+            update.status = move.status
+            if move.status == "done":
+                update.progress_percent = 100
+        task_service.update_locked_task(db, task, update, actor_id)
+        db.commit()
+        return task
+
+    @staticmethod
+    def _board_rank(destination: list[Task], position: int) -> int | None:
+        if not destination:
+            return 0
+        if position == 0:
+            first = destination[0].sort_order
+            return (
+                max(first - BOARD_RANK_STEP, MIN_SORT_ORDER)
+                if first > MIN_SORT_ORDER
+                else None
+            )
+        left = destination[position - 1].sort_order
+        if position == len(destination):
+            return (
+                min(left + BOARD_RANK_STEP, MAX_SORT_ORDER)
+                if left < MAX_SORT_ORDER
+                else None
+            )
+        right = destination[position].sort_order
+        return (left + right) // 2 if right - left > 1 else None
 
     def _ensure_project_exists(self, db: Session, project_id: int) -> None:
         """プロジェクトが存在することを確認する。"""
@@ -459,6 +565,7 @@ class TaskBoardService:
         old_value: dict | None = None,
         new_value: dict | None = None,
         changed_by: int | None = None,
+        commit: bool = True,
     ) -> None:
         """ボード関連の変更履歴を記録する。"""
         self.change_log_repository.create(
@@ -470,4 +577,5 @@ class TaskBoardService:
             old_value=old_value,
             new_value=new_value,
             changed_by=changed_by,
+            commit=commit,
         )

@@ -1,6 +1,6 @@
 """競合・重複エラー処理の共通ヘルパー。"""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import NoReturn
 
 from sqlalchemy.orm import Session
@@ -12,20 +12,20 @@ def raise_if_version_conflict(
     *,
     current_version: int,
     requested_version: int,
-    current: dict[str, object],
+    current: dict[str, object] | Callable[[], dict[str, object]],
 ) -> None:
     """バージョン不一致の場合にVersionConflictErrorを送出する。
 
     Args:
         current_version: DB上の現在version。
         requested_version: リクエストで指定されたversion。
-        current: 競合時に返す最新リソース情報。
+        current: 競合時に返す最新リソース情報、またはその取得処理。
 
     Raises:
         VersionConflictError: versionが一致しない場合。
     """
     if current_version != requested_version:
-        raise VersionConflictError(current=current)
+        raise VersionConflictError(current=current() if callable(current) else current)
 
 
 def build_conflict_current(

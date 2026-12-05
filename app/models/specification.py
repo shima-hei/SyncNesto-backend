@@ -24,9 +24,10 @@ class Specification(Base):
     """項目のUUIDを維持する構造化した設計書。"""
 
     __tablename__ = "specifications"
-    __table_args__ = {
-        "comment": db_comment("設計書", "Projectで共有するAPI・画面の仕様")
-    }
+    __table_args__ = (
+        UniqueConstraint("project_id", "id", name="uq_specifications_project_id_id"),
+        {"comment": db_comment("設計書", "Projectで共有するAPI・画面の仕様")},
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), index=True)
     kind: Mapped[str] = mapped_column(String(20))
@@ -37,6 +38,9 @@ class Specification(Base):
     version: Mapped[int] = mapped_column(default=1)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     updated_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    assignee_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_specifications_assignee"), index=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
@@ -73,18 +77,43 @@ class SpecificationComment(Base):
     images: Mapped[list[CommentImage]] = comment_images(
         CommentImage.specification_comment_id
     )
-    __table_args__ = {
-        "comment": db_comment("設計書指摘", "項目UUID・版を指定するレビュー指摘")
-    }
+    __table_args__ = (
+        CheckConstraint(
+            "(specification_id IS NOT NULL AND specification_version IS NOT NULL "
+            "AND diagram_project_id IS NULL AND diagram_revision IS NULL) OR "
+            "(specification_id IS NULL AND specification_version IS NULL "
+            "AND diagram_project_id IS NOT NULL AND diagram_revision IS NOT NULL)",
+            name="ck_specification_comments_target",
+        ),
+        {"comment": db_comment("設計書指摘", "項目UUID・版を指定するレビュー指摘")},
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
-    specification_id: Mapped[int] = mapped_column(
+    specification_id: Mapped[int | None] = mapped_column(
         ForeignKey("specifications.id"), index=True
+    )
+    diagram_project_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "projects.id",
+            name="fk_specification_comments_diagram_project",
+            ondelete="CASCADE",
+        ),
+        index=True,
+    )
+    diagram_revision: Mapped[str | None] = mapped_column(String(64))
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "specification_comments.id",
+            name="fk_specification_comments_parent",
+            ondelete="CASCADE",
+        ),
+        index=True,
     )
     author_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     field_path: Mapped[str] = mapped_column(String(300))
     field_snapshot: Mapped[str] = mapped_column(Text)
     field_digest: Mapped[str] = mapped_column(String(64))
-    specification_version: Mapped[int]
+    quote_start: Mapped[int | None]
+    specification_version: Mapped[int | None]
     body: Mapped[str] = mapped_column(Text)
     is_resolved: Mapped[bool] = mapped_column(default=False)
     version: Mapped[int] = mapped_column(default=1)

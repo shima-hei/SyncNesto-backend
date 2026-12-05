@@ -107,7 +107,12 @@ def test_planned_and_remaining_effort_roll_up_by_assignee(client, phase_context)
         unassigned["assignee_id"] is None
         and unassigned["totals"]["remaining"]["minutes"] == 0
     )
-    assert summary["groups"][0]["totals"]["planned"]["minutes"] == 180
+    phase_totals = next(
+        group["totals"]
+        for group in summary["groups"]
+        if group["phase"] is not None and group["phase"]["id"] == phase["id"]
+    )
+    assert phase_totals["planned"]["minutes"] == 180
 
     cleared = client.patch(
         url, json={"version": saved["version"], "remaining_minutes": None}
