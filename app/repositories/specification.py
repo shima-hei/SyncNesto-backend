@@ -3,8 +3,14 @@
 from uuid import UUID
 
 from sqlalchemy import String, cast, func, or_, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, defer, load_only
 
+from app.models.design_workspace import (
+    DesignCollection,
+    DesignMembership,
+    DesignPlacement,
+    ScreenEdgePlacement,
+)
 from app.models.document import ProjectDocument
 from app.models.requirement import Requirement, RequirementDocument
 from app.models.specification import (
@@ -54,17 +60,48 @@ SUMMARY_COLUMNS = (
 )
 
 
+def pending_screen_api_counts(
+    dependencies: list[dict] | None, actions: list[dict] | None
+) -> tuple[int, int]:
+    api_versions = {
+        item["id"]: item["version"]
+        for item in dependencies or []
+        if item.get("kind") == "api"
+    }
+    pending = sum(
+        (item.get("api_contract") or {}).get("defined") is False
+        for item in dependencies or []
+    )
+    unmapped = sum(
+        not item.get("contract_path")
+        or item.get("contract_version")
+        != api_versions.get(step.get("specification_id"))
+        for action in actions or []
+        for step in action.get("steps", [])
+        for item in (step.get("api_use") or {}).get("items", [])
+    )
+    return pending, unmapped
+
+
 class SpecificationRepository:
     """本文の更新と関連の変更は親行をロックして直列化する。"""
 
     def get(
-        self, db: Session, project_id: int, specification_id: int, *, lock: bool = False
+        self,
+        db: Session,
+        project_id: int,
+        specification_id: int,
+        *,
+        lock: bool = False,
+        include_content: bool = True,
     ):
         query = select(Specification).where(
             Specification.id == specification_id,
             Specification.project_id == project_id,
             Specification.deleted_at.is_(None),
         )
+        if not include_content:
+            query = query.options(defer(Specification.content, raiseload=True))
         return db.scalar(query.with_for_update() if lock else query)
 
     def list(
@@ -98,16 +135,220 @@ class SpecificationRepository:
         ).all()
         return rows, total
 
-    def revision(self, db: Session, row: Specification, actor_id: int):
+    def revision(
+        self,
+        db: Session,
+        row: Specification,
+        actor_id: int,
+        *,
+        reviewed: dict | None = None,
+        pending_api_acknowledged: bool = False,
+    ):
+        """本文の版を追加し、承認ではレビュー版の参照を固定する。"""
         db.flush()
+        snapshot = SpecificationRead.model_validate(row).model_dump(mode="json")
+        if (
+            pending_api_acknowledged
+            and reviewed is not None
+            and any(
+                pending_screen_api_counts(
+                    reviewed.get("dependencies"),
+                    reviewed.get("content", {}).get("actions"),
+                )
+            )
+        ):
+            snapshot["pending_api_acknowledged"] = True
+        if reviewed is not None:
+            for key in (
+                "groups",
+                "placements",
+                "collection",
+                "dependencies",
+                "edge_placements",
+            ):
+                if key in reviewed:
+                    snapshot[key] = reviewed[key]
+        elif row.status in {"in_review", "approved"}:
+            groups = db.execute(
+                select(DesignCollection.id, DesignCollection.name)
+                .join(
+                    DesignMembership,
+                    DesignCollection.id == DesignMembership.group_id,
+                )
+                .where(
+                    DesignMembership.project_id == row.project_id,
+                    DesignMembership.specification_id == row.id,
+                )
+            )
+            snapshot["groups"] = [
+                {"id": str(identifier), "name": name} for identifier, name in groups
+            ]
+            dependencies = self.design_dependencies(db, row)
+            placements = self._fixed_placements(
+                db, row.project_id, [row.id, *(item["id"] for item in dependencies)]
+            )
+            snapshot["placements"] = placements.get(row.id, [])
+            snapshot["dependencies"] = [
+                {**item, "placements": placements.get(item["id"], [])}
+                for item in dependencies
+            ]
+            if row.kind == "screen":
+                transition_ids = [
+                    UUID(item["id"]) for item in row.content.get("transitions", [])
+                ]
+                saved_routes = (
+                    db.scalars(
+                        select(ScreenEdgePlacement)
+                        .where(
+                            ScreenEdgePlacement.project_id == row.project_id,
+                            ScreenEdgePlacement.source_id == row.id,
+                            ScreenEdgePlacement.transition_id.in_(transition_ids),
+                        )
+                        .order_by(
+                            ScreenEdgePlacement.view_key,
+                            ScreenEdgePlacement.transition_id,
+                        )
+                    )
+                    if transition_ids
+                    else []
+                )
+                snapshot["edge_placements"] = [
+                    {
+                        "view": value.view_key,
+                        "id": str(value.transition_id),
+                        "route": value.route,
+                        "version": value.version,
+                    }
+                    for value in saved_routes
+                    if value.route is not None
+                ]
+            collection_id = row.content.get("collection_id")
+            if collection_id is not None:
+                collection = db.scalar(
+                    select(DesignCollection).where(
+                        DesignCollection.project_id == row.project_id,
+                        DesignCollection.id == UUID(collection_id),
+                    )
+                )
+                if collection is not None:
+                    snapshot["collection"] = {
+                        "id": str(collection.id),
+                        "version": collection.version,
+                        "name": collection.name,
+                        "configuration": collection.configuration,
+                    }
         db.add(
             SpecificationRevision(
                 specification_id=row.id,
                 number=row.version,
-                snapshot=SpecificationRead.model_validate(row).model_dump(mode="json"),
+                snapshot=snapshot,
                 created_by=actor_id,
             )
         )
+
+    def design_dependencies(self, db: Session, row: Specification) -> list[dict]:
+        """本文と関連表にある設計参照の版を、同じ案件から取得する。"""
+        content = row.content
+        targets = {
+            item["target_id"]
+            for key in ("transitions", "constraints", "relationships", "mappings")
+            for item in content.get(key, [])
+            if item.get("target_id") is not None
+        }
+        targets.update(
+            step["specification_id"]
+            for flow in (
+                content.get("processing_steps", []),
+                *(event.get("steps", []) for event in content.get("actions", [])),
+            )
+            for step in flow
+            if step.get("specification_id") is not None
+        )
+        targets.update(
+            item["options_api_id"]
+            for item in content.get("fields", [])
+            if item.get("options_api_id") is not None
+        )
+        pins = {
+            item["target_id"]: item["version"]
+            for item in content.get("shared_layouts", [])
+        }
+        targets.update(pins)
+        links = select(SpecificationLink.related_specification_id).where(
+            SpecificationLink.specification_id == row.id,
+            SpecificationLink.related_specification_id.is_not(None),
+        )
+        table = Specification
+        candidates = db.execute(
+            select(
+                table.id,
+                table.version,
+                table.kind,
+                table.title,
+                table.content["route"].as_string().label("route"),
+                table.content["path"].as_string().label("path"),
+                table.content["method"].as_string().label("method"),
+                table.content["operation"]["operationId"]
+                .as_string()
+                .label("operation_id"),
+                table.content["operation"]
+                .as_string()
+                .is_not(None)
+                .label("has_operation"),
+                table.content["provisional"].as_boolean().label("provisional"),
+                table.content["physical_name"].as_string().label("physical_name"),
+            )
+            .where(
+                table.project_id == row.project_id,
+                table.deleted_at.is_(None),
+                table.id != row.id,
+                or_(table.id.in_(targets), table.id.in_(links)),
+            )
+            .order_by(table.id)
+        )
+        return [
+            {
+                "id": item.id,
+                "version": pins.get(item.id, item.version),
+                "kind": item.kind,
+                "title": item.title,
+                "identifier": item.route or item.path or item.physical_name or "",
+                **(
+                    {
+                        "api_contract": {
+                            "method": item.method,
+                            "path": item.path,
+                            "operation_id": item.operation_id,
+                            "defined": bool(
+                                item.method
+                                and item.path
+                                and (item.has_operation or not item.provisional)
+                            ),
+                        }
+                    }
+                    if item.kind == "api" and row.kind == "screen"
+                    else {}
+                ),
+            }
+            for item in candidates
+        ]
+
+    def _fixed_placements(
+        self, db: Session, project_id: int, ids: list[int]
+    ) -> dict[int, list[dict]]:
+        placements: dict[int, list[dict]] = {}
+        for value in db.scalars(
+            select(DesignPlacement)
+            .where(
+                DesignPlacement.project_id == project_id,
+                DesignPlacement.specification_id.in_(ids),
+            )
+            .order_by(DesignPlacement.view_key)
+        ):
+            placements.setdefault(value.specification_id, []).append(
+                dict(view=value.view_key, x=value.x, y=value.y, hidden=value.hidden)
+            )
+        return placements
 
     def revisions(self, db: Session, specification_id: int):
         return db.scalars(
@@ -140,16 +381,18 @@ class SpecificationRepository:
             query = query.offset((page - 1) * page_size).limit(page_size)
         return db.scalars(query).all()
 
-    def comment_count(self, db: Session, specification_id: int) -> int:
+    def comment_count(
+        self, db: Session, specification_id: int, *, roots_only: bool = False
+    ) -> int:
         """投稿数の検証で指摘本文を転送しない。"""
-        return (
-            db.scalar(
-                select(func.count())
-                .select_from(SpecificationComment)
-                .where(SpecificationComment.specification_id == specification_id)
-            )
-            or 0
+        query = (
+            select(func.count())
+            .select_from(SpecificationComment)
+            .where(SpecificationComment.specification_id == specification_id)
         )
+        if roots_only:
+            query = query.where(SpecificationComment.parent_id.is_(None))
+        return db.scalar(query) or 0
 
     def has_unresolved_comments(self, db: Session, specification_id: int) -> bool:
         """承認可否に必要な存在だけを調べる。"""
@@ -197,6 +440,8 @@ class SpecificationRepository:
             query = query.where(model.project_id == project_id)
         if kind == "test_item":
             query = query.where(TestItem.is_spacer.is_(False))
+        if kind == "specification":
+            query = query.add_columns(Specification.kind.label("target_kind"))
         return query
 
     def target(self, db: Session, project_id: int, kind: str, target_id: str):
@@ -215,9 +460,18 @@ class SpecificationRepository:
             .first()
         )
 
-    def candidates(self, db: Session, project_id: int, kind: str, q: str):
+    def candidates(
+        self,
+        db: Session,
+        project_id: int,
+        kind: str,
+        q: str,
+        artifact_kind: str | None = None,
+    ):
         model, _, title, _, _ = TARGETS[kind]
         query = self.target_query(project_id, kind)
+        if kind == "specification" and artifact_kind:
+            query = query.where(Specification.kind == artifact_kind)
         if q:
             escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             query = query.where(

@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -30,6 +31,11 @@ class Project(Base):
     )
 
     tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"), index=True)
+    requirement_review_required: Mapped[bool] = mapped_column(
+        default=True,
+        server_default=true(),
+        comment=db_comment("承認前レビュー", "正式承認の申請にレビュー完了を要する"),
+    )
     goal_document_id: Mapped[int | None] = mapped_column(
         Integer, comment=db_comment("目標参照文書", "概要に参照する同案件の要件定義書")
     )

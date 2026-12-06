@@ -13,6 +13,7 @@ from app.schemas.change_log import (
     RequirementChangeLogFieldName,
     RequirementChangeLogTargetTypeCode,
 )
+from app.schemas.comment_image import CommentImageCreateFields, CommentImageReadFields
 from app.schemas.comment_mention import CommentMentionOccurrence
 from app.schemas.project_objective import ObjectiveFields
 from app.schemas.user import UserSummary
@@ -227,6 +228,21 @@ class RequirementRead(RequirementBase):
     model_config = {"from_attributes": True}
 
 
+class RequirementSectionItemCount(BaseModel):
+    """章にある有効な個別要件の件数。"""
+
+    section_id: int
+    count: int
+
+
+class RequirementItemCounts(BaseModel):
+    """定義書全体・未分類・章別の要件件数。"""
+
+    total: int
+    unclassified: int
+    sections: list[RequirementSectionItemCount]
+
+
 class RequirementListResponse(BaseModel):
     """要件一覧レスポンスschema。"""
 
@@ -248,6 +264,7 @@ class RequirementOpenIssueBase(BaseModel):
     due_date: date | None = None
     status: str = "open"
     resolution: str | None = None
+    blocks_approval: bool = True
 
 
 class RequirementOpenIssueCreate(RequirementOpenIssueBase):
@@ -269,6 +286,7 @@ class RequirementOpenIssueUpdate(BaseModel):
     due_date: date | None = None
     status: str | None = None
     resolution: str | None = None
+    blocks_approval: bool | None = None
     reason: str | None = None
 
 
@@ -384,7 +402,7 @@ class RequirementApprovalListResponse(BaseModel):
     page_size: int
 
 
-class RequirementTargetCommentCreate(BaseModel):
+class RequirementTargetCommentCreate(CommentImageCreateFields):
     """要件定義対象コメント作成リクエストで受け取るschema。"""
 
     mentions: list[CommentMentionOccurrence] = Field(
@@ -417,7 +435,7 @@ class RequirementTargetCommentStateUpdate(BaseModel):
     reason: str | None = None
 
 
-class RequirementTargetCommentRead(BaseModel):
+class RequirementTargetCommentRead(CommentImageReadFields):
     """要件定義対象コメント読み取り時に返すschema。"""
 
     mentions: list[CommentMentionOccurrence] = Field(

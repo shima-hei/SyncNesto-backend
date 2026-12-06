@@ -1,7 +1,7 @@
 """既存FastAPIへ組み込む、通常DB限定のstateless HTTP MCP。"""
 
 import logging
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from urllib.parse import urlsplit
 
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -17,9 +17,15 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from app.core.config import settings
 from app.core.exception_handlers import get_status_code
 from app.core.exceptions import AppError, NotFoundError
-from app.core.mcp import McpOAuthError, require_mcp_enabled
+from app.core.mcp import (
+    MCP_PATH,
+    MCP_RESOURCE_METADATA_PATH,
+    McpOAuthError,
+    require_mcp_enabled,
+)
 from app.db.mcp import get_mcp_db
 from app.db.session import get_normal_db
+from app.db.tenant_scope import reuse_tenant_scope_options
 from app.schemas.mcp_tools import McpOperation
 from app.services.mcp_auth import McpAuthService
 from app.services.mcp_operations import McpOperationsService
@@ -108,10 +114,7 @@ class McpBoundary:
         if scope["type"] == "http":
             try:
                 require_mcp_enabled()
-                if scope["path"] not in {
-                    "/mcp",
-                    "/.well-known/oauth-protected-resource/mcp",
-                }:
+                if scope["path"] not in {MCP_PATH, MCP_RESOURCE_METADATA_PATH}:
                     raise NotFoundError()
             except NotFoundError:
                 await JSONResponse({"message": "Not Found"}, status_code=404)(
@@ -125,7 +128,7 @@ class McpBoundary:
                     headers={"Cache-Control": "no-store"},
                 )(scope, receive, send)
                 return
-            if scope["path"] == "/mcp" and scope["method"] in {"GET", "DELETE"}:
+            if scope["path"] == MCP_PATH and scope["method"] in {"GET", "DELETE"}:
                 # SDKのlegacy GET SSEを開かず、VercelではPOSTのJSON応答だけ使う。
                 await JSONResponse(
                     {"error": "method_not_allowed"},
@@ -134,7 +137,12 @@ class McpBoundary:
                 )(scope, receive, send)
                 return
         try:
-            await self.app(scope, receive, send)
+            with (
+                reuse_tenant_scope_options()
+                if scope["type"] == "http"
+                else nullcontext()
+            ):
+                await self.app(scope, receive, send)
         except McpUnavailable:
             await JSONResponse(
                 {"error": "temporarily_unavailable"},

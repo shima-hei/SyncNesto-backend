@@ -9,12 +9,28 @@ from app.models.artifact_publication import ArtifactPublication, ArtifactPublica
 from app.models.artifact_publication_access import (
     ArtifactPublicationEvent,
     ArtifactPublicationGrant,
+    GuestProjectProfile,
     ProjectGuestParticipation,
+    SharedCommentFile,
+    SharedCommentMention,
+    SharedPublicationComment,
 )
 from app.models.artifact_release import ArtifactRelease, ArtifactReleaseNode
 from app.models.audit_log import AuditLog
 from app.models.comment_mention import CommentMention
 from app.models.demo import DemoOwnedUser, DemoSession, DemoStartBudget, DemoUpload
+from app.models.design_review_request import (
+    DesignReviewRequest,
+    DesignReviewRequestTarget,
+)
+from app.models.design_workspace import (
+    DesignCollection,
+    DesignImpactDecision,
+    DesignMembership,
+    DesignPlacement,
+    ScreenListEditReceipt,
+    WireframePartRevision,
+)
 from app.models.document import (
     DocumentAttachment,
     DocumentLink,
@@ -71,6 +87,14 @@ from app.models.requirement_document_creation import RequirementDocumentCreation
 from app.models.requirement_verification import (
     RequirementVerificationPlan,
     RequirementVerificationRevision,
+)
+from app.models.requirement_workflow import (
+    RequirementReviewConfirmation,
+    RequirementReviewThread,
+    RequirementReviewThreadEvent,
+    RequirementWorkflowGuestBinding,
+    RequirementWorkflowParticipant,
+    RequirementWorkflowRequest,
 )
 from app.models.review_account import ReviewAccountGrant
 from app.models.session import UserSession
@@ -135,7 +159,11 @@ __all__ = [
     "ProjectGuestInvitationEvent",
     "ArtifactPublicationEvent",
     "ArtifactPublicationGrant",
+    "GuestProjectProfile",
     "ProjectGuestParticipation",
+    "SharedCommentFile",
+    "SharedCommentMention",
+    "SharedPublicationComment",
     "ArtifactPublication",
     "ArtifactPublicationNode",
     "FixedApprovalEvent",
@@ -194,6 +222,14 @@ __all__ = [
     "AuditLog",
     "Board",
     "BoardColumn",
+    "DesignCollection",
+    "DesignImpactDecision",
+    "DesignReviewRequest",
+    "DesignReviewRequestTarget",
+    "WireframePartRevision",
+    "DesignMembership",
+    "DesignPlacement",
+    "ScreenListEditReceipt",
     "Draft",
     "LoginAttempt",
     "Notification",
@@ -214,6 +250,12 @@ __all__ = [
     "RequirementDetail",
     "RequirementDocument",
     "RequirementDocumentCreationReceipt",
+    "RequirementWorkflowParticipant",
+    "RequirementWorkflowGuestBinding",
+    "RequirementWorkflowRequest",
+    "RequirementReviewConfirmation",
+    "RequirementReviewThread",
+    "RequirementReviewThreadEvent",
     "RequirementLink",
     "RequirementOpenIssue",
     "RequirementRelation",

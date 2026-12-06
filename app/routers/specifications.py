@@ -1,6 +1,6 @@
 """設計書のProject認可、版、レビューと関連付け。"""
 
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import require_project_permission
 from app.db.session import get_db
 from app.models.user import User
+from app.schemas.design_content import ArtifactKind
 from app.schemas.specification import (
     SpecificationCommentCreate,
     SpecificationCommentRead,
@@ -42,7 +43,7 @@ def list_specifications(
     project_id: int,
     db: Db,
     user: Reader,
-    kind: Literal["api", "screen"] | None = None,
+    kind: ArtifactKind | None = None,
     q: str = Query(default="", max_length=200),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
@@ -66,9 +67,10 @@ def specification_link_candidates(
     db: Db,
     user: Reader,
     q: str = Query(default="", max_length=200),
+    artifact_kind: ArtifactKind | None = None,
 ):
     """閲覧できる関連先だけを検索する。最大50件。"""
-    return service.candidates(db, project_id, target_type, q, user)
+    return service.candidates(db, project_id, target_type, q, user, artifact_kind)
 
 
 @router.get("/related", response_model=list[SpecificationListItem])
@@ -111,7 +113,13 @@ def update_specification_status(
 ):
     """レビュー依頼・差し戻し・承認を記録する。"""
     return service.status(
-        db, project_id, specification_id, data.version, data.status, user
+        db,
+        project_id,
+        specification_id,
+        data.version,
+        data.status,
+        user,
+        pending_api_acknowledged=data.pending_api_acknowledged,
     )
 
 
@@ -162,6 +170,14 @@ def specification_comments(
 ):
     """指摘箇所の変更も通知する。"""
     return service.comments(db, project_id, specification_id, page, page_size)
+
+
+@router.get("/{specification_id}/comments/count", response_model=int)
+def specification_review_thread_count(
+    project_id: int, specification_id: int, db: Db, user: Reader
+):
+    """未解決・解決済みの指摘件数を返す。返信は含めない。"""
+    return service.review_thread_count(db, project_id, specification_id)
 
 
 @router.post(

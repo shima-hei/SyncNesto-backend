@@ -158,12 +158,22 @@ class Settings:
     demo_data_isolated: bool = get_bool_env("DEMO_DATA_ISOLATED")
     bff_shared_secret: str = os.getenv("BFF_SHARED_SECRET", "")
     mcp_enabled: bool = get_bool_env("MCP_ENABLED")
+    mcp_design_tools_enabled: bool = get_bool_env("MCP_DESIGN_TOOLS_ENABLED")
     mcp_development_tools_enabled: bool = get_bool_env("MCP_DEVELOPMENT_TOOLS_ENABLED")
     mcp_plugin_extended_tools_enabled: bool = get_bool_env(
         "MCP_PLUGIN_EXTENDED_TOOLS_ENABLED"
     )
+    mcp_plugin_design_read_tools_enabled: bool = get_bool_env(
+        "MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED"
+    )
     mcp_read_context_enabled: bool = get_bool_env("MCP_READ_CONTEXT_ENABLED")
     mcp_task_comments_enabled: bool = get_bool_env("MCP_TASK_COMMENTS_ENABLED")
+    legacy_requirement_approval_creation_enabled: bool = get_bool_env(
+        "LEGACY_REQUIREMENT_APPROVAL_CREATION_ENABLED"
+    )
+    legacy_requirement_review_creation_enabled: bool = get_bool_env(
+        "LEGACY_REQUIREMENT_REVIEW_CREATION_ENABLED"
+    )
     mcp_issuer_url: str = os.getenv("MCP_ISSUER_URL", "http://127.0.0.1:8000")
     mcp_resource_url: str = os.getenv(
         "MCP_RESOURCE_URL",

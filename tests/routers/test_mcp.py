@@ -294,6 +294,16 @@ def test_embedded_mcp_discovery_tools_auth_and_flag(
     assert "mcp-session-id" not in listed.headers
     assert remote.get("/mcp").status_code == 405
     assert remote.delete("/mcp").status_code == 405
+    unregistered = remote.post("/mcp/unknown", json={})
+    assert unregistered.status_code == 404
+    assert unregistered.json() == {"message": "Not Found"}
+    assert (
+        remote.get(
+            "/.well-known/oauth-protected-resource/mcp",
+            headers={"Cookie": "other=value"},
+        ).status_code
+        == 400
+    )
     assert (
         remote.post("/mcp", json={}, headers={"Host": "evil.example"}).status_code
         == 421
@@ -402,6 +412,30 @@ def test_embedded_mcp_project_scope_downgrade_and_revoke(
         == 204
     )
     assert remote.post("/mcp", json={}).status_code == 401
+
+
+def test_embedded_mcp_builds_tenant_conditions_once_per_request(
+    remote_context, context, monkeypatch
+):
+    """資格情報確認とツール呼び出しでSQL条件を再利用し、要求間では作り直す。"""
+    from app.db import tenant_scope
+
+    remote, _ = remote_context
+    user, project, _ = context
+    build_scope_options = tenant_scope._build_scope_options
+    builds = []
+
+    def record(tenant_id, user_id):
+        builds.append((tenant_id, user_id))
+        return build_scope_options(tenant_id, user_id)
+
+    monkeypatch.setattr(tenant_scope, "_build_scope_options", record)
+    for count in (1, 2):
+        result = remote_call(remote, "list_projects", {})
+        assert [item["id"] for item in result["structuredContent"]["items"]] == [
+            project.id
+        ]
+        assert builds == [(project.tenant_id, user.id)] * count
 
 
 def test_embedded_mcp_requirement_review_uses_exact_quote(remote_context, context):
@@ -796,6 +830,17 @@ def test_design_append_preserves_execution_and_exact_matrix_cell(client, db, con
     )
     assert comment.status_code == 200, comment.text
     assert comment.json()["target_snapshot"]["label"].endswith(" · 1")
+    assert {"images", "author_avatar_url"}.isdisjoint(comment.json())
+    listed = operate(
+        direct,
+        headers,
+        "list_test_design_comments",
+        project.id,
+        key=False,
+        design_id=design["id"],
+    )
+    assert listed.status_code == 200, listed.text
+    assert {"images", "author_avatar_url"}.isdisjoint(listed.json()["items"][0])
     assert (
         operate(
             direct,
@@ -1076,7 +1121,8 @@ def test_execution_only_role_cannot_connect_even_with_mcp_permission(
 
 
 @pytest.mark.parametrize(
-    "change", ["disabled", "password", "tenant_removed", "project_removed"]
+    "change",
+    ["disabled", "password", "tenant_removed", "tenant_disabled", "project_removed"],
 )
 def test_identity_and_membership_changes_take_effect_next_call(
     client, db, context, change
@@ -1084,7 +1130,7 @@ def test_identity_and_membership_changes_take_effect_next_call(
     """認証情報や所属の変更を接続時のスナップショットで固定しない。"""
     from datetime import UTC, datetime
 
-    from app.models.tenant import TenantMember
+    from app.models.tenant import Tenant, TenantMember
 
     user, project, member = context
     direct, tokens, _ = connect(client, project.id)
@@ -1097,13 +1143,30 @@ def test_identity_and_membership_changes_take_effect_next_call(
         db.scalar(
             select(TenantMember).where(TenantMember.user_id == user.id)
         ).status = "inactive"
+    elif change == "tenant_disabled":
+        tenant = db.get(Tenant, project.tenant_id)
+        assert tenant is not None
+        tenant.status = "inactive"
     else:
         member.deleted_at = datetime.now(UTC)
     db.commit()
-    assert direct.get("/integrations/mcp/catalog", headers=headers).status_code in {
-        401,
-        403,
-    }
+    expected_status = 403 if change == "project_removed" else 401
+    assert (
+        direct.get("/integrations/mcp/catalog", headers=headers).status_code
+        == expected_status
+    )
+    if change in {"tenant_removed", "tenant_disabled"}:
+        response = direct.post(
+            "/oauth/token",
+            data={
+                "client_id": CLIENT_ID,
+                "resource": settings.mcp_resource_url,
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+            },
+        )
+        assert response.status_code == 401
+        assert response.json()["error"] == "invalid_token"
 
 
 def test_mcp_migration_round_trip(test_database):

@@ -3,6 +3,8 @@
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core.api_version import unversioned_api_path
+
 
 class PublicationCacheMiddleware:
     """既存APIのcache契約を変更せず新経路だけを保護する。"""
@@ -13,7 +15,7 @@ class PublicationCacheMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send):
         """認可失敗やvalidationも含め、対象応答へno-storeを付ける。"""
-        parts = scope.get("path", "").split("/")
+        parts = unversioned_api_path(scope.get("path", "")).split("/")
         target = scope["type"] == "http" and (
             (
                 len(parts) >= 4
@@ -23,7 +25,10 @@ class PublicationCacheMiddleware:
                     "artifact-publications",
                     "guest-participations",
                     "guest-invitations",
+                    "guest-profile",
                     "guest-fixed-approvals",
+                    "guest-requirement-reviews",
+                    "guest-requirement-approvals",
                     "requirement-verification-plans",
                     "requirement-verification-requests",
                     "requirement-verdicts",
@@ -31,6 +36,12 @@ class PublicationCacheMiddleware:
             )
             or (len(parts) >= 3 and parts[1:3] == ["shared", "publications"])
             or (len(parts) >= 3 and parts[1:3] == ["shared", "notifications"])
+            or (len(parts) >= 2 and parts[1] == "notifications")
+            or (
+                len(parts) >= 3
+                and parts[1] == "shared"
+                and parts[2] in {"projects", "comments", "activity"}
+            )
             or (
                 len(parts) == 6
                 and parts[1] == "projects"

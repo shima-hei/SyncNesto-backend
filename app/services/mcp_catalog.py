@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
+from app.schemas import mcp_design as ds
 from app.schemas import mcp_tools as s
 
 
@@ -149,4 +150,214 @@ TOOLS = {
         "利用者が確認したプレビューのキーと確認ハッシュで15分以内に原子的に適用。版が変われば再計画。",
         True,
     ),
+}
+
+# 開発接続の設計操作。公開接続には下の読み取り操作だけを追加できる。
+DESIGN_TOOLS = {
+    "list_design_screens": McpTool(
+        ds.DesignScreenListInput,
+        ("document:read",),
+        "所属や未分類で画面一覧を絞り込んで取得する。",
+    ),
+    "save_design_screen_list": McpTool(
+        ds.DesignScreenListEditInput,
+        ("document:update",),
+        "利用者が確認した画面一覧の変更や機能グループ所属を、版を照合して一括保存する。",
+        True,
+    ),
+    "search_design_apis": McpTool(
+        ds.DesignApiSearchInput, ("document:read",), "全セットの仮APIと契約を検索する。"
+    ),
+    "get_design_api_uses": McpTool(
+        ds.DesignApiUsesInput,
+        ("document:read",),
+        "API利用元と呼び出し単位の要求をページ取得する。",
+    ),
+    "create_related_design_draft": McpTool(
+        ds.DesignRelatedDraftInput,
+        ("document:create", "document:update"),
+        "利用者が確認した画面または仮APIを、遷移・利用との関連付けと同時に登録する。",
+        True,
+    ),
+    "list_design_artifacts": McpTool(
+        ds.DesignListInput,
+        ("document:read",),
+        "画面・API・DBの設計を検索・ページ取得。本文は含まない。",
+    ),
+    "get_design_artifact": McpTool(
+        ds.DesignArtifactInput,
+        ("document:read",),
+        "設計IDと版を指定。既定は概要。構造・原本・OpenAPI・DDLはsectionで指定する。",
+    ),
+    "get_design_shared_layout_uses": McpTool(
+        ds.DesignSharedLayoutUsesInput,
+        ("document:read",),
+        "共通レイアウトを適用している案件内の画面と各画面の参照版をページ取得する。",
+    ),
+    "preview_design_api_merge": McpTool(
+        ds.DesignApiMergePreviewInput,
+        ("document:update",),
+        "明示指定した仮APIの統合前に、参照元・利用要求・レビュー状態・手動対応を取得する。",
+    ),
+    "apply_design_api_merge": McpTool(
+        ds.DesignApiMergeApplyInput,
+        ("document:update",),
+        "影響を利用者へ提示して統合の確認を得た後、プレビューのfingerprintで仮APIと画面参照を統合する。",
+        True,
+    ),
+    "create_design_artifact": McpTool(
+        ds.DesignArtifactCreate,
+        ("document:create",),
+        "画面・API・DB設計の下書きを作る。",
+        True,
+    ),
+    "update_design_artifact": McpTool(
+        ds.DesignArtifactUpdate,
+        ("document:update",),
+        "版付きで設計内容を下書きに保存する。",
+        True,
+    ),
+    "list_design_collections": McpTool(
+        s.ToolInput,
+        ("document:read",),
+        "機能グループ・API仕様セット・DBモデルを一覧取得する。",
+    ),
+    "get_design_diagram": McpTool(
+        ds.DesignDiagramInput,
+        ("document:read",),
+        "案件の図上の配置と遷移・関連をページ取得する。",
+    ),
+    "save_screen_diagram_route": McpTool(
+        ds.DesignEdgePlacementInput,
+        ("document:update",),
+        "利用者が確認した画面遷移の直交経路を、図のスコープと版を指定して保存する。",
+        True,
+    ),
+    "set_design_memberships": McpTool(
+        ds.DesignMembershipsInput,
+        ("document:update",),
+        "利用者が確認した設計の機能グループ所属を版付きで保存する。",
+        True,
+    ),
+    "create_design_review_request": McpTool(
+        ds.DesignReviewCreateInput,
+        ("document:update",),
+        "利用者が確認した依頼先と設計版でレビュー・承認を依頼する。",
+        True,
+    ),
+    "decide_design_review_request": McpTool(
+        ds.DesignReviewDecisionInput,
+        ("document:update",),
+        "利用者が確認したレビュー判断を固定対象に反映する。承認前に未確定APIと利用要求を提示し、確認が得られた場合は記録する。",
+        True,
+    ),
+    "list_screen_diagram_comments": McpTool(
+        s.PageInput,
+        ("document:read",),
+        "案件の画面遷移図そのものへの内部指摘・返信と現在版を取得する。",
+    ),
+    "create_screen_diagram_comment": McpTool(
+        ds.ScreenDiagramCommentWrite,
+        ("document:update",),
+        "利用者が確認した対象版への図の内部指摘・返信を一件投稿する。",
+        True,
+    ),
+    "resolve_screen_diagram_comment": McpTool(
+        ds.ScreenDiagramCommentResolve,
+        ("document:update",),
+        "利用者が確認した図の内部指摘を版付きで解決・再オープンする。",
+        True,
+    ),
+    "list_design_comments": McpTool(
+        ds.DesignCommentListInput,
+        ("document:read",),
+        "設計の内部レビュー指摘を対象版・項目パス・変更有無つきでページ取得する。",
+    ),
+    "create_design_comment": McpTool(
+        ds.DesignCommentCreateInput,
+        ("document:update",),
+        "利用者が確認した指摘を設計の対象版と項目パスに1件ずつ投稿する。",
+        True,
+    ),
+    "update_design_comment": McpTool(
+        ds.DesignCommentUpdateInput,
+        ("document:update",),
+        "利用者が確認した指摘の解決・再オープンを、指摘の版付きで反映する。",
+        True,
+    ),
+    "get_design_items": McpTool(
+        ds.DesignItemsInput,
+        ("document:read",),
+        "項目・遷移・処理・レイヤー・カラムなどを構成と版で絞ってページ取得する。HTML原本はget_design_artifactのmockupsを明示する。",
+    ),
+    "patch_design_artifacts": McpTool(
+        ds.DesignArtifactPatchBatch,
+        ("document:update",),
+        "利用者が確認した変更を指定の版と項目UUIDで一括保存する。いずれかに競合や不正な参照があれば全件を取り消す。",
+        True,
+    ),
+    "get_design_collection": McpTool(
+        ds.DesignCollectionInput,
+        ("document:read",),
+        "指定したグループ・API仕様セット・DBモデルの設定と版を取得する。",
+    ),
+    "create_design_collection": McpTool(
+        ds.DesignCollectionCreate,
+        ("document:create",),
+        "利用者が確認したグループ・仕様セット・DBモデルの初版を保存する。新規は版0を指定する。",
+        True,
+    ),
+    "update_design_collection": McpTool(
+        ds.DesignCollectionUpdate,
+        ("document:update",),
+        "利用者が確認したグループ・仕様セット・DBモデルの設定を版付きで更新する。",
+        True,
+    ),
+    "get_design_group_removal_impact": McpTool(
+        ds.DesignGroupRemovalImpact,
+        ("document:update",),
+        "機能グループの削除前に所属設計・子の件数と現在版を取得する。",
+    ),
+    "remove_design_group": McpTool(
+        ds.DesignGroupRemove,
+        ("document:update",),
+        "利用者が確認した空の機能グループと図の配置を版付きで削除する。",
+        True,
+    ),
+    "get_design_links": McpTool(
+        ds.DesignLinksInput,
+        ("document:read",),
+        "設計から閲覧権限がある要件・タスク・テスト・関連設計をページ取得する。",
+    ),
+    "get_design_impact": McpTool(
+        ds.DesignImpactInput,
+        ("document:read",),
+        "元の版と現在の版を比較し、権限のある影響先と確認状況をページ取得する。",
+    ),
+    "save_design_impact_decision": McpTool(
+        ds.DesignImpactWrite,
+        ("document:update",),
+        "利用者が確認した判断を元の版と候補キーで記録する。関連する設計本文は変更しない。",
+        True,
+    ),
+    "list_design_review_requests": McpTool(
+        ds.DesignReviewListInput,
+        ("document:read",),
+        "本人が送信または受信したレビュー・承認依頼と対象の固定版を取得する。",
+    ),
+}
+
+# 新しい設計操作を開発用に追加しても公開カタログは変えない。
+PLUGIN_DESIGN_READ_TOOLS = {
+    name: DESIGN_TOOLS[name]
+    for name in (
+        "search_design_apis",
+        "get_design_api_uses",
+        "list_design_artifacts",
+        "get_design_artifact",
+        "get_design_shared_layout_uses",
+        "get_design_diagram",
+        "get_design_items",
+        "get_design_links",
+    )
 }

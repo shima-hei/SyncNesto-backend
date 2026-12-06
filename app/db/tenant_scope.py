@@ -1,12 +1,19 @@
 """検証済みContextに基づくORMの取得・更新と参照先の組織境界。"""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 
 from sqlalchemy import and_, event, inspect, or_, select, tuple_
-from sqlalchemy.orm import Session, with_loader_criteria
+from sqlalchemy.orm import LoaderCriteriaOption, Session, with_loader_criteria
 
 from app.core.exceptions import ForbiddenError
 from app.db.base import Base
+
+_request_scope_options: ContextVar[
+    dict[tuple[int, int | None], tuple[LoaderCriteriaOption, ...]] | None
+] = ContextVar("request_scope_options", default=None)
 
 # 所有関係は一箇所で定義する。認証Identityへの参照は所有関係に含めない。
 OWNERS = {
@@ -17,6 +24,22 @@ OWNERS = {
         ("phase_id", "project_phases", "id"),
     ],
     "requirement_document_creation_receipts": [("project_id", "projects", "id")],
+    "requirement_workflow_requests": [("project_id", "projects", "id")],
+    "requirement_workflow_participants": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_workflow_guest_bindings": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_confirmations": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_threads": [
+        ("request_id", "requirement_workflow_requests", "id")
+    ],
+    "requirement_review_thread_events": [
+        ("thread_id", "requirement_review_threads", "id")
+    ],
     "requirement_verification_requests": [
         ("plan_id", "requirement_verification_plans", "id")
     ],
@@ -47,6 +70,14 @@ OWNERS = {
     "artifact_publication_events": [("project_id", "projects", "id")],
     "artifact_publications": [("project_id", "projects", "id")],
     "artifact_publication_nodes": [("publication_id", "artifact_publications", "id")],
+    "shared_publication_comments": [("publication_id", "artifact_publications", "id")],
+    "shared_publication_comment_files": [
+        ("publication_id", "artifact_publications", "id")
+    ],
+    "shared_publication_comment_mentions": [
+        ("publication_id", "artifact_publications", "id")
+    ],
+    "guest_project_profiles": [("project_id", "projects", "id")],
     "fixed_approval_requests": [("project_id", "projects", "id")],
     "fixed_approval_events": [("approval_id", "fixed_approval_requests", "id")],
     "fixed_approval_requirement_bases": [
@@ -64,12 +95,38 @@ OWNERS = {
     "mcp_credentials": [("connection_id", "mcp_connections", "id")],
     "mcp_operation_receipts": [("connection_id", "mcp_connections", "id")],
     "project_documents": [("project_id", "projects", "id")],
+    "design_impact_decisions": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+    ],
+    "design_collections": [("project_id", "projects", "id")],
+    "design_review_requests": [("project_id", "projects", "id")],
+    "design_review_request_targets": [("project_id", "projects", "id")],
+    "wireframe_part_revisions": [("project_id", "projects", "id")],
+    "design_memberships": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+        ("group_id", "design_collections", "id"),
+    ],
+    "design_placements": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+    ],
+    "screen_edge_placements": [
+        ("project_id", "projects", "id"),
+        ("source_id", "specifications", "id"),
+    ],
     "specifications": [("project_id", "projects", "id")],
+    "screen_list_edit_receipts": [("project_id", "projects", "id")],
     "specification_revisions": [("specification_id", "specifications", "id")],
-    "specification_comments": [("specification_id", "specifications", "id")],
+    "specification_comments": [
+        ("specification_id", "specifications", "id"),
+        ("diagram_project_id", "projects", "id"),
+    ],
     "specification_links": [("specification_id", "specifications", "id")],
     "document_revisions": [("document_id", "project_documents", "id")],
     "document_attachments": [("document_id", "project_documents", "id")],
+    "comment_images": [("project_id", "projects", "id")],
     "document_links": [("document_id", "project_documents", "id")],
     "project_members": [("project_id", "projects", "id")],
     "requirement_documents": [("project_id", "projects", "id")],
@@ -180,7 +237,8 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
                 for column, parent in MENTION_OWNERS.items()
             )
         )
-    return and_(
+    join_conditions = or_ if name == "specification_comments" else and_
+    return join_conditions(
         *(
             table.c[column].in_(
                 select(Base.metadata.tables[parent].c[key]).where(
@@ -209,18 +267,20 @@ def scoped_models() -> tuple[type, ...]:
     )
 
 
-@event.listens_for(Session, "do_orm_execute")
-def scope_orm_statement(state) -> None:
-    """取得とORM一括更新にも同じ組織条件を適用する。"""
-    tenant_id = state.session.info.get("tenant_id")
-    if tenant_id is None or not (state.is_select or state.is_update or state.is_delete):
-        return
-    user_id = state.session.info.get("tenant_user_id")
-    context = (tenant_id, user_id)
-    cached = state.session.info.get("tenant_scope_options")
-    if cached is not None and cached[0] == context:
-        state.statement = state.statement.options(*cached[1])
-        return
+@contextmanager
+def reuse_tenant_scope_options() -> Iterator[None]:
+    """同じMCP要求のDBセッションで、SQL条件の定義だけを再利用する。"""
+    token = _request_scope_options.set({})
+    try:
+        yield
+    finally:
+        _request_scope_options.reset(token)
+
+
+def _build_scope_options(
+    tenant_id: int, user_id: int | None
+) -> tuple[LoaderCriteriaOption, ...]:
+    """DBが現在の組織・案件所属を照合するSQL条件を組み立てる。"""
     options = []
     for model in scoped_models():
         name = model.__tablename__
@@ -235,9 +295,28 @@ def scope_orm_statement(state) -> None:
                 include_aliases=True,
             )
         )
-    # SQL条件だけを同じSession内で再利用する。所属・権限の判定結果は保存しない。
-    # tenant/userが切り替わる場合は全条件を再生成する。
-    state.session.info["tenant_scope_options"] = (context, tuple(options))
+    return tuple(options)
+
+
+@event.listens_for(Session, "do_orm_execute")
+def scope_orm_statement(state) -> None:
+    """取得とORM一括更新にも同じ組織条件を適用する。"""
+    tenant_id = state.session.info.get("tenant_id")
+    if tenant_id is None or not (state.is_select or state.is_update or state.is_delete):
+        return
+    user_id = state.session.info.get("tenant_user_id")
+    context = (tenant_id, user_id)
+    cached = state.session.info.get("tenant_scope_options")
+    if cached is not None and cached[0] == context:
+        state.statement = state.statement.options(*cached[1])
+        return
+    request_options = _request_scope_options.get()
+    options = request_options.get(context) if request_options is not None else None
+    if options is None:
+        options = _build_scope_options(tenant_id, user_id)
+        if request_options is not None:
+            request_options[context] = options
+    state.session.info["tenant_scope_options"] = (context, options)
     state.statement = state.statement.options(*options)
 
 
