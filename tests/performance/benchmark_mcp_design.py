@@ -30,7 +30,7 @@ def baseline() -> tuple[str, dict]:
         ["git", "show", f"{base}:app/services/mcp_design.py"], cwd=ROOT, text=True
     )
     tree = ast.parse(source)
-    functions = [
+    functions: list[ast.stmt] = [
         node
         for node in tree.body
         if isinstance(node, ast.FunctionDef) and node.name in METHODS
