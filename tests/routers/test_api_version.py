@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import pytest
 
 from app.core.config import settings
@@ -49,8 +51,11 @@ def test_api_versions_share_login_rate_limit(client, monkeypatch):
 
 
 def test_v1_login_task_write_and_legacy_read(
-    client, create_test_user, create_test_project, assign_project_role
+    client, create_test_user, create_test_project, assign_project_role, monkeypatch
 ):
+    # 署名付きアバターURLも含めて比較し、リクエスト時刻の差だけを除く。
+    signing_time = datetime.now(UTC).replace(tzinfo=None)
+    monkeypatch.setattr("botocore.auth.get_current_datetime", lambda: signing_time)
     user = create_test_user(email="versioned-api@example.com", password="password123")
     project = create_test_project(project_code="VERSIONS", name="API versions")
     assign_project_role(user=user, project=project, role_key="member")
