@@ -1076,7 +1076,8 @@ def test_execution_only_role_cannot_connect_even_with_mcp_permission(
 
 
 @pytest.mark.parametrize(
-    "change", ["disabled", "password", "tenant_removed", "project_removed"]
+    "change",
+    ["disabled", "password", "tenant_removed", "tenant_disabled", "project_removed"],
 )
 def test_identity_and_membership_changes_take_effect_next_call(
     client, db, context, change
@@ -1084,7 +1085,7 @@ def test_identity_and_membership_changes_take_effect_next_call(
     """認証情報や所属の変更を接続時のスナップショットで固定しない。"""
     from datetime import UTC, datetime
 
-    from app.models.tenant import TenantMember
+    from app.models.tenant import Tenant, TenantMember
 
     user, project, member = context
     direct, tokens, _ = connect(client, project.id)
@@ -1097,13 +1098,30 @@ def test_identity_and_membership_changes_take_effect_next_call(
         db.scalar(
             select(TenantMember).where(TenantMember.user_id == user.id)
         ).status = "inactive"
+    elif change == "tenant_disabled":
+        tenant = db.get(Tenant, project.tenant_id)
+        assert tenant is not None
+        tenant.status = "inactive"
     else:
         member.deleted_at = datetime.now(UTC)
     db.commit()
-    assert direct.get("/integrations/mcp/catalog", headers=headers).status_code in {
-        401,
-        403,
-    }
+    expected_status = 403 if change == "project_removed" else 401
+    assert (
+        direct.get("/integrations/mcp/catalog", headers=headers).status_code
+        == expected_status
+    )
+    if change in {"tenant_removed", "tenant_disabled"}:
+        response = direct.post(
+            "/oauth/token",
+            data={
+                "client_id": CLIENT_ID,
+                "resource": settings.mcp_resource_url,
+                "grant_type": "refresh_token",
+                "refresh_token": tokens["refresh_token"],
+            },
+        )
+        assert response.status_code == 401
+        assert response.json()["error"] == "invalid_token"
 
 
 def test_mcp_migration_round_trip(test_database):
