@@ -3,7 +3,7 @@
 from uuid import UUID
 
 from sqlalchemy import String, cast, func, or_, select
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, defer, load_only
 
 from app.models.design_workspace import (
     DesignCollection,
@@ -87,13 +87,21 @@ class SpecificationRepository:
     """本文の更新と関連の変更は親行をロックして直列化する。"""
 
     def get(
-        self, db: Session, project_id: int, specification_id: int, *, lock: bool = False
+        self,
+        db: Session,
+        project_id: int,
+        specification_id: int,
+        *,
+        lock: bool = False,
+        include_content: bool = True,
     ):
         query = select(Specification).where(
             Specification.id == specification_id,
             Specification.project_id == project_id,
             Specification.deleted_at.is_(None),
         )
+        if not include_content:
+            query = query.options(defer(Specification.content, raiseload=True))
         return db.scalar(query.with_for_update() if lock else query)
 
     def list(

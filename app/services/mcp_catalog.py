@@ -152,7 +152,7 @@ TOOLS = {
     ),
 }
 
-# 初回審査で固定したカタログは維持し、ローカル開発向けに明示的に追加する。
+# 開発接続の設計操作。公開接続には下の読み取り操作だけを追加できる。
 DESIGN_TOOLS = {
     "list_design_screens": McpTool(
         ds.DesignScreenListInput,
@@ -345,4 +345,19 @@ DESIGN_TOOLS = {
         ("document:read",),
         "本人が送信または受信したレビュー・承認依頼と対象の固定版を取得する。",
     ),
+}
+
+# 新しい設計操作を開発用に追加しても公開カタログは変えない。
+PLUGIN_DESIGN_READ_TOOLS = {
+    name: DESIGN_TOOLS[name]
+    for name in (
+        "search_design_apis",
+        "get_design_api_uses",
+        "list_design_artifacts",
+        "get_design_artifact",
+        "get_design_shared_layout_uses",
+        "get_design_diagram",
+        "get_design_items",
+        "get_design_links",
+    )
 }

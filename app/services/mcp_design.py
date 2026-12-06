@@ -12,6 +12,7 @@ from app.schemas.design_workspace import CollectionRead
 from app.schemas.mcp_design import (
     DesignArtifactInput,
     DesignArtifactPatchBatch,
+    DesignArtifactSummary,
     DesignItemsInput,
 )
 from app.schemas.specification import (
@@ -76,6 +77,9 @@ def read_artifact(db: Session, data: DesignArtifactInput) -> dict:
         result = SERVICE.revision(
             db, data.project_id, data.design_id, data.revision
         ).snapshot.copy()
+    elif data.section == "summary":
+        row = SERVICE.get(db, data.project_id, data.design_id, include_content=False)
+        return DesignArtifactSummary.model_validate(row).model_dump(mode="json")
     else:
         row = SERVICE.get(db, data.project_id, data.design_id)
         result = SpecificationRead.model_validate(row).model_dump(mode="json")
@@ -104,12 +108,14 @@ def read_items(db: Session, data: DesignItemsInput) -> dict:
     if data.item_ids is not None:
         ids = {str(identifier) for identifier in data.item_ids}
         items = [item for item in items if item.get("id") in ids]
+    page = _page(items, data)
+    page["items"] = [_compact_item(data.section, item) for item in page["items"]]
     return {
         "design_id": data.design_id,
         "version": version,
         "source": "revision" if data.revision else "current",
         "section": data.section,
-        **_page([_compact_item(data.section, item) for item in items], data),
+        **page,
     }
 
 
@@ -308,13 +314,9 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
             screen_kind=data.screen_kind,
         ).model_dump(mode="json")
     if name == "get_design_links":
-        return _page(
-            [
-                item.model_dump(mode="json")
-                for item in SERVICE.links(db, data.project_id, data.design_id, actor)
-            ],
-            data,
-        )
+        page = _page(SERVICE.links(db, data.project_id, data.design_id, actor), data)
+        page["items"] = [item.model_dump(mode="json") for item in page["items"]]
+        return page
     if name == "get_design_impact":
         row = SERVICE.get(db, data.project_id, data.design_id)
         result = analyze_impact(
