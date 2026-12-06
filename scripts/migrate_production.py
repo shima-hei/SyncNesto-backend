@@ -109,9 +109,11 @@ print(json.dumps([script.revision for script in scripts.walk_revisions()]))
     result = subprocess.run(
         [sys.executable, "-c", program],
         cwd=root,
-        env=migration_environment(
-            "postgresql://127.0.0.1:1/syncnesto?sslmode=verify-full"
-        ),
+        env={
+            "APP_ENV": "test",
+            "DATABASE_URL": "postgresql://127.0.0.1:1/syncnesto",
+            "SECRET_KEY": secrets.token_urlsafe(48),
+        },
         capture_output=True,
         text=True,
     )
@@ -147,8 +149,8 @@ def main() -> int:
     return 0
 
 
-def migration_environment(uri: str) -> dict[str, str]:
-    """runtimeの資格情報に依存しないAlembic子プロセスを構成する。"""
+def migrate(uri: str) -> int:
+    """検査済み接続だけを子プロセスへ渡し、生ログは公開しない。"""
     env = os.environ.copy()
     env.pop("MIGRATION_DATABASE_URL", None)
     env.pop("DEMO_MIGRATION_DATABASE_URL", None)
@@ -174,14 +176,9 @@ def migration_environment(uri: str) -> dict[str, str]:
             "SQL_ECHO": "false",
         }
     )
-    return env
-
-
-def migrate(uri: str) -> int:
-    """検査済み接続だけを子プロセスへ渡し、生ログは公開しない。"""
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
-        env=migration_environment(uri),
+        env=env,
         capture_output=True,
         text=True,
     )
