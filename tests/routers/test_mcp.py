@@ -414,6 +414,30 @@ def test_embedded_mcp_project_scope_downgrade_and_revoke(
     assert remote.post("/mcp", json={}).status_code == 401
 
 
+def test_embedded_mcp_builds_tenant_conditions_once_per_request(
+    remote_context, context, monkeypatch
+):
+    """資格情報確認とツール呼び出しでSQL条件を再利用し、要求間では作り直す。"""
+    from app.db import tenant_scope
+
+    remote, _ = remote_context
+    user, project, _ = context
+    build_scope_options = tenant_scope._build_scope_options
+    builds = []
+
+    def record(tenant_id, user_id):
+        builds.append((tenant_id, user_id))
+        return build_scope_options(tenant_id, user_id)
+
+    monkeypatch.setattr(tenant_scope, "_build_scope_options", record)
+    for count in (1, 2):
+        result = remote_call(remote, "list_projects", {})
+        assert [item["id"] for item in result["structuredContent"]["items"]] == [
+            project.id
+        ]
+        assert builds == [(project.tenant_id, user.id)] * count
+
+
 def test_embedded_mcp_requirement_review_uses_exact_quote(remote_context, context):
     """リモートから下書きを作成し、指摘の引用位置・版を再検証する。"""
     remote, _ = remote_context
