@@ -12,6 +12,8 @@ CLIENT_ID = "syncnesto-codex-local"
 PLUGIN_CLIENT_ID = "syncnesto-openai-plugin"
 CLIENT_IDS = frozenset({CLIENT_ID, PLUGIN_CLIENT_ID})
 SCOPES = ["mcp:work"]
+MCP_PATH = "/mcp"
+MCP_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 
 def valid_redirect_uri(client_id: str, value: str) -> bool:
@@ -82,7 +84,7 @@ def require_mcp_enabled() -> None:
     )
     if (
         not (embedded or local)
-        or resource.path != "/mcp"
+        or resource.path != MCP_PATH
         or resource.username
         or resource.password
         or resource.query
@@ -129,10 +131,10 @@ def is_direct_mcp_request(path: str, method: str) -> bool:
     """BFF必須の例外を専用経路とメソッドに限定する。"""
     return settings.mcp_enabled and (method, path) in {
         ("GET", "/.well-known/openai-apps-challenge"),
-        ("GET", "/.well-known/oauth-protected-resource/mcp"),
-        ("POST", "/mcp"),
-        ("GET", "/mcp"),
-        ("DELETE", "/mcp"),
+        ("GET", MCP_RESOURCE_METADATA_PATH),
+        ("POST", MCP_PATH),
+        ("GET", MCP_PATH),
+        ("DELETE", MCP_PATH),
         ("GET", "/.well-known/oauth-authorization-server"),
         ("GET", "/oauth/authorize"),
         ("POST", "/oauth/token"),

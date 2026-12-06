@@ -7,11 +7,12 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 from fastapi import FastAPI
+from starlette.routing import Route
 
 from app.core.config import settings
 from app.core.exception_handlers import register_exception_handlers
 from app.core.logging import configure_logging
-from app.core.mcp import require_mcp_enabled
+from app.core.mcp import MCP_PATH, MCP_RESOURCE_METADATA_PATH, require_mcp_enabled
 from app.core.middleware import register_middleware
 from app.routers import register_routers
 
@@ -28,7 +29,7 @@ def create_app() -> FastAPI:
     mcp_app = None
     if settings.mcp_enabled:
         require_mcp_enabled()
-        if settings.mcp_resource_url == settings.mcp_issuer_url.rstrip("/") + "/mcp":
+        if settings.mcp_resource_url == settings.mcp_issuer_url.rstrip("/") + MCP_PATH:
             from app.mcp import create_embedded_mcp
 
             mcp_app = create_embedded_mcp()
@@ -52,9 +53,22 @@ def create_app() -> FastAPI:
 
     register_middleware(fastapi_app)
     register_exception_handlers(fastapi_app)
+    if mcp_app is not None:
+        # MCPの既知の入口で、通常・v1 APIのルーターを順に照合する処理を省く。
+        fastapi_app.router.routes.extend(
+            [
+                Route(MCP_PATH, endpoint=mcp_app, name="mcp", include_in_schema=False),
+                Route(
+                    MCP_RESOURCE_METADATA_PATH,
+                    endpoint=mcp_app,
+                    name="mcp_resource_metadata",
+                    include_in_schema=False,
+                ),
+            ]
+        )
     register_routers(fastapi_app)
     if mcp_app is not None:
-        # 既存APIを先に解決し、SDKは/mcpとresource metadataだけを提供する。
+        # 未登録URLの従来の404応答も維持する。
         fastapi_app.mount("/", mcp_app)
     return fastapi_app
 
