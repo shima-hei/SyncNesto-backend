@@ -1,5 +1,6 @@
 """CI専用の管理URIで本番migrationを実行し、資格情報をログに出さない。"""
 
+import json
 import os
 import re
 import secrets
@@ -9,9 +10,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import certifi
-from alembic.config import Config
 from alembic.migration import MigrationContext
-from alembic.script import ScriptDirectory
 from dotenv import dotenv_values
 from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -97,6 +96,30 @@ def check_target(realm: str, uri: str, known_revisions: set[str]) -> bool:
     return True
 
 
+def repository_revisions(root: Path) -> set[str]:
+    """アプリ設定を読む履歴を、本番資格情報を使わずに読み込む。"""
+    program = """\
+import json
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
+scripts = ScriptDirectory.from_config(Config("alembic.ini"))
+print(json.dumps([script.revision for script in scripts.walk_revisions()]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        cwd=root,
+        env=migration_environment(
+            "postgresql://127.0.0.1:1/syncnesto?sslmode=verify-full"
+        ),
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise RuntimeError("Cannot load the repository migration history")
+    return set(json.loads(result.stdout))
+
+
 def main() -> int:
     """TLSを検証するNeon direct接続だけを許可する。"""
     root = Path(__file__).resolve().parents[1]
@@ -106,8 +129,11 @@ def main() -> int:
     except ValueError:
         print("Set separate verified production Neon owner URIs.", file=sys.stderr)
         return 2
-    scripts = ScriptDirectory.from_config(Config(root / "alembic.ini"))
-    known_revisions = {script.revision for script in scripts.walk_revisions()}
+    try:
+        known_revisions = repository_revisions(root)
+    except (RuntimeError, ValueError):
+        print("Cannot load the repository migration history.", file=sys.stderr)
+        return 2
     checked = [check_target(realm, uri, known_revisions) for realm, uri in targets]
     if not all(checked):
         return 2
@@ -121,8 +147,8 @@ def main() -> int:
     return 0
 
 
-def migrate(uri: str) -> int:
-    """検査済み接続だけを子プロセスへ渡し、生ログは公開しない。"""
+def migration_environment(uri: str) -> dict[str, str]:
+    """runtimeの資格情報に依存しないAlembic子プロセスを構成する。"""
     env = os.environ.copy()
     env.pop("MIGRATION_DATABASE_URL", None)
     env.pop("DEMO_MIGRATION_DATABASE_URL", None)
@@ -148,9 +174,14 @@ def migrate(uri: str) -> int:
             "SQL_ECHO": "false",
         }
     )
+    return env
+
+
+def migrate(uri: str) -> int:
+    """検査済み接続だけを子プロセスへ渡し、生ログは公開しない。"""
     result = subprocess.run(
         [sys.executable, "-m", "alembic", "upgrade", "head"],
-        env=env,
+        env=migration_environment(uri),
         capture_output=True,
         text=True,
     )
