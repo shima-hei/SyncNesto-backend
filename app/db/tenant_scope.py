@@ -71,12 +71,38 @@ OWNERS = {
     "mcp_credentials": [("connection_id", "mcp_connections", "id")],
     "mcp_operation_receipts": [("connection_id", "mcp_connections", "id")],
     "project_documents": [("project_id", "projects", "id")],
+    "design_impact_decisions": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+    ],
+    "design_collections": [("project_id", "projects", "id")],
+    "design_review_requests": [("project_id", "projects", "id")],
+    "design_review_request_targets": [("project_id", "projects", "id")],
+    "wireframe_part_revisions": [("project_id", "projects", "id")],
+    "design_memberships": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+        ("group_id", "design_collections", "id"),
+    ],
+    "design_placements": [
+        ("project_id", "projects", "id"),
+        ("specification_id", "specifications", "id"),
+    ],
+    "screen_edge_placements": [
+        ("project_id", "projects", "id"),
+        ("source_id", "specifications", "id"),
+    ],
     "specifications": [("project_id", "projects", "id")],
+    "screen_list_edit_receipts": [("project_id", "projects", "id")],
     "specification_revisions": [("specification_id", "specifications", "id")],
-    "specification_comments": [("specification_id", "specifications", "id")],
+    "specification_comments": [
+        ("specification_id", "specifications", "id"),
+        ("diagram_project_id", "projects", "id"),
+    ],
     "specification_links": [("specification_id", "specifications", "id")],
     "document_revisions": [("document_id", "project_documents", "id")],
     "document_attachments": [("document_id", "project_documents", "id")],
+    "comment_images": [("project_id", "projects", "id")],
     "document_links": [("document_id", "project_documents", "id")],
     "project_members": [("project_id", "projects", "id")],
     "requirement_documents": [("project_id", "projects", "id")],
@@ -187,7 +213,8 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
                 for column, parent in MENTION_OWNERS.items()
             )
         )
-    return and_(
+    join_conditions = or_ if name == "specification_comments" else and_
+    return join_conditions(
         *(
             table.c[column].in_(
                 select(Base.metadata.tables[parent].c[key]).where(
