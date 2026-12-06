@@ -27,6 +27,7 @@ from app.schemas.specification import (
     SpecificationCommentCreate,
     SpecificationCommentUpdate,
     SpecificationCreate,
+    SpecificationListItem,
     SpecificationUpdate,
 )
 
@@ -137,6 +138,16 @@ class DesignArtifactInput(ToolInput):
     design_id: int = Field(gt=0)
     revision: int | None = Field(default=None, gt=0)
     section: Literal["summary", "structure", "mockups", "openapi", "ddl"] = "summary"
+
+
+class DesignArtifactSummary(SpecificationListItem):
+    """既存の設計概要の応答項目を本文の読み込みなしで検証する。"""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+    project_id: int
+    created_by: int
+    updated_by: int
+    assignee_id: int | None = None
 
 
 class DesignArtifactCreate(WriteInput):

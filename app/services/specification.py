@@ -106,9 +106,17 @@ class SpecificationService:
         self.authorization = AuthorizationService()
 
     def get(
-        self, db: Session, project_id: int, specification_id: int, *, lock: bool = False
+        self,
+        db: Session,
+        project_id: int,
+        specification_id: int,
+        *,
+        lock: bool = False,
+        include_content: bool = True,
     ):
-        row = self.repository.get(db, project_id, specification_id, lock=lock)
+        row = self.repository.get(
+            db, project_id, specification_id, lock=lock, include_content=include_content
+        )
         if row is None:
             raise NotFoundError(error_messages.SPECIFICATION_NOT_FOUND)
         return row
