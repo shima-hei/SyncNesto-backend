@@ -294,6 +294,16 @@ def test_embedded_mcp_discovery_tools_auth_and_flag(
     assert "mcp-session-id" not in listed.headers
     assert remote.get("/mcp").status_code == 405
     assert remote.delete("/mcp").status_code == 405
+    unregistered = remote.post("/mcp/unknown", json={})
+    assert unregistered.status_code == 404
+    assert unregistered.json() == {"message": "Not Found"}
+    assert (
+        remote.get(
+            "/.well-known/oauth-protected-resource/mcp",
+            headers={"Cookie": "other=value"},
+        ).status_code
+        == 400
+    )
     assert (
         remote.post("/mcp", json={}, headers={"Host": "evil.example"}).status_code
         == 421
