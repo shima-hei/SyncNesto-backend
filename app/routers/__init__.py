@@ -17,6 +17,8 @@ from app.routers import (
     artifact_releases,
     audit_logs,
     auth,
+    body_images,
+    comment_images,
     deleted_data_cleanup,
     demo,
     design_workspace,
@@ -61,6 +63,7 @@ def include_business_routers(api: APIRouter) -> None:
     api.include_router(shared_notifications.router)
     api.include_router(guest_fixed_approvals.shared_router)
     api.include_router(artifact_publication_access.shared_router)
+    api.include_router(body_images.shared_router)
     api.include_router(guest_invitations.recipient_router)
     api.include_router(mfa.router)
     api.include_router(mfa.operator_router)
@@ -90,6 +93,8 @@ def include_business_routers(api: APIRouter) -> None:
         verification_evidence.router,
         verification_verdicts.router,
         documents.router,
+        comment_images.router,
+        body_images.router,
         specifications.router,
         design_workspace.router,
         requirements.router,

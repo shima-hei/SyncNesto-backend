@@ -3,7 +3,8 @@
 import hashlib
 import hmac
 
-from sqlalchemy import text
+from pydantic import ValidationError
+from sqlalchemy import select, text
 
 from app.core.config import settings
 from app.core.exceptions import (
@@ -12,6 +13,7 @@ from app.core.exceptions import (
     FixedApprovalScopeConflictError,
     NotFoundError,
 )
+from app.models.artifact_publication import ArtifactPublicationNode
 from app.repositories.artifact_publication_access import PublicationAccessRepository
 from app.schemas.artifact_publication import (
     PublicationContentMetadata,
@@ -24,7 +26,10 @@ from app.schemas.artifact_publication_access import (
     SharedPublicationRead,
     SharedPublicationSummary,
 )
+from app.schemas.design_content import HtmlMockup
+from app.schemas.design_workspace import MockupPreviewRead
 from app.services.artifact_release_snapshot import MAX_PAGE_BYTES, canonical_bytes
+from app.services.body_image import stored_mockup_preview
 from app.services.fixed_approval_cursor import decode_cursor, encode_cursor
 from app.services.publication_access_context import (
     PublicationAccessContext,
@@ -206,3 +211,78 @@ class SharedPublicationService:
             return SharedPublicationFiles(
                 items=self._metadata(row).files, authorization_revision=revision
             )
+
+    @retry_publication_operation
+    def mockup_preview(self, original, user, identity, node_id, mockup_id, revision):
+        """共有中の固定本文に含まれるHTMLだけを隔離表示用に変換する。"""
+        with self.context.transaction(original, user) as (db, actor):
+            row, current = self._get(db, original, actor, identity)
+            if not hmac.compare_digest(current, revision):
+                raise ConflictError()
+            nodes = ArtifactPublicationNode.__table__
+            payload = db.scalar(
+                select(nodes.c.payload).where(
+                    nodes.c.publication_id == identity,
+                    nodes.c.id == node_id,
+                    nodes.c.node_kind == "specification",
+                )
+            )
+            if payload is None or payload.get("kind") != "screen":
+                raise NotFoundError()
+            selected = next(
+                (
+                    item
+                    for item in payload["content"].get("mockups", [])
+                    if item.get("id") == str(mockup_id)
+                ),
+                None,
+            )
+            if selected is None:
+                raise NotFoundError()
+            try:
+                mockup = HtmlMockup.model_validate(selected)
+            except ValidationError:
+                raise NotFoundError() from None
+            document, css_blocked = stored_mockup_preview(
+                db, row["project_id"], None, mockup
+            )
+            return MockupPreviewRead(document=document, css_blocked=css_blocked)
+
+    @retry_publication_operation
+    def body_image(self, original, user, identity, node_id, image_id):
+        """現在の共有許可と固定本文の両方が一致する画像だけを返す。"""
+        from app.models.comment_image import CommentImage
+        from app.services.body_image import snapshot_references
+        from app.services.storage import StorageService
+
+        with self.context.transaction(original, user) as (db, actor):
+            row, _ = self._get(db, original, actor, identity)
+            nodes = ArtifactPublicationNode.__table__
+            node = db.execute(
+                select(nodes.c.node_kind, nodes.c.payload).where(
+                    nodes.c.publication_id == identity, nodes.c.id == node_id
+                )
+            ).first()
+            if node is None:
+                raise NotFoundError()
+            kind, references = snapshot_references(node.node_kind, node.payload)
+            if image_id not in references:
+                raise NotFoundError()
+            images = CommentImage.__table__
+            image = db.execute(
+                select(
+                    images.c.storage_key, images.c.content_type, images.c.byte_size
+                ).where(
+                    images.c.project_id == row["project_id"],
+                    images.c.id == image_id,
+                    images.c.kind == f"body_{kind}",
+                    images.c.retained_at.is_not(None),
+                )
+            ).first()
+            if image is None:
+                raise NotFoundError()
+            return StorageService().for_demo(db).read_uploaded_object(
+                key=image.storage_key,
+                content_type=image.content_type,
+                byte_size=image.byte_size,
+            ), image.content_type
