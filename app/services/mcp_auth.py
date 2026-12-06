@@ -234,7 +234,12 @@ class McpAuthService:
 
     def valid_connection(self, db: Session, connection_id: UUID, *, lock: bool = False):
         """現在の所属を確認して信頼済みContextを固定する。"""
-        connection = self.repository.connection(db, connection_id, lock=lock)
+        if lock:
+            connection = self.repository.connection(db, connection_id, lock=True)
+            actor = None
+        else:
+            actor = self.repository.active_connection_actor(db, connection_id)
+            connection = actor[0] if actor is not None else None
         if (
             connection is None
             or connection.revoked_at
@@ -244,10 +249,16 @@ class McpAuthService:
             or connection.scopes != SCOPES
         ):
             raise McpOAuthError("invalid_token", 401)
-        user = self.repository.user(db, connection.user_id)
-        membership = self.repository.membership(
-            db, connection.user_id, connection.tenant_id
-        )
+        if actor is None:
+            # コード交換・refreshでは接続ロックの取得後に本人と所属を取得する。
+            user = self.repository.user(db, connection.user_id)
+            if (
+                self.repository.membership(db, connection.user_id, connection.tenant_id)
+                is None
+            ):
+                raise McpOAuthError("invalid_token", 401)
+        else:
+            _, user = actor
         try:
             review = ReviewAccountService().validate(db, user) if user else None
         except ForbiddenError:
@@ -256,7 +267,6 @@ class McpAuthService:
             user is None
             or not user.is_active
             or user.password_change_required
-            or membership is None
             or user.mfa_recovery_pending
             or (review is not None and connection.tenant_id != review.tenant_id)
             or (
