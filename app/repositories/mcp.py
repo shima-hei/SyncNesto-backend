@@ -3,7 +3,7 @@
 import hashlib
 from uuid import UUID
 
-from sqlalchemy import select, text
+from sqlalchemy import bindparam, select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,31 @@ from app.models.task import Task
 from app.models.tenant import Tenant, TenantMember
 from app.models.user import User
 from app.repositories.test_design import ENTITY_MODELS
+
+
+def _active_memberships():
+    """MCP接続の検証で共通に使う、有効な組織所属の条件。"""
+    return (
+        select(TenantMember)
+        .join(Tenant)
+        .where(TenantMember.status == "active", Tenant.status == "active")
+    )
+
+
+_ACTIVE_CONNECTION_ACTOR = (
+    select(McpConnection, User)
+    .join(User, User.id == McpConnection.user_id)
+    .where(
+        McpConnection.id == bindparam("connection_id"),
+        _active_memberships()
+        .where(
+            TenantMember.user_id == McpConnection.user_id,
+            TenantMember.tenant_id == McpConnection.tenant_id,
+        )
+        .correlate(McpConnection)
+        .exists(),
+    )
+)
 
 
 class McpRepository:
@@ -63,13 +88,9 @@ class McpRepository:
     def membership(self, db: Session, user_id: int, tenant_id: int):
         """現在有効な組織所属だけを返す。"""
         return db.scalar(
-            select(TenantMember)
-            .join(Tenant)
-            .where(
+            _active_memberships().where(
                 TenantMember.user_id == user_id,
                 TenantMember.tenant_id == tenant_id,
-                TenantMember.status == "active",
-                Tenant.status == "active",
             )
         )
 
@@ -194,6 +215,16 @@ class McpRepository:
         """接続を取得する。"""
         query = select(McpConnection).where(McpConnection.id == connection_id)
         return db.scalar(query.with_for_update() if lock else query)
+
+    def active_connection_actor(
+        self, db: Session, connection_id: UUID
+    ) -> tuple[McpConnection, User] | None:
+        """通常の要求では、接続・本人・有効な組織所属を同じSQLで確認する。"""
+        return (
+            db.execute(_ACTIVE_CONNECTION_ACTOR, {"connection_id": connection_id})
+            .tuples()
+            .one_or_none()
+        )
 
     def list_connections(self, db: Session, user_id: int):
         """本人の接続だけを新しい順に返す。"""
