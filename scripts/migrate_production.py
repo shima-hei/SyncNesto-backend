@@ -1,6 +1,7 @@
 """CI専用の管理URIで本番migrationを実行し、資格情報をログに出さない。"""
 
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -8,7 +9,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import certifi
+from alembic.config import Config
+from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from dotenv import dotenv_values
+from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 
 def migration_targets(
@@ -40,6 +46,57 @@ def migration_targets(
     return targets
 
 
+def current_revisions(uri: str) -> tuple[str, ...]:
+    """管理用の接続で現在のAlembicリビジョンだけを読み取る。"""
+    engine = create_engine(
+        uri,
+        connect_args={
+            "sslrootcert": certifi.where(),
+            "connect_timeout": 10,
+            "options": "-c statement_timeout=10000",
+        },
+        hide_parameters=True,
+    )
+    try:
+        with engine.begin() as connection:
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            return MigrationContext.configure(connection).get_current_heads()
+    finally:
+        engine.dispose()
+
+
+def check_target(realm: str, uri: str, known_revisions: set[str]) -> bool:
+    """接続情報やドライバーの例外本文を出さずに判定する。"""
+    try:
+        revisions = current_revisions(uri)
+    except OperationalError:
+        print(
+            f"{realm} migration preflight failed to connect or read.", file=sys.stderr
+        )
+        return False
+    except SQLAlchemyError:
+        print(
+            f"{realm} migration preflight could not read Alembic state.",
+            file=sys.stderr,
+        )
+        return False
+
+    unknown = set(revisions) - known_revisions
+    if unknown:
+        revision_ids = ", ".join(
+            revision if re.fullmatch(r"[0-9a-f]{12}", revision) else "<unrecognized ID>"
+            for revision in sorted(unknown)
+        )
+        print(
+            f"{realm} migration preflight found unknown revisions: {revision_ids}.",
+            file=sys.stderr,
+        )
+        return False
+
+    print(f"{realm} migration preflight: {', '.join(revisions) or 'base'}.")
+    return True
+
+
 def main() -> int:
     """TLSを検証するNeon direct接続だけを許可する。"""
     root = Path(__file__).resolve().parents[1]
@@ -49,6 +106,12 @@ def main() -> int:
     except ValueError:
         print("Set separate verified production Neon owner URIs.", file=sys.stderr)
         return 2
+    scripts = ScriptDirectory.from_config(Config(root / "alembic.ini"))
+    known_revisions = {script.revision for script in scripts.walk_revisions()}
+    checked = [check_target(realm, uri, known_revisions) for realm, uri in targets]
+    if not all(checked):
+        return 2
+
     for realm, uri in targets:
         result = migrate(uri)
         if result:
