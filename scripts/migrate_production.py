@@ -53,13 +53,13 @@ def current_revisions(uri: str) -> tuple[str, ...]:
         connect_args={
             "sslrootcert": certifi.where(),
             "connect_timeout": 10,
-            "options": "-c statement_timeout=10000",
         },
         hide_parameters=True,
     )
     try:
         with engine.begin() as connection:
             connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
             return MigrationContext.configure(connection).get_current_heads()
     finally:
         engine.dispose()
