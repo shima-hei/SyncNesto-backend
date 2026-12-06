@@ -18,7 +18,7 @@ from app.core.exceptions import (
     NotFoundError,
     VersionConflictError,
 )
-from app.core.mcp import CLIENT_ID
+from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
 from app.core.schema_cache import model_json_schema
 from app.db.read_cache import read_cache
 from app.models.mcp import McpConnection
@@ -35,7 +35,12 @@ from app.schemas.test_collaboration import TestDesignCommentCreate
 from app.schemas.test_design import TestDesignUpdate
 from app.services.audit_log import AuditLogService
 from app.services.mcp_auth import McpAuthService
-from app.services.mcp_catalog import DESIGN_TOOLS, TOOLS, McpTool
+from app.services.mcp_catalog import (
+    DESIGN_TOOLS,
+    PLUGIN_DESIGN_READ_TOOLS,
+    TOOLS,
+    McpTool,
+)
 from app.services.mcp_design import read_design, write_design
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS, development_tools
 from app.services.requirement_document import RequirementDocumentService
@@ -118,12 +123,15 @@ class McpOperationsService:
 
     @staticmethod
     def tools(connection: McpConnection) -> dict[str, McpTool]:
-        """公開クライアントの既存契約を保ってローカルの設計操作を有効化する。"""
-        design = (
-            DESIGN_TOOLS
-            if connection.client_id == CLIENT_ID and settings.mcp_design_tools_enabled
-            else {}
-        )
+        """クライアントごとに明示された範囲の設計操作を選択する。"""
+        design = {}
+        if connection.client_id == CLIENT_ID and settings.mcp_design_tools_enabled:
+            design = DESIGN_TOOLS
+        if (
+            connection.client_id == PLUGIN_CLIENT_ID
+            and settings.mcp_plugin_design_read_tools_enabled
+        ):
+            design = PLUGIN_DESIGN_READ_TOOLS
         return {**TOOLS, **development_tools(connection), **design}
 
     def catalog(self, db: Session, connection: McpConnection, user: User) -> list[dict]:

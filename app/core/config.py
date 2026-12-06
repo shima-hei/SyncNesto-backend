@@ -163,6 +163,9 @@ class Settings:
     mcp_plugin_extended_tools_enabled: bool = get_bool_env(
         "MCP_PLUGIN_EXTENDED_TOOLS_ENABLED"
     )
+    mcp_plugin_design_read_tools_enabled: bool = get_bool_env(
+        "MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED"
+    )
     mcp_read_context_enabled: bool = get_bool_env("MCP_READ_CONTEXT_ENABLED")
     mcp_task_comments_enabled: bool = get_bool_env("MCP_TASK_COMMENTS_ENABLED")
     legacy_requirement_approval_creation_enabled: bool = get_bool_env(
