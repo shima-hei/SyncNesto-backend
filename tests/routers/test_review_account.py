@@ -230,6 +230,54 @@ def test_review_logout_does_not_destroy_fixture(client, db, review):
     assert db.get(ReviewAccountGrant, review["user_id"]) is not None
 
 
+def test_review_public_mcp_can_read_versioned_sample_screen(
+    client, review, monkeypatch
+):
+    """審査専用案件で、一覧から発見した画面の先頭ページを固定版で読む。"""
+    monkeypatch.setattr(settings, "mcp_plugin_design_read_tools_enabled", True)
+    project_id = review["consented_project_id"]
+    direct, tokens, _ = connect(client, project_id, client_id=PLUGIN_CLIENT_ID)
+    headers = api_headers(direct, tokens["access_token"])
+
+    listed = operate(
+        direct, headers, "list_design_artifacts", project_id, kind="screen", key=False
+    )
+    assert listed.status_code == 200, listed.text
+    (screen,) = listed.json()["items"]
+    assert screen["title"] == "Sample equipment request"
+    assert "content" not in screen
+    summary = operate(
+        direct,
+        headers,
+        "get_design_artifact",
+        project_id,
+        design_id=screen["id"],
+        revision=screen["version"],
+        key=False,
+    )
+    assert summary.status_code == 200, summary.text
+    assert (
+        summary.json()["summary"]
+        == "An example screen for requesting shared equipment."
+    )
+    fields = operate(
+        direct,
+        headers,
+        "get_design_items",
+        project_id,
+        design_id=screen["id"],
+        revision=screen["version"],
+        section="fields",
+        page_size=1,
+        key=False,
+    )
+    assert fields.status_code == 200, fields.text
+    page = fields.json()
+    assert page["source"] == "revision"
+    assert page["total"] == 2
+    assert [field["logical_id"] for field in page["items"]] == ["equipment_name"]
+
+
 def test_review_public_mcp_can_use_documents_context_and_comments(
     client, review, monkeypatch
 ):

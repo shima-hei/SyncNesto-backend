@@ -24,7 +24,13 @@ from app.models.test_design import (
     TestPatternValue,
 )
 from app.models.user import User
+from app.schemas.specification import (
+    ScreenSpecification,
+    SpecificationCreate,
+    SpecificationField,
+)
 from app.services.audit_log import AuditLogService
+from app.services.specification import SpecificationService
 
 
 class ReviewFixtureService:
@@ -100,6 +106,29 @@ class ReviewFixtureService:
             created_by=user.id,
         )
         db.add(requirement)
+        SpecificationService().stage_create(
+            db,
+            projects[0].id,
+            SpecificationCreate(
+                title="Sample equipment request",
+                summary="An example screen for requesting shared equipment.",
+                content=ScreenSpecification(
+                    fields=[
+                        SpecificationField(
+                            name="Equipment name",
+                            logical_id="equipment_name",
+                            category="input",
+                        ),
+                        SpecificationField(
+                            name="Requested date",
+                            logical_id="requested_date",
+                            category="input",
+                        ),
+                    ],
+                ),
+            ),
+            user,
+        )
         design = TestDesign(
             project_id=projects[0].id,
             name="Plugin review - cell fixture",
