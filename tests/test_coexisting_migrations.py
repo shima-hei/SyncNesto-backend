@@ -1,5 +1,7 @@
 """公開前migrationも通常とデモの接続を取り違えない。"""
 
+from pathlib import Path
+
 import pytest
 
 from scripts import migrate_production as migration
@@ -47,8 +49,7 @@ def test_both_database_revisions_are_checked_before_any_migration(monkeypatch, c
     monkeypatch.setenv("MIGRATION_DATABASE_URL", NORMAL)
     monkeypatch.setenv("DEMO_MIGRATION_DATABASE_URL", DEMO)
     monkeypatch.setattr(migration, "dotenv_values", lambda _: {"DEMO_MODE": "true"})
-    scripts = migration.ScriptDirectory.from_config(migration.Config("alembic.ini"))
-    known = scripts.get_current_head()
+    known = "c71a8d9320ef"
     events = []
 
     def read(uri):
@@ -82,4 +83,12 @@ def test_database_connection_failure_keeps_raw_driver_error_private(
     assert (
         capsys.readouterr().err
         == "normal migration preflight failed to connect or read.\n"
+    )
+
+
+def test_repository_history_loads_without_application_environment(monkeypatch):
+    for key in ("DATABASE_URL", "SECRET_KEY", "BFF_SHARED_SECRET"):
+        monkeypatch.delenv(key, raising=False)
+    assert {"c71a8d9320ef", "7d85a4c319be"} <= migration.repository_revisions(
+        Path.cwd()
     )
