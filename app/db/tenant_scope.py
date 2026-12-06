@@ -1,12 +1,19 @@
 """検証済みContextに基づくORMの取得・更新と参照先の組織境界。"""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 
 from sqlalchemy import and_, event, inspect, or_, select, tuple_
-from sqlalchemy.orm import Session, with_loader_criteria
+from sqlalchemy.orm import LoaderCriteriaOption, Session, with_loader_criteria
 
 from app.core.exceptions import ForbiddenError
 from app.db.base import Base
+
+_request_scope_options: ContextVar[
+    dict[tuple[int, int | None], tuple[LoaderCriteriaOption, ...]] | None
+] = ContextVar("request_scope_options", default=None)
 
 # 所有関係は一箇所で定義する。認証Identityへの参照は所有関係に含めない。
 OWNERS = {
@@ -209,18 +216,20 @@ def scoped_models() -> tuple[type, ...]:
     )
 
 
-@event.listens_for(Session, "do_orm_execute")
-def scope_orm_statement(state) -> None:
-    """取得とORM一括更新にも同じ組織条件を適用する。"""
-    tenant_id = state.session.info.get("tenant_id")
-    if tenant_id is None or not (state.is_select or state.is_update or state.is_delete):
-        return
-    user_id = state.session.info.get("tenant_user_id")
-    context = (tenant_id, user_id)
-    cached = state.session.info.get("tenant_scope_options")
-    if cached is not None and cached[0] == context:
-        state.statement = state.statement.options(*cached[1])
-        return
+@contextmanager
+def reuse_tenant_scope_options() -> Iterator[None]:
+    """同じMCP要求のDBセッションで、SQL条件の定義だけを再利用する。"""
+    token = _request_scope_options.set({})
+    try:
+        yield
+    finally:
+        _request_scope_options.reset(token)
+
+
+def _build_scope_options(
+    tenant_id: int, user_id: int | None
+) -> tuple[LoaderCriteriaOption, ...]:
+    """DBが現在の組織・案件所属を照合するSQL条件を組み立てる。"""
     options = []
     for model in scoped_models():
         name = model.__tablename__
@@ -235,9 +244,28 @@ def scope_orm_statement(state) -> None:
                 include_aliases=True,
             )
         )
-    # SQL条件だけを同じSession内で再利用する。所属・権限の判定結果は保存しない。
-    # tenant/userが切り替わる場合は全条件を再生成する。
-    state.session.info["tenant_scope_options"] = (context, tuple(options))
+    return tuple(options)
+
+
+@event.listens_for(Session, "do_orm_execute")
+def scope_orm_statement(state) -> None:
+    """取得とORM一括更新にも同じ組織条件を適用する。"""
+    tenant_id = state.session.info.get("tenant_id")
+    if tenant_id is None or not (state.is_select or state.is_update or state.is_delete):
+        return
+    user_id = state.session.info.get("tenant_user_id")
+    context = (tenant_id, user_id)
+    cached = state.session.info.get("tenant_scope_options")
+    if cached is not None and cached[0] == context:
+        state.statement = state.statement.options(*cached[1])
+        return
+    request_options = _request_scope_options.get()
+    options = request_options.get(context) if request_options is not None else None
+    if options is None:
+        options = _build_scope_options(tenant_id, user_id)
+        if request_options is not None:
+            request_options[context] = options
+    state.session.info["tenant_scope_options"] = (context, options)
     state.statement = state.statement.options(*options)
 
 
