@@ -15,6 +15,7 @@ from app.services.conflict import (
     raise_duplicate_after_rollback,
     raise_if_version_conflict,
 )
+from app.services.gantt_order import lock_gantt_project
 
 TASK_DEPENDENCY_CONFLICT_CURRENT_FIELDS = (
     "id",
@@ -65,6 +66,7 @@ class TaskDependencyService:
         predecessor = self._get_task(db, dependency_in.predecessor_task_id)
         successor = self._get_task(db, dependency_in.successor_task_id)
         self._validate_dependency(predecessor, successor, dependency_in.dependency_type)
+        lock_gantt_project(db, successor.project_id)
         if self._creates_cycle(db, predecessor.id, successor.id):
             raise BadRequestError(error_messages.TASK_DEPENDENCY_CYCLE)
         try:

@@ -463,5 +463,9 @@ def read_gantt(
         presentation_data=task_presentation_data_service.get_task_presentation_data(
             db,
             tasks,
+            complete_project_task_set=all(
+                value is None
+                for value in (start_date, end_date, requirement_id, assignee_id)
+            ),
         ),
     )

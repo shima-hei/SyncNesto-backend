@@ -19,6 +19,12 @@ _request_scope_options: ContextVar[
 OWNERS = {
     "project_task_types": [("project_id", "projects", "id")],
     "project_phases": [("project_id", "projects", "id")],
+    "project_calendar_events": [("project_id", "projects", "id")],
+    "project_schedule_assumptions": [("project_id", "projects", "id")],
+    "project_schedule_assumption_tasks": [
+        ("assumption_id", "project_schedule_assumptions", "id"),
+        ("task_id", "tasks", "id"),
+    ],
     "project_phase_events": [
         ("project_id", "projects", "id"),
         ("phase_id", "project_phases", "id"),

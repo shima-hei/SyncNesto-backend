@@ -61,6 +61,7 @@ from app.services.conflict import (
     raise_duplicate_after_rollback,
     raise_if_version_conflict,
 )
+from app.services.gantt_order import lock_gantt_project
 from app.services.notification import NotificationService
 from app.services.task_phase import TaskPhaseService
 from app.services.task_presentation import (
@@ -583,8 +584,12 @@ class TaskService:
         if locked_task is None:
             if db.info.get("demo_id") is not None:
                 lock_active_demo(db)
-            task = self.get_task(db, task_id)
-            db.refresh(task, with_for_update=True)
+            if "parent_task_id" in task_in.model_fields_set:
+                # 親変更と並べ替えは先に案件行をロックして直列化する。
+                lock_gantt_project(db, self.get_task(db, task_id).project_id)
+            task = self.task_repository.get_by_id(db, task_id, for_update=True)
+            if task is None:
+                raise NotFoundError(error_messages.TASK_NOT_FOUND)
         else:
             task = locked_task
         raise_if_version_conflict(
@@ -593,7 +598,7 @@ class TaskService:
             current=lambda: self._build_task_conflict_current(db, task),
         )
         if planning_only:
-            self._validate_planning_update(db, task, task_in)
+            self.validate_task_planning_change(db, task, task_in)
         if (
             task.task_type == "bug"
             and task_in.task_type is not None
@@ -1217,7 +1222,7 @@ class TaskService:
         if status == "done" and progress_percent != 100:
             raise BadRequestError(error_messages.TASK_DONE_PROGRESS_INVALID)
 
-    def _validate_planning_update(
+    def validate_task_planning_change(
         self, db: Session, task: Task, task_in: TaskUpdate
     ) -> None:
         """変更後の予定日と、新しく選択された担当だけを検証する。"""

@@ -117,11 +117,14 @@ class TaskRepository:
         db.refresh(task)
         return task
 
-    def get_by_id(self, db: Session, task_id: int) -> Task | None:
+    def get_by_id(
+        self, db: Session, task_id: int, *, for_update: bool = False
+    ) -> Task | None:
         """idに一致する未削除タスクを取得する。"""
-        return (
-            db.query(Task).filter(Task.id == task_id, Task.deleted_at.is_(None)).first()
-        )
+        query = select(Task).where(Task.id == task_id, Task.deleted_at.is_(None))
+        if for_update:
+            query = query.with_for_update().execution_options(populate_existing=True)
+        return db.scalar(query)
 
     def list_by_ids(self, db: Session, task_ids: list[int]) -> list[Task]:
         """id一覧に一致する未削除タスクを取得する。
