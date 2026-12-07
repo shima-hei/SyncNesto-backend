@@ -86,6 +86,12 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     db = op.get_bind()
+    db.execute(
+        sa.text(
+            "LOCK TABLE project_calendar_events, project_schedule_assumptions, "
+            "project_schedule_assumption_tasks IN ACCESS EXCLUSIVE MODE"
+        )
+    )
     if db.scalar(
         sa.text(
             "SELECT EXISTS(SELECT 1 FROM project_calendar_events) "
