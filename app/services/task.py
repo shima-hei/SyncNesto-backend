@@ -587,9 +587,10 @@ class TaskService:
             if "parent_task_id" in task_in.model_fields_set:
                 # 親変更と並べ替えは先に案件行をロックして直列化する。
                 lock_gantt_project(db, self.get_task(db, task_id).project_id)
-            task = self.task_repository.get_by_id(db, task_id, for_update=True)
-            if task is None:
+            current_task = self.task_repository.get_by_id(db, task_id, for_update=True)
+            if current_task is None:
                 raise NotFoundError(error_messages.TASK_NOT_FOUND)
+            task = current_task
         else:
             task = locked_task
         raise_if_version_conflict(
