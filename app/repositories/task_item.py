@@ -519,6 +519,7 @@ class TaskRepository:
         task_in: TaskUpdate,
         actor_id: int | None,
         commit: bool = True,
+        defer_flush: bool = False,
     ) -> Task:
         """タスクを更新する。"""
         scope = (task.phase_scope, task.phase_id, task.parent_task_id)
@@ -564,10 +565,19 @@ class TaskRepository:
             db.execute(delete(TaskGanttOrder).where(TaskGanttOrder.task_id == task.id))
         if commit:
             db.commit()
-        else:
+        elif not defer_flush:
             db.flush()
-        db.refresh(task)
+        if commit or not defer_flush:
+            db.refresh(task)
         return task
+
+    def refresh_planning_batch(self, db: Session, task_ids: list[int]) -> None:
+        """一括flush後、更新日時を含む保存結果を一度のSELECTで反映する。"""
+        db.scalars(
+            select(Task)
+            .where(Task.id.in_(task_ids))
+            .execution_options(populate_existing=True)
+        ).all()
 
     def move(
         self,

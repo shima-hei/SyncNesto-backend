@@ -4,7 +4,8 @@ from io import BytesIO
 from time import time
 from zipfile import ZipFile
 
-from app.models.task import Task
+from app.models.audit_log import AuditLog
+from app.models.task import Task, TaskChangeLog
 from app.models.user import UserType
 from tests.helpers.auth import authorize_as
 
@@ -152,6 +153,30 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
         item["estimated_minutes"] == 0 and item["actual_start_date"] is None
         for item in result.json()
     )
+    for saved in result.json():
+        read_back = client.get(f"/tasks/{saved['id']}").json()
+        assert read_back["updated_at"] == saved["updated_at"]
+        assert read_back["version"] == saved["version"]
+    audit = (
+        db.query(AuditLog)
+        .filter_by(
+            project_id=project.id, actor_user_id=actor.id, event_type="task.updated"
+        )
+        .all()
+    )
+    grouped = [
+        row for row in audit if "start_date" in row.extra_metadata["updated_fields"]
+    ]
+    assert {row.resource_id for row in grouped} == set(ids[:2])
+    assert len({row.request_id for row in grouped}) == 1
+    assert len(grouped) == 2
+    history = db.query(TaskChangeLog).filter_by(project_id=project.id).all()
+    assert {
+        row.target_id
+        for row in history
+        if row.new_value
+        and row.new_value.get("snapshot", {}).get("start_date") == "2028-02-29"
+    } == set(ids[:2])
     assert (
         client.patch(root + "/planning", json={**body, "preview": token}).status_code
         == 409

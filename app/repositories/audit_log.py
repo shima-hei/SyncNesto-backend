@@ -76,6 +76,7 @@ class AuditLogRepository:
         request_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         commit: bool = True,
+        defer_flush: bool = False,
     ) -> AuditLog:
         """監査ログを作成する。
 
@@ -111,9 +112,10 @@ class AuditLogRepository:
         db.add(audit_log)
         if commit:
             db.commit()
-        else:
+        elif not defer_flush:
             db.flush()
-        db.refresh(audit_log)
+        if commit or not defer_flush:
+            db.refresh(audit_log)
         return audit_log
 
     def count_older_than(self, db: Session, *, older_than_days: int) -> int:

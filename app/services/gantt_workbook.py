@@ -185,7 +185,7 @@ def generate_gantt_workbook(
     span = (request.end - request.start).days + 1
     if not 1 <= span <= 366:
         raise BadRequestError("Excelには1日〜366日の表示範囲を指定してください。")
-    tasks, edges, milestones = TaskService().get_gantt(db, project_id=project_id)
+    tasks, edges, milestones, _ = TaskService().get_gantt(db, project_id=project_id)
     if request.scope == "visible":
         ids = set(request.task_ids)
         tasks = [task for task in tasks if task.id in ids]

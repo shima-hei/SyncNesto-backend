@@ -579,6 +579,7 @@ class TaskService:
         actor_id: int | None,
         planning_only: bool,
         locked_task: Task | None = None,
+        defer_flush: bool = False,
     ) -> Task:
         """共通の排他・履歴・通知を同一transactionで更新する。"""
         if locked_task is None:
@@ -694,6 +695,7 @@ class TaskService:
                 task_in=normalized,
                 actor_id=actor_id,
                 commit=False,
+                defer_flush=defer_flush,
             )
         except IntegrityError as exc:
             if db.in_nested_transaction():
@@ -755,6 +757,7 @@ class TaskService:
                 resource_id=task.id,
                 metadata={"updated_fields": updated_fields},
                 commit=False,
+                defer_flush=defer_flush,
             )
         if locked_task is None:
             if "estimated_minutes" in updated_fields:
@@ -770,6 +773,7 @@ class TaskService:
         actor_id: int,
         *,
         planning_only: bool = False,
+        defer_flush: bool = False,
     ) -> Task:
         """既にロックしたタスクを更新し、見積履歴とcommitを呼び出し元に委ねる。"""
         return self._update_task(
@@ -779,6 +783,7 @@ class TaskService:
             actor_id=actor_id,
             planning_only=planning_only,
             locked_task=task,
+            defer_flush=defer_flush,
         )
 
     def bulk_update_tasks(
@@ -986,7 +991,7 @@ class TaskService:
         end_date: date | None = None,
         requirement_id: int | None = None,
         assignee_id: int | None = None,
-    ) -> tuple[list[Task], list[TaskDependency], list[Milestone]]:
+    ) -> tuple[list[Task], list[TaskDependency], list[Milestone], set[int]]:
         """ガントチャート用データを取得する。"""
         self._ensure_project_exists(db, project_id)
         tasks = self.task_repository.list_for_gantt(
@@ -997,9 +1002,11 @@ class TaskService:
             requirement_id=requirement_id,
             assignee_id=assignee_id,
         )
-        dependencies = self.dependency_repository.list_by_project(db, project_id)
+        dependencies, blocked_task_ids = self.dependency_repository.list_for_gantt(
+            db, project_id
+        )
         milestones = self.milestone_repository.list_by_project(db, project_id)
-        return tasks, dependencies, milestones
+        return tasks, dependencies, milestones, blocked_task_ids
 
     def ensure_user_can_access_task(
         self,
@@ -1395,6 +1402,7 @@ class TaskService:
         resource_id: int,
         metadata: dict[str, Any],
         commit: bool = True,
+        defer_flush: bool = False,
     ) -> None:
         """タスク操作の監査ログを記録する。"""
         self.audit_log_service.record(
@@ -1406,4 +1414,5 @@ class TaskService:
             resource_id=resource_id,
             metadata=metadata,
             commit=commit,
+            defer_flush=defer_flush,
         )
