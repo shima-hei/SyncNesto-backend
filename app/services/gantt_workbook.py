@@ -22,6 +22,9 @@ PACKAGE = "http://schemas.openxmlformats.org/package/2006/relationships"
 TYPES = "http://schemas.openxmlformats.org/package/2006/content-types"
 BASE_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml"
 ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+SHEET_XML_START = (
+    f"<?xml version='1.0' encoding='utf-8'?>\n<worksheet xmlns=\"{MAIN}\"><sheetData>"
+).encode("utf-8")
 
 
 def _column(number: int) -> str:
@@ -34,12 +37,11 @@ def _column(number: int) -> str:
 
 class Sheet:
     def __init__(self) -> None:
-        self.root = ET.Element("worksheet", xmlns=MAIN)
-        self.data = ET.SubElement(self.root, "sheetData")
+        self._rows = BytesIO()
         self.next_row = 1
 
     def row(self, values: list[object], fills: range = range(0)) -> None:
-        row = ET.SubElement(self.data, "row", r=str(self.next_row))
+        row = ET.Element("row", r=str(self.next_row))
         for column, value in enumerate(values, 1):
             if value is None or value == "":
                 continue
@@ -56,7 +58,14 @@ class Sheet:
                 text.text = ILLEGAL_XML.sub("", str(value))[:32767]
         for column in fills:
             ET.SubElement(row, "c", r=f"{_column(column)}{self.next_row}", s="1")
+        self._rows.write(ET.tostring(row, encoding="utf-8"))
         self.next_row += 1
+
+    def write_to(self, archive: ZipFile, path: str) -> None:
+        with archive.open(path, "w") as part, self._rows.getbuffer() as rows:
+            part.write(SHEET_XML_START)
+            part.write(rows)
+            part.write(b"</sheetData></worksheet>")
 
 
 def _write_xml(archive: ZipFile, path: str, element: ET.Element) -> None:
@@ -126,7 +135,7 @@ def _pack(sheets: dict[str, Sheet]) -> bytes:
                 PartName=f"/xl/{target}",
                 ContentType=f"{BASE_TYPE}.worksheet+xml",
             )
-            _write_xml(archive, f"xl/{target}", sheet.root)
+            sheet.write_to(archive, f"xl/{target}")
         _write_xml(archive, "_rels/.rels", file_relations)
         _write_xml(archive, "xl/_rels/workbook.xml.rels", workbook_relations)
         _write_xml(archive, "[Content_Types].xml", content)
