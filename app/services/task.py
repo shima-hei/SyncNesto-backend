@@ -306,6 +306,7 @@ class TaskService:
         self._ensure_project_exists(db, project_id)
         self._validate_parent_task(db, project_id, task_in.parent_task_id)
         self._validate_task_state(task_in.status, task_in.progress_percent)
+        self._validate_planned_date_range(task_in.start_date, task_in.due_date)
         if task_in.status == "returned":
             raise BadRequestError(error_messages.TASK_RETURN_CREATE_INVALID)
         TaskTypeService().validate(db, project_id, task_in.task_type)
@@ -601,6 +602,8 @@ class TaskService:
         )
         if planning_only:
             self.validate_task_planning_change(db, task, task_in)
+        else:
+            self._validate_updated_planned_dates(task, task_in)
         if (
             task.task_type == "bug"
             and task_in.task_type is not None
@@ -1235,17 +1238,7 @@ class TaskService:
     ) -> None:
         """変更後の予定日と、新しく選択された担当だけを検証する。"""
         fields = task_in.model_fields_set
-        if fields & {"start_date", "due_date"}:
-            start_date = (
-                task_in.start_date if "start_date" in fields else task.start_date
-            )
-            due_date = task_in.due_date if "due_date" in fields else task.due_date
-            if (
-                start_date is not None
-                and due_date is not None
-                and start_date > due_date
-            ):
-                raise BadRequestError(error_messages.TASK_PLANNING_DATES_INVALID)
+        self._validate_updated_planned_dates(task, task_in)
         if (
             "assignee_id" in fields
             and task_in.assignee_id is not None
@@ -1255,6 +1248,21 @@ class TaskService:
             )
         ):
             raise BadRequestError(error_messages.TASK_PLANNING_ASSIGNEE_INVALID)
+
+    def _validate_updated_planned_dates(self, task: Task, task_in: TaskUpdate) -> None:
+        fields = task_in.model_fields_set
+        if fields & {"start_date", "due_date"}:
+            self._validate_planned_date_range(
+                task_in.start_date if "start_date" in fields else task.start_date,
+                task_in.due_date if "due_date" in fields else task.due_date,
+            )
+
+    @staticmethod
+    def _validate_planned_date_range(
+        start_date: date | None, due_date: date | None
+    ) -> None:
+        if start_date is not None and due_date is not None and start_date > due_date:
+            raise BadRequestError(error_messages.TASK_PLANNING_DATES_INVALID)
 
     def _normalize_task_dates(
         self,
