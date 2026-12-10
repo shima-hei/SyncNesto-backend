@@ -46,12 +46,19 @@ class TaskPresentationDataService:
         self,
         db: Session,
         tasks: list[Task],
+        *,
+        child_counts: dict[int, int] | None = None,
+        complete_project_task_set: bool = False,
+        blocked_task_ids: set[int] | None = None,
     ) -> TaskPresentationData:
         """タスクレスポンス整形に必要な表示補助データを取得する。
 
         Args:
             db: DBセッション。
             tasks: レスポンスへ変換するタスク一覧。
+            child_counts: 呼び出し元が取得済みの直接の子件数。
+            complete_project_task_set: 単一案件の未削除タスクを全件取得済み。
+            blocked_task_ids: 呼び出し元が依存一覧と一緒に取得済みのID。
 
         Returns:
             タスクレスポンス整形に必要な表示補助データ。
@@ -63,14 +70,28 @@ class TaskPresentationDataService:
                 task_ids,
             )
         )
-        blocked_task_ids = self.dependency_repository.blocked_task_ids(db, task_ids)
+        if blocked_task_ids is None:
+            blocked_task_ids = self.dependency_repository.blocked_task_ids(db, task_ids)
         parent_ids = sorted(
             {task.parent_task_id for task in tasks if task.parent_task_id is not None}
         )
-        parents = {
-            parent.id: parent
-            for parent in self.task_repository.list_by_ids(db, parent_ids)
-        }
+        parents = {task.id: task for task in tasks}
+        if not complete_project_task_set:
+            parents.update(
+                (parent.id, parent)
+                for parent in self.task_repository.list_by_ids(
+                    db,
+                    [parent_id for parent_id in parent_ids if parent_id not in parents],
+                )
+            )
+        if child_counts is not None:
+            task_ids_with_children = set(child_counts)
+        elif complete_project_task_set:
+            task_ids_with_children = set(parent_ids).intersection(parents)
+        else:
+            task_ids_with_children = self.task_repository.list_ids_with_children(
+                db, task_ids
+            )
         return TaskPresentationData(
             type_names={
                 (row.project_id, row.key): row.name
@@ -78,9 +99,7 @@ class TaskPresentationDataService:
                     db, sorted({task.project_id for task in tasks})
                 )
             },
-            task_ids_with_children=self.task_repository.list_ids_with_children(
-                db, task_ids
-            ),
+            task_ids_with_children=task_ids_with_children,
             phase_fields=TaskPhaseRepository().presentation(db, tasks),
             requirements_by_task_id=requirements_by_task_id,
             blocked_task_ids=blocked_task_ids,

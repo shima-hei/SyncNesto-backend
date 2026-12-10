@@ -103,6 +103,41 @@ def test_planning_updates_only_planned_fields_and_uses_shared_history(
     }
 
 
+def test_task_create_and_legacy_update_validate_only_new_planned_dates(
+    client, db, planning_context
+):
+    _, project, task = planning_context
+    inverted = {"start_date": "2027-11-26", "due_date": "2026-12-03"}
+    creation = client.post(
+        f"/projects/{project.id}/tasks", json={"title": "Invalid dates", **inverted}
+    )
+    assert creation.status_code == 400, creation.text
+
+    path = f"/tasks/{task.id}"
+    before = client.get(path).json()
+    rejected = client.patch(path, json={"version": before["version"], **inverted})
+    assert rejected.status_code == 400, rejected.text
+    unchanged = client.get(path).json()
+    assert unchanged["version"] == before["version"]
+    assert unchanged["start_date"] == before["start_date"]
+    assert unchanged["due_date"] == before["due_date"]
+
+    task.start_date = date(2027, 11, 26)
+    task.due_date = date(2026, 12, 3)
+    db.commit()
+    renamed = client.patch(
+        path, json={"version": unchanged["version"], "title": "Existing dates"}
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert {field: renamed.json()[field] for field in inverted} == inverted
+
+    corrected = client.patch(
+        path, json={"version": renamed.json()["version"], "start_date": "2026-12-03"}
+    )
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.json()["start_date"] == corrected.json()["due_date"]
+
+
 def test_planning_distinguishes_omission_null_zero_and_one_sided_dates(
     client, db, planning_context
 ):

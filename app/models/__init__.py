@@ -17,6 +17,7 @@ from app.models.artifact_publication_access import (
 )
 from app.models.artifact_release import ArtifactRelease, ArtifactReleaseNode
 from app.models.audit_log import AuditLog
+from app.models.comment_image import CommentImage
 from app.models.comment_mention import CommentMention
 from app.models.demo import DemoOwnedUser, DemoSession, DemoStartBudget, DemoUpload
 from app.models.design_review_request import (
@@ -66,6 +67,11 @@ from app.models.notification_email import (
 )
 from app.models.project import Project, ProjectMember
 from app.models.project_goal_source_event import ProjectGoalSourceEvent
+from app.models.project_schedule import (
+    ProjectCalendarEvent,
+    ProjectScheduleAssumption,
+    ProjectScheduleAssumptionTask,
+)
 from app.models.rbac import Permission, Role, RolePermission, UserRole
 from app.models.request_limit import RequestLimit
 from app.models.requirement import (
@@ -114,6 +120,7 @@ from app.models.task import (
     TaskComment,
     TaskDependency,
 )
+from app.models.task_estimate import TaskEstimateBaseline, TaskEstimateRevision
 from app.models.task_phase import ProjectPhase, ProjectPhaseEvent
 from app.models.task_type import ProjectTaskType
 from app.models.tenant import Tenant, TenantMember
@@ -146,6 +153,9 @@ from app.models.verification_evidence import (
 from app.models.verification_verdict import VerificationEvent, VerificationRequest
 
 __all__ = [
+    "ProjectCalendarEvent",
+    "ProjectScheduleAssumption",
+    "ProjectScheduleAssumptionTask",
     "ProjectTaskType",
     "VerificationEvent",
     "VerificationRequest",
@@ -199,6 +209,7 @@ __all__ = [
     "Tenant",
     "TenantMember",
     "RequestLimit",
+    "CommentImage",
     "CommentMention",
     "Factor",
     "FactorLevel",
@@ -241,6 +252,8 @@ __all__ = [
     "Project",
     "ProjectPhase",
     "ProjectPhaseEvent",
+    "TaskEstimateRevision",
+    "TaskEstimateBaseline",
     "ProjectMember",
     "ProjectGoalSourceEvent",
     "Requirement",

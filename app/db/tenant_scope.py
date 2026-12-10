@@ -19,6 +19,12 @@ _request_scope_options: ContextVar[
 OWNERS = {
     "project_task_types": [("project_id", "projects", "id")],
     "project_phases": [("project_id", "projects", "id")],
+    "project_calendar_events": [("project_id", "projects", "id")],
+    "project_schedule_assumptions": [("project_id", "projects", "id")],
+    "project_schedule_assumption_tasks": [
+        ("assumption_id", "project_schedule_assumptions", "id"),
+        ("task_id", "tasks", "id"),
+    ],
     "project_phase_events": [
         ("project_id", "projects", "id"),
         ("phase_id", "project_phases", "id"),
@@ -131,6 +137,11 @@ OWNERS = {
     "project_members": [("project_id", "projects", "id")],
     "requirement_documents": [("project_id", "projects", "id")],
     "tasks": [("project_id", "projects", "id")],
+    "task_gantt_orders": [("task_id", "tasks", "id")],
+    "task_estimate_revisions": [("task_id", "tasks", "id")],
+    "task_estimate_baselines": [
+        ("estimate_revision_id", "task_estimate_revisions", "id")
+    ],
     "boards": [("project_id", "projects", "id")],
     "milestones": [("project_id", "projects", "id")],
     "task_change_logs": [("project_id", "projects", "id")],

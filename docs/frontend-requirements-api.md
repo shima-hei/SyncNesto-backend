@@ -198,6 +198,15 @@ requirement_task     関連タスク。relation_id または task_id が対象�
 存在しないID、別要件のID、未紐づきのタスクIDを指定した場合は
 `404 NOT_FOUND / Requirement comment target not found` を返します。
 
+汎用コメントの作成時に `image_ids` で最大4枚の画像を添付できます。画像は
+`POST /projects/{project_id}/comment-images/requirement/upload-plan` で予約し、返された方式に応じて
+`.../requirement/upload-complete` または `.../requirement/upload` で登録します。
+PNG・JPEG・WebPを1枚3 MiBまで受け付けます。投稿に使える画像は同じ案件・種別で本人が登録した未使用のものです。
+
+コメントのレスポンスの `images` には `id`、`project_id`、`filename`、`content_type`、`byte_size` が入ります。
+本文の編集では添付を保持します。`GET /projects/{project_id}/comment-images/{image_id}` は投稿済みの画像を案件と親コメントの閲覧権限で認可して返します。
+同じパスへの `DELETE` は本人の未投稿画像を破棄します。
+
 要件レビュー:
 
 ```text
@@ -789,3 +798,4 @@ commented
 - `GET /projects/{project_id}/requirement-workflow/item-states` は `requirement_ids` を最大100件受け付け、現在の案件にある要件について `authoring`、`review`、`approval` を返します。
 - レビューは要件を対象に含む最新の依頼を参照します。未解決の修正指摘、依頼後の本文変更、担当者全員の要件確認から状態を導出します。正式承認は最新の開発基準の同じ要件を現在値と照合します。`changed_fields` に直近の承認済み版から変わった属性を含めます。
 - 固定内容を参照できる場合には、レビュー依頼や承認済み版へのIDを返します。`review_item_node_id` は閲覧できる依頼の固定版内で、この要件の本文・指摘を絞り込むIDです。検証状況は `GET /projects/{project_id}/requirement-verdicts` の記録に従います。
+本文画像のAPI、引用アンカーの座標、再指定時の競合と履歴については [本文画像と文書の引用コメント](markdown-body-images-and-quotes.md) を参照。

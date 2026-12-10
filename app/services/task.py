@@ -9,11 +9,14 @@ from sqlalchemy.orm import Session
 
 from app.core import error_messages
 from app.core.exceptions import (
+    AppError,
     BadRequestError,
     DuplicateResourceError,
     ForbiddenError,
     NotFoundError,
 )
+from app.core.task_types import DEFAULT_TASK_CODE_PREFIX, TASK_CODE_PREFIX_BY_TYPE
+from app.db.demo_scope import lock_active_demo
 from app.models.notification import NotificationTargetType, NotificationType
 from app.models.task import (
     Milestone,
@@ -28,7 +31,8 @@ from app.repositories.project import ProjectMemberRepository, ProjectRepository
 from app.repositories.task_change_log import TaskChangeLogRepository
 from app.repositories.task_comment import TaskCommentRepository
 from app.repositories.task_dependency import TaskDependencyRepository
-from app.repositories.task_item import TaskRepository
+from app.repositories.task_estimate import append_legacy_estimate
+from app.repositories.task_item import GanttWorkbookTask, TaskRepository
 from app.repositories.task_milestone import MilestoneRepository
 from app.repositories.task_requirement import (
     RequirementTaskRelationRepository,
@@ -36,10 +40,14 @@ from app.repositories.task_requirement import (
 )
 from app.schemas.task import (
     RequirementTaskProgressRead,
+    TaskBoardPreviewQuery,
+    TaskBulkUpdate,
+    TaskBulkUpdateFailure,
     TaskCreate,
     TaskPlanningUpdate,
     TaskUpdate,
 )
+from app.schemas.task_phase import PhaseScope
 from app.services.audit_log import AuditLogService
 from app.services.authorization import AuthorizationService
 from app.services.body_image import retain_body_images
@@ -53,6 +61,7 @@ from app.services.conflict import (
     raise_duplicate_after_rollback,
     raise_if_version_conflict,
 )
+from app.services.gantt_order import lock_gantt_project
 from app.services.notification import NotificationService
 from app.services.task_phase import TaskPhaseService
 from app.services.task_presentation import (
@@ -61,7 +70,6 @@ from app.services.task_presentation import (
 )
 from app.services.task_type import TaskTypeService
 
-AUTO_TASK_CODE_PREFIX = "TASK"
 AUTO_TASK_CODE_RETRY_LIMIT = 5
 TASK_UPDATABLE_FIELDS = {
     "phase_assignment",
@@ -83,6 +91,8 @@ TASK_UPDATABLE_FIELDS = {
     "progress_percent",
     "estimated_minutes",
     "actual_minutes",
+    "planned_minutes",
+    "remaining_minutes",
     "sort_order",
     "tags",
 }
@@ -169,6 +179,8 @@ TASK_CHANGE_LOG_FORMATTER = ChangeLogFormatter(
             "actual_end_date",
             "estimated_minutes",
             "actual_minutes",
+            "planned_minutes",
+            "remaining_minutes",
             "progress_percent",
             "parent_task_id",
             "sort_order",
@@ -294,6 +306,7 @@ class TaskService:
         self._ensure_project_exists(db, project_id)
         self._validate_parent_task(db, project_id, task_in.parent_task_id)
         self._validate_task_state(task_in.status, task_in.progress_percent)
+        self._validate_planned_date_range(task_in.start_date, task_in.due_date)
         if task_in.status == "returned":
             raise BadRequestError(error_messages.TASK_RETURN_CREATE_INVALID)
         TaskTypeService().validate(db, project_id, task_in.task_type)
@@ -318,7 +331,9 @@ class TaskService:
             TaskPhaseService().validate_assignment(
                 db, project_id, task_in.phase_assignment
             )
-            task_code = requested_task_code or self._generate_task_code(db, project_id)
+            task_code = requested_task_code or self._generate_task_code(
+                db, project_id, task_in.task_type
+            )
             normalized = task_in.model_copy(
                 update={
                     **normalized_dates,
@@ -398,6 +413,8 @@ class TaskService:
         assignee_id: int | None = None,
         requirement_id: int | None = None,
         parent_task_id: int | None = None,
+        phase_scope: PhaseScope | None = None,
+        phase_id: int | None = None,
         root_only: bool | None = None,
         start_date_from: date | None = None,
         due_date_to: date | None = None,
@@ -409,13 +426,15 @@ class TaskService:
         q: str | None = None,
     ) -> tuple[list[Task], int]:
         """プロジェクト内タスク一覧を取得する。"""
-        self._ensure_project_exists(db, project_id)
-        if requirement_id is not None:
-            self._ensure_requirement_in_project(db, project_id, requirement_id)
-        if parent_task_id is not None and root_only:
-            raise BadRequestError(error_messages.TASK_PARENT_FILTER_CONFLICT)
-        if parent_task_id is not None:
-            self._validate_parent_task(db, project_id, parent_task_id)
+        self._validate_list_scope(
+            db,
+            project_id,
+            requirement_id,
+            parent_task_id,
+            root_only,
+            phase_scope,
+            phase_id,
+        )
         return self.task_repository.list_paginated(
             db,
             project_id=project_id,
@@ -428,6 +447,8 @@ class TaskService:
             assignee_id=assignee_id,
             requirement_id=requirement_id,
             parent_task_id=parent_task_id,
+            phase_scope=phase_scope,
+            phase_id=phase_id,
             root_only=root_only,
             start_date_from=start_date_from,
             due_date_to=due_date_to,
@@ -438,6 +459,71 @@ class TaskService:
             sort=sort,
             q=q,
         )
+
+    def list_board_column_previews(
+        self, db: Session, project_id: int, query: TaskBoardPreviewQuery
+    ) -> dict[str, tuple[list[Task], int]]:
+        """一覧と同じ案件境界を検証してボードの初回または追加ページを取得する。"""
+        self._validate_list_scope(
+            db,
+            project_id,
+            query.requirement_id,
+            query.parent_task_id,
+            query.root_only,
+            query.phase_scope,
+            query.phase_id,
+        )
+        statuses = [
+            status
+            for status in TASK_STATUS_LABELS
+            if query.statuses is None or status in query.statuses
+        ]
+        filters = query.model_dump(exclude={"page", "fold_completed", "statuses"})
+        if query.page > 1 and query.status is not None:
+            if query.status not in statuses:
+                return {}
+            return {
+                query.status: self.task_repository.list_paginated(
+                    db, project_id=project_id, page=query.page, **filters
+                )
+            }
+        return self.task_repository.list_board_column_previews(
+            db,
+            project_id=project_id,
+            statuses=statuses,
+            fold_completed=query.fold_completed,
+            **filters,
+        )
+
+    def count_board_children(
+        self, db: Session, project_id: int, tasks: list[Task]
+    ) -> dict[int, int]:
+        """ボードに表示する行の、同じ案件内の直接の子件数を返す。"""
+        return self.task_repository.count_children_by_parent(
+            db, project_id, [task.id for task in tasks]
+        )
+
+    def _validate_list_scope(
+        self,
+        db: Session,
+        project_id: int,
+        requirement_id: int | None,
+        parent_task_id: int | None,
+        root_only: bool | None,
+        phase_scope: PhaseScope | None,
+        phase_id: int | None,
+    ) -> None:
+        self._ensure_project_exists(db, project_id)
+        if requirement_id is not None:
+            self._ensure_requirement_in_project(db, project_id, requirement_id)
+        if parent_task_id is not None and root_only:
+            raise BadRequestError(error_messages.TASK_PARENT_FILTER_CONFLICT)
+        if parent_task_id is not None:
+            self._validate_parent_task(db, project_id, parent_task_id)
+        if phase_id is not None:
+            if phase_scope not in (None, "phase"):
+                raise BadRequestError(error_messages.TASK_PHASE_FILTER_CONFLICT)
+            TaskPhaseService().read(db, project_id, phase_id)
 
     def get_task(self, db: Session, task_id: int) -> Task:
         """タスクを取得する。"""
@@ -493,22 +579,31 @@ class TaskService:
         task_in: TaskUpdate,
         actor_id: int | None,
         planning_only: bool,
+        locked_task: Task | None = None,
+        defer_flush: bool = False,
     ) -> Task:
         """共通の排他・履歴・通知を同一transactionで更新する。"""
-        if db.info.get("demo_id") is not None:
-            from app.db.demo_scope import lock_active_demo
-
-            lock_active_demo(db)
-        task = self.get_task(db, task_id)
-        db.refresh(task, with_for_update=True)
-        current = self._build_task_conflict_current(db, task)
+        if locked_task is None:
+            if db.info.get("demo_id") is not None:
+                lock_active_demo(db)
+            if "parent_task_id" in task_in.model_fields_set:
+                # 親変更と並べ替えは先に案件行をロックして直列化する。
+                lock_gantt_project(db, self.get_task(db, task_id).project_id)
+            current_task = self.task_repository.get_by_id(db, task_id, for_update=True)
+            if current_task is None:
+                raise NotFoundError(error_messages.TASK_NOT_FOUND)
+            task = current_task
+        else:
+            task = locked_task
         raise_if_version_conflict(
             current_version=task.version,
             requested_version=task_in.version,
-            current=current,
+            current=lambda: self._build_task_conflict_current(db, task),
         )
         if planning_only:
-            self._validate_planning_update(db, task, task_in)
+            self.validate_task_planning_change(db, task, task_in)
+        else:
+            self._validate_updated_planned_dates(task, task_in)
         if (
             task.task_type == "bug"
             and task_in.task_type is not None
@@ -603,8 +698,11 @@ class TaskService:
                 task_in=normalized,
                 actor_id=actor_id,
                 commit=False,
+                defer_flush=defer_flush,
             )
         except IntegrityError as exc:
+            if db.in_nested_transaction():
+                raise
             raise_duplicate_after_rollback(
                 db,
                 error_messages.TASK_CODE_ALREADY_EXISTS,
@@ -661,9 +759,77 @@ class TaskService:
                 project_id=task.project_id,
                 resource_id=task.id,
                 metadata={"updated_fields": updated_fields},
+                commit=False,
+                defer_flush=defer_flush,
             )
-        db.commit()
+        if locked_task is None:
+            if "estimated_minutes" in updated_fields:
+                append_legacy_estimate(db, task, actor_id, task_in.change_reason)
+            db.commit()
         return task
+
+    def update_locked_task(
+        self,
+        db: Session,
+        task: Task,
+        data: TaskUpdate,
+        actor_id: int,
+        *,
+        planning_only: bool = False,
+        defer_flush: bool = False,
+    ) -> Task:
+        """既にロックしたタスクを更新し、見積履歴とcommitを呼び出し元に委ねる。"""
+        return self._update_task(
+            db,
+            task_id=task.id,
+            task_in=data,
+            actor_id=actor_id,
+            planning_only=planning_only,
+            locked_task=task,
+            defer_flush=defer_flush,
+        )
+
+    def bulk_update_tasks(
+        self, db: Session, project_id: int, data: TaskBulkUpdate, actor_id: int
+    ) -> tuple[list[Task], list[TaskBulkUpdateFailure]]:
+        """未保存の行を切り離し、確定できる更新をトランザクションにまとめる。"""
+        if db.info.get("demo_id") is not None:
+            lock_active_demo(db)
+        tasks = {
+            task.id: task
+            for task in self.task_repository.lock_project_tasks(
+                db, project_id, [target.id for target in data.tasks]
+            )
+        }
+        changes = data.changes.model_dump(exclude_unset=True)
+        saved: list[Task] = []
+        failed: list[TaskBulkUpdateFailure] = []
+        for target in data.tasks:
+            task = tasks.get(target.id)
+            try:
+                if task is None:
+                    raise NotFoundError(error_messages.TASK_NOT_FOUND)
+                update = TaskUpdate(version=target.version, **changes)
+                if update.status == "returned" and task.status == "returned":
+                    update.change_reason = None
+                with db.begin_nested():
+                    self.update_locked_task(db, task, update, actor_id)
+                saved.append(task)
+            except AppError as exc:
+                failed.append(
+                    TaskBulkUpdateFailure(
+                        id=target.id, code=exc.code, message=exc.message
+                    )
+                )
+            except IntegrityError:
+                failed.append(
+                    TaskBulkUpdateFailure(
+                        id=target.id,
+                        code=BadRequestError.code,
+                        message=BadRequestError.message,
+                    )
+                )
+        return saved, failed
 
     def delete_task(self, db: Session, *, task_id: int, actor_id: int | None) -> None:
         """タスクを論理削除する。"""
@@ -828,7 +994,7 @@ class TaskService:
         end_date: date | None = None,
         requirement_id: int | None = None,
         assignee_id: int | None = None,
-    ) -> tuple[list[Task], list[TaskDependency], list[Milestone]]:
+    ) -> tuple[list[Task], list[TaskDependency], list[Milestone], set[int]]:
         """ガントチャート用データを取得する。"""
         self._ensure_project_exists(db, project_id)
         tasks = self.task_repository.list_for_gantt(
@@ -839,7 +1005,20 @@ class TaskService:
             requirement_id=requirement_id,
             assignee_id=assignee_id,
         )
-        dependencies = self.dependency_repository.list_by_project(db, project_id)
+        dependencies, blocked_task_ids = self.dependency_repository.list_for_gantt(
+            db, project_id
+        )
+        milestones = self.milestone_repository.list_by_project(db, project_id)
+        return tasks, dependencies, milestones, blocked_task_ids
+
+    def get_gantt_workbook(
+        self, db: Session, project_id: int, task_ids: set[int] | None
+    ) -> tuple[list[GanttWorkbookTask], list[TaskDependency], list[Milestone]]:
+        self._ensure_project_exists(db, project_id)
+        tasks = self.task_repository.list_for_gantt_workbook(db, project_id, task_ids)
+        if task_ids is not None and len(tasks) != len(task_ids):
+            raise NotFoundError()
+        dependencies, _ = self.dependency_repository.list_for_gantt(db, project_id)
         milestones = self.milestone_repository.list_by_project(db, project_id)
         return tasks, dependencies, milestones
 
@@ -929,6 +1108,8 @@ class TaskService:
             "progress_percent": task.progress_percent,
             "estimated_minutes": task.estimated_minutes,
             "actual_minutes": task.actual_minutes,
+            "planned_minutes": task.planned_minutes,
+            "remaining_minutes": task.remaining_minutes,
             "sort_order": task.sort_order,
             "tags": task.tags,
             "id": task.id,
@@ -1050,40 +1231,25 @@ class TaskService:
         stripped = task_code.strip()
         return stripped or None
 
-    def _generate_task_code(self, db: Session, project_id: int) -> str:
-        """プロジェクト単位のタスクコードを採番する。
-
-        Args:
-            db: DBセッション。
-            project_id: 採番対象プロジェクトID。
-
-        Returns:
-            `TASK-001` 形式のタスクコード。
-        """
-        next_number = self.task_repository.get_max_auto_task_number(db, project_id) + 1
-        return f"{AUTO_TASK_CODE_PREFIX}-{next_number:03d}"
+    def _generate_task_code(self, db: Session, project_id: int, task_type: str) -> str:
+        """起票時の種別で接頭辞を選び、案件内の連番を割り当てる。"""
+        prefix = TASK_CODE_PREFIX_BY_TYPE.get(task_type, DEFAULT_TASK_CODE_PREFIX)
+        next_number = self.task_repository.get_next_auto_task_number(
+            db, project_id, prefix
+        )
+        return f"{prefix}-{next_number}"
 
     def _validate_task_state(self, status: str, progress_percent: int) -> None:
         """タスク状態と進捗率の整合性を検証する。"""
         if status == "done" and progress_percent != 100:
             raise BadRequestError(error_messages.TASK_DONE_PROGRESS_INVALID)
 
-    def _validate_planning_update(
+    def validate_task_planning_change(
         self, db: Session, task: Task, task_in: TaskUpdate
     ) -> None:
         """変更後の予定日と、新しく選択された担当だけを検証する。"""
         fields = task_in.model_fields_set
-        if fields & {"start_date", "due_date"}:
-            start_date = (
-                task_in.start_date if "start_date" in fields else task.start_date
-            )
-            due_date = task_in.due_date if "due_date" in fields else task.due_date
-            if (
-                start_date is not None
-                and due_date is not None
-                and start_date > due_date
-            ):
-                raise BadRequestError(error_messages.TASK_PLANNING_DATES_INVALID)
+        self._validate_updated_planned_dates(task, task_in)
         if (
             "assignee_id" in fields
             and task_in.assignee_id is not None
@@ -1093,6 +1259,21 @@ class TaskService:
             )
         ):
             raise BadRequestError(error_messages.TASK_PLANNING_ASSIGNEE_INVALID)
+
+    def _validate_updated_planned_dates(self, task: Task, task_in: TaskUpdate) -> None:
+        fields = task_in.model_fields_set
+        if fields & {"start_date", "due_date"}:
+            self._validate_planned_date_range(
+                task_in.start_date if "start_date" in fields else task.start_date,
+                task_in.due_date if "due_date" in fields else task.due_date,
+            )
+
+    @staticmethod
+    def _validate_planned_date_range(
+        start_date: date | None, due_date: date | None
+    ) -> None:
+        if start_date is not None and due_date is not None and start_date > due_date:
+            raise BadRequestError(error_messages.TASK_PLANNING_DATES_INVALID)
 
     def _normalize_task_dates(
         self,
@@ -1150,6 +1331,8 @@ class TaskService:
             "progress_percent": task.progress_percent,
             "estimated_minutes": task.estimated_minutes,
             "actual_minutes": task.actual_minutes,
+            "planned_minutes": task.planned_minutes,
+            "remaining_minutes": task.remaining_minutes,
             "sort_order": task.sort_order,
             "tags": task.tags,
         }
@@ -1195,6 +1378,7 @@ class TaskService:
             new_value=change_log_entry.new_value,
             reason=reason,
             changed_by=actor_id,
+            commit=False,
         )
 
     def _record_change(
@@ -1210,6 +1394,7 @@ class TaskService:
         new_value: dict | None = None,
         reason: str | None = None,
         changed_by: int | None = None,
+        commit: bool = True,
     ) -> None:
         """タスク変更履歴を記録する。"""
         self.change_log_repository.create(
@@ -1223,6 +1408,7 @@ class TaskService:
             new_value=new_value,
             reason=reason,
             changed_by=changed_by,
+            commit=commit,
         )
 
     def _record_audit(
@@ -1234,6 +1420,8 @@ class TaskService:
         project_id: int,
         resource_id: int,
         metadata: dict[str, Any],
+        commit: bool = True,
+        defer_flush: bool = False,
     ) -> None:
         """タスク操作の監査ログを記録する。"""
         self.audit_log_service.record(
@@ -1244,4 +1432,6 @@ class TaskService:
             resource_type="task",
             resource_id=resource_id,
             metadata=metadata,
+            commit=commit,
+            defer_flush=defer_flush,
         )

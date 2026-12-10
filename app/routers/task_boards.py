@@ -19,11 +19,34 @@ from app.schemas.task import (
     BoardCreate,
     BoardRead,
     BoardUpdate,
+    TaskBoardPlacement,
     TaskMoveRequest,
     TaskRead,
 )
 
 router = APIRouter(tags=["tasks"])
+
+
+@router.post(
+    "/projects/{project_id}/tasks/{task_id}/board-placement", response_model=TaskRead
+)
+def place_task_on_board(
+    project_id: int,
+    task_id: int,
+    placement: TaskBoardPlacement,
+    current_user: User = Depends(require_project_permission("task:update")),
+    db: Session = Depends(get_db),
+) -> TaskRead:
+    """列と送り先のカードを指定して並べ替える。"""
+    task = task_board_service.place_task(
+        db, project_id, task_id, placement, current_user.id, task_service
+    )
+    return task_presenter.build_task_response(
+        task,
+        presentation_data=task_presentation_data_service.get_task_presentation_data(
+            db, [task]
+        ),
+    )
 
 
 @router.get("/projects/{project_id}/boards", response_model=list[BoardRead])

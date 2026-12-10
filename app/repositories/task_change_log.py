@@ -1,6 +1,5 @@
 """タスク管理Repositoryを定義するモジュール。"""
 
-
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -26,6 +25,7 @@ class TaskChangeLogRepository:
         new_value: dict | None = None,
         reason: str | None = None,
         changed_by: int | None = None,
+        commit: bool = True,
     ) -> TaskChangeLog:
         """タスク変更履歴を作成する。"""
         change_log = TaskChangeLog(
@@ -40,8 +40,9 @@ class TaskChangeLogRepository:
             changed_by=changed_by,
         )
         db.add(change_log)
-        db.commit()
-        db.refresh(change_log)
+        if commit:
+            db.commit()
+            db.refresh(change_log)
         return change_log
 
     def list_by_task(
