@@ -67,7 +67,7 @@ class CommentImageService:
     ) -> FileUploadPlan:
         self.validate_metadata(data.filename, data.content_type, data.byte_size)
         self.prune_expired_drafts(db, project_id, actor_id)
-        return FileUploadService(self.storage.for_demo(db)).plan(
+        return FileUploadService(self.storage.for_session(db)).plan(
             data, user_id=actor_id, scope=f"comment-image:{project_id}:{kind}"
         )
 
@@ -79,7 +79,7 @@ class CommentImageService:
         token: str,
         actor_id: int,
     ) -> CommentImage:
-        storage = self.storage.for_demo(db)
+        storage = self.storage.for_session(db)
         uploads = FileUploadService(storage)
         image_id, data, pending_key = uploads.verify(
             token, user_id=actor_id, scope=f"comment-image:{project_id}:{kind}"
@@ -126,7 +126,7 @@ class CommentImageService:
         image_id: UUID | None = None,
     ) -> CommentImage:
         self.validate_metadata(filename, content_type, len(content))
-        storage = self.storage.for_demo(db)
+        storage = self.storage.for_session(db)
         name = self.validate_content(storage, filename, content_type, content)
         image_id = image_id or uuid4()
         key = storage.object_key(
@@ -200,7 +200,7 @@ class CommentImageService:
         return row
 
     def content(self, db: Session, image: CommentImage) -> bytes:
-        return self.storage.for_demo(db).read_uploaded_object(
+        return self.storage.for_session(db).read_uploaded_object(
             key=image.storage_key,
             content_type=image.content_type,
             byte_size=image.byte_size,
@@ -222,7 +222,7 @@ class CommentImageService:
         )
         if row is None:
             raise NotFoundError()
-        self.storage.for_demo(db).delete_object(row.storage_key)
+        self.storage.for_session(db).delete_object(row.storage_key)
         db.delete(row)
         db.commit()
 
@@ -242,7 +242,7 @@ class CommentImageService:
         ).all()
         if not rows:
             return
-        storage = self.storage.for_demo(db)
+        storage = self.storage.for_session(db)
         for row in rows:
             try:
                 storage.delete_object(row.storage_key)

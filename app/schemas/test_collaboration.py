@@ -132,6 +132,7 @@ class TestExecutionRead(BaseModel):
     source: dict
     executed_by: int | None
     executed_by_name: str | None
+    executed_by_avatar_url: str | None = None
     executed_at: datetime
     evidence_count: int
 

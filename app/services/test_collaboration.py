@@ -411,7 +411,7 @@ class TestCollaborationService:
                 db, list({row.author_id for row in comments})
             )
         }
-        storage = StorageService().for_demo(db)
+        storage = StorageService().for_session(db)
         return [self._comment_read(db, row, authors, storage) for row in comments]
 
     def create_comment(
@@ -487,7 +487,7 @@ class TestCollaborationService:
             db,
             comment,
             {user.id: user for user in UserRepository().list_by_ids(db, [actor_id])},
-            StorageService().for_demo(db),
+            StorageService().for_session(db),
         )
 
     def update_comment(
@@ -522,7 +522,7 @@ class TestCollaborationService:
                     user.id: user
                     for user in UserRepository().list_by_ids(db, [comment.author_id])
                 },
-                StorageService().for_demo(db),
+                StorageService().for_session(db),
             ).model_dump(mode="json"),
         )
         before = {
@@ -590,5 +590,5 @@ class TestCollaborationService:
                 user.id: user
                 for user in UserRepository().list_by_ids(db, [comment.author_id])
             },
-            StorageService().for_demo(db),
+            StorageService().for_session(db),
         )
