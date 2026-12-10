@@ -1,10 +1,16 @@
 """工程管理操作の版・認可・原子性を確認する。"""
 
+from datetime import UTC, datetime
 from io import BytesIO
 from time import time
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from app.models.task import Task
+from sqlalchemy import event
+
+from app.models.audit_log import AuditLog
+from app.models.task import Task, TaskChangeLog
+from app.models.task_phase import ProjectPhase
 from app.models.user import UserType
 from tests.helpers.auth import authorize_as
 
@@ -88,14 +94,23 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
 ):
     actor, project = create_test_user(), create_test_project()
     assign_project_role(user=actor, project=project, role_key="project_admin")
+    title = '=WEBSERVICE("https://example.test") & <予定>\x01 🗓'
+    phase = ProjectPhase(
+        project_id=project.id, name="旧工程", archived_at=datetime.now(UTC)
+    )
+    db.add(phase)
+    db.flush()
     tasks = [
         Task(
             project_id=project.id,
             task_code=f"PLAN-{i}",
-            title='=WEBSERVICE("https://example.test")',
+            title=title,
+            description="既存ガントのタスク本文",
         )
         for i in range(3)
     ]
+    tasks[0].phase_scope = "phase"
+    tasks[0].phase_id = phase.id
     db.add_all(tasks)
     db.commit()
     ids = [task.id for task in tasks]
@@ -152,6 +167,30 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
         item["estimated_minutes"] == 0 and item["actual_start_date"] is None
         for item in result.json()
     )
+    for saved in result.json():
+        read_back = client.get(f"/tasks/{saved['id']}").json()
+        assert read_back["updated_at"] == saved["updated_at"]
+        assert read_back["version"] == saved["version"]
+    audit = (
+        db.query(AuditLog)
+        .filter_by(
+            project_id=project.id, actor_user_id=actor.id, event_type="task.updated"
+        )
+        .all()
+    )
+    grouped = [
+        row for row in audit if "start_date" in row.extra_metadata["updated_fields"]
+    ]
+    assert {row.resource_id for row in grouped} == set(ids[:2])
+    assert len({row.request_id for row in grouped}) == 1
+    assert len(grouped) == 2
+    history = db.query(TaskChangeLog).filter_by(project_id=project.id).all()
+    assert {
+        row.target_id
+        for row in history
+        if row.new_value
+        and row.new_value.get("snapshot", {}).get("start_date") == "2028-02-29"
+    } == set(ids[:2])
     assert (
         client.patch(root + "/planning", json={**body, "preview": token}).status_code
         == 409
@@ -169,13 +208,35 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
         ).status_code
         == 403
     )
-    response = client.post(root + "/export", json={**export, "audience": "internal"})
+    statements = []
+
+    def track_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    bind = db.get_bind()
+    event.listen(bind, "before_cursor_execute", track_statement)
+    try:
+        response = client.post(
+            root + "/export", json={**export, "audience": "internal"}
+        )
+    finally:
+        event.remove(bind, "before_cursor_execute", track_statement)
     assert response.status_code == 200, response.text
+    assert any("task_gantt_orders" in statement for statement in statements)
+    assert all("tasks.description" not in statement for statement in statements)
+    assert {task["description"] for task in client.get(root).json()["tasks"]} == {
+        "既存ガントのタスク本文"
+    }
     with ZipFile(BytesIO(response.content)) as workbook:
         assert sum("/worksheets/sheet" in path for path in workbook.namelist()) == 4
         assert not any("external" in path for path in workbook.namelist())
         grid = workbook.read("xl/worksheets/sheet1.xml")
         assert b"=WEBSERVICE" in grid and b"inlineStr" in grid
         assert b"<f" not in grid and b"hyperlink" not in grid
+        assert b"&amp; &lt;" in grid
+        cells = ElementTree.fromstring(grid).findall(".//{*}t")
+        assert sum(cell.text == title.replace("\x01", "") for cell in cells) == 2
+        wbs = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+        assert sum(cell.text == "旧工程" for cell in wbs.findall(".//{*}t")) == 1
         assert b' r="H4" s="1"' in grid
         assert b"PLAN-2" not in grid

@@ -109,7 +109,12 @@ def update_gantt_planning(
             updates[task.id].model_dump(exclude={"task_id"}, exclude_unset=True)
         )
         estimated = task.estimated_minutes
-        task_service.update_locked_task(db, task, update, actor_id, planning_only=True)
+        task_service.update_locked_task(
+            db, task, update, actor_id, planning_only=True, defer_flush=True
+        )
         if task.estimated_minutes != estimated:
             append_legacy_estimate(db, task, actor_id, update.change_reason)
+    # 所属検証、タスク変更、履歴、監査を同じflushとトランザクションで確定する。
+    db.flush()
+    task_service.task_repository.refresh_planning_batch(db, list(updates))
     return tasks

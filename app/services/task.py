@@ -32,7 +32,7 @@ from app.repositories.task_change_log import TaskChangeLogRepository
 from app.repositories.task_comment import TaskCommentRepository
 from app.repositories.task_dependency import TaskDependencyRepository
 from app.repositories.task_estimate import append_legacy_estimate
-from app.repositories.task_item import TaskRepository
+from app.repositories.task_item import GanttWorkbookTask, TaskRepository
 from app.repositories.task_milestone import MilestoneRepository
 from app.repositories.task_requirement import (
     RequirementTaskRelationRepository,
@@ -306,6 +306,7 @@ class TaskService:
         self._ensure_project_exists(db, project_id)
         self._validate_parent_task(db, project_id, task_in.parent_task_id)
         self._validate_task_state(task_in.status, task_in.progress_percent)
+        self._validate_planned_date_range(task_in.start_date, task_in.due_date)
         if task_in.status == "returned":
             raise BadRequestError(error_messages.TASK_RETURN_CREATE_INVALID)
         TaskTypeService().validate(db, project_id, task_in.task_type)
@@ -579,6 +580,7 @@ class TaskService:
         actor_id: int | None,
         planning_only: bool,
         locked_task: Task | None = None,
+        defer_flush: bool = False,
     ) -> Task:
         """共通の排他・履歴・通知を同一transactionで更新する。"""
         if locked_task is None:
@@ -600,6 +602,8 @@ class TaskService:
         )
         if planning_only:
             self.validate_task_planning_change(db, task, task_in)
+        else:
+            self._validate_updated_planned_dates(task, task_in)
         if (
             task.task_type == "bug"
             and task_in.task_type is not None
@@ -694,6 +698,7 @@ class TaskService:
                 task_in=normalized,
                 actor_id=actor_id,
                 commit=False,
+                defer_flush=defer_flush,
             )
         except IntegrityError as exc:
             if db.in_nested_transaction():
@@ -755,6 +760,7 @@ class TaskService:
                 resource_id=task.id,
                 metadata={"updated_fields": updated_fields},
                 commit=False,
+                defer_flush=defer_flush,
             )
         if locked_task is None:
             if "estimated_minutes" in updated_fields:
@@ -770,6 +776,7 @@ class TaskService:
         actor_id: int,
         *,
         planning_only: bool = False,
+        defer_flush: bool = False,
     ) -> Task:
         """既にロックしたタスクを更新し、見積履歴とcommitを呼び出し元に委ねる。"""
         return self._update_task(
@@ -779,6 +786,7 @@ class TaskService:
             actor_id=actor_id,
             planning_only=planning_only,
             locked_task=task,
+            defer_flush=defer_flush,
         )
 
     def bulk_update_tasks(
@@ -986,7 +994,7 @@ class TaskService:
         end_date: date | None = None,
         requirement_id: int | None = None,
         assignee_id: int | None = None,
-    ) -> tuple[list[Task], list[TaskDependency], list[Milestone]]:
+    ) -> tuple[list[Task], list[TaskDependency], list[Milestone], set[int]]:
         """ガントチャート用データを取得する。"""
         self._ensure_project_exists(db, project_id)
         tasks = self.task_repository.list_for_gantt(
@@ -997,7 +1005,20 @@ class TaskService:
             requirement_id=requirement_id,
             assignee_id=assignee_id,
         )
-        dependencies = self.dependency_repository.list_by_project(db, project_id)
+        dependencies, blocked_task_ids = self.dependency_repository.list_for_gantt(
+            db, project_id
+        )
+        milestones = self.milestone_repository.list_by_project(db, project_id)
+        return tasks, dependencies, milestones, blocked_task_ids
+
+    def get_gantt_workbook(
+        self, db: Session, project_id: int, task_ids: set[int] | None
+    ) -> tuple[list[GanttWorkbookTask], list[TaskDependency], list[Milestone]]:
+        self._ensure_project_exists(db, project_id)
+        tasks = self.task_repository.list_for_gantt_workbook(db, project_id, task_ids)
+        if task_ids is not None and len(tasks) != len(task_ids):
+            raise NotFoundError()
+        dependencies, _ = self.dependency_repository.list_for_gantt(db, project_id)
         milestones = self.milestone_repository.list_by_project(db, project_id)
         return tasks, dependencies, milestones
 
@@ -1228,17 +1249,7 @@ class TaskService:
     ) -> None:
         """変更後の予定日と、新しく選択された担当だけを検証する。"""
         fields = task_in.model_fields_set
-        if fields & {"start_date", "due_date"}:
-            start_date = (
-                task_in.start_date if "start_date" in fields else task.start_date
-            )
-            due_date = task_in.due_date if "due_date" in fields else task.due_date
-            if (
-                start_date is not None
-                and due_date is not None
-                and start_date > due_date
-            ):
-                raise BadRequestError(error_messages.TASK_PLANNING_DATES_INVALID)
+        self._validate_updated_planned_dates(task, task_in)
         if (
             "assignee_id" in fields
             and task_in.assignee_id is not None
@@ -1248,6 +1259,21 @@ class TaskService:
             )
         ):
             raise BadRequestError(error_messages.TASK_PLANNING_ASSIGNEE_INVALID)
+
+    def _validate_updated_planned_dates(self, task: Task, task_in: TaskUpdate) -> None:
+        fields = task_in.model_fields_set
+        if fields & {"start_date", "due_date"}:
+            self._validate_planned_date_range(
+                task_in.start_date if "start_date" in fields else task.start_date,
+                task_in.due_date if "due_date" in fields else task.due_date,
+            )
+
+    @staticmethod
+    def _validate_planned_date_range(
+        start_date: date | None, due_date: date | None
+    ) -> None:
+        if start_date is not None and due_date is not None and start_date > due_date:
+            raise BadRequestError(error_messages.TASK_PLANNING_DATES_INVALID)
 
     def _normalize_task_dates(
         self,
@@ -1395,6 +1421,7 @@ class TaskService:
         resource_id: int,
         metadata: dict[str, Any],
         commit: bool = True,
+        defer_flush: bool = False,
     ) -> None:
         """タスク操作の監査ログを記録する。"""
         self.audit_log_service.record(
@@ -1406,4 +1433,5 @@ class TaskService:
             resource_id=resource_id,
             metadata=metadata,
             commit=commit,
+            defer_flush=defer_flush,
         )

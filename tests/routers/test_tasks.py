@@ -702,6 +702,7 @@ def test_board_placement_splits_tied_ranks_and_preserves_other_columns(
 
 def test_gantt_returns_tasks_dependencies_and_milestones(
     client: TestClient,
+    db: Session,
     create_test_user: Callable[..., User],
     create_test_project: Callable[..., Project],
     assign_project_role: Callable[..., ProjectMember],
@@ -712,6 +713,9 @@ def test_gantt_returns_tasks_dependencies_and_milestones(
     project = create_test_project(project_code="GANTT", name="Gantt")
     first = create_test_task(project=project, task_code="TASK-G1")
     second = create_test_task(project=project, task_code="TASK-G2")
+    first.due_date = date(2026, 9, 29)
+    second.start_date = date(2026, 9, 30)
+    db.commit()
     assign_project_role(user=user, project=project, role_key="manager")
     authorize_as(client, user)
     client.post(
@@ -738,6 +742,17 @@ def test_gantt_returns_tasks_dependencies_and_milestones(
     assert len(response.json()["tasks"]) == 2
     assert len(response.json()["dependencies"]) == 1
     assert response.json()["milestones"][0]["title"] == "MVP Release"
+    query = f"/projects/{project.id}/gantt?start_date=2026-09-30"
+    visible = client.get(query).json()
+    assert [item["id"] for item in visible["tasks"]] == [second.id]
+    assert visible["tasks"][0]["is_blocked"] is True
+    assert len(visible["dependencies"]) == 1
+    completed = client.patch(
+        f"/tasks/{first.id}",
+        json={"version": first.version, "status": "done", "progress_percent": 100},
+    )
+    assert completed.status_code == 200, completed.text
+    assert client.get(query).json()["tasks"][0]["is_blocked"] is False
 
 
 def test_task_comments_lifecycle(

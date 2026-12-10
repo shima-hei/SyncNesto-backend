@@ -78,6 +78,7 @@ class AuditLogService:
         resource_id: int | None = None,
         metadata: dict[str, Any] | None = None,
         commit: bool = True,
+        defer_flush: bool = False,
     ) -> None:
         """監査ログを記録する。
 
@@ -120,6 +121,7 @@ class AuditLogService:
                     }
                 ),
                 commit=commit,
+                defer_flush=defer_flush,
             )
         except Exception:
             if not commit:

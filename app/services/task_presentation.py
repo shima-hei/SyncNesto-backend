@@ -49,6 +49,7 @@ class TaskPresentationDataService:
         *,
         child_counts: dict[int, int] | None = None,
         complete_project_task_set: bool = False,
+        blocked_task_ids: set[int] | None = None,
     ) -> TaskPresentationData:
         """タスクレスポンス整形に必要な表示補助データを取得する。
 
@@ -57,6 +58,7 @@ class TaskPresentationDataService:
             tasks: レスポンスへ変換するタスク一覧。
             child_counts: 呼び出し元が取得済みの直接の子件数。
             complete_project_task_set: 単一案件の未削除タスクを全件取得済み。
+            blocked_task_ids: 呼び出し元が依存一覧と一緒に取得済みのID。
 
         Returns:
             タスクレスポンス整形に必要な表示補助データ。
@@ -68,7 +70,8 @@ class TaskPresentationDataService:
                 task_ids,
             )
         )
-        blocked_task_ids = self.dependency_repository.blocked_task_ids(db, task_ids)
+        if blocked_task_ids is None:
+            blocked_task_ids = self.dependency_repository.blocked_task_ids(db, task_ids)
         parent_ids = sorted(
             {task.parent_task_id for task in tasks if task.parent_task_id is not None}
         )

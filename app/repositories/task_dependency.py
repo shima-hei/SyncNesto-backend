@@ -1,7 +1,7 @@
 """タスク管理Repositoryを定義するモジュール。"""
 
-from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, or_
+from sqlalchemy.orm import Session, aliased
 
 from app.models.task import (
     Task,
@@ -76,14 +76,30 @@ class TaskDependencyRepository:
             .all()
         )
 
-    def list_by_project(self, db: Session, project_id: int) -> list[TaskDependency]:
-        """プロジェクト内タスクの依存関係一覧を取得する。"""
-        return (
-            db.query(TaskDependency)
+    def list_for_gantt(
+        self, db: Session, project_id: int
+    ) -> tuple[list[TaskDependency], set[int]]:
+        """依存関係と未完了の先行タスクを持つIDを同じSELECTで取得する。"""
+        predecessor = aliased(Task)
+        rows = (
+            db.query(TaskDependency, predecessor.id)
             .join(Task, TaskDependency.successor_task_id == Task.id)
+            .outerjoin(
+                predecessor,
+                and_(
+                    predecessor.id == TaskDependency.predecessor_task_id,
+                    predecessor.deleted_at.is_(None),
+                    predecessor.status != "done",
+                    TaskDependency.dependency_type == "finish_to_start",
+                ),
+            )
             .filter(Task.project_id == project_id, Task.deleted_at.is_(None))
             .order_by(TaskDependency.id)
             .all()
+        )
+        return (
+            [edge for edge, _ in rows],
+            {edge.successor_task_id for edge, blocker in rows if blocker is not None},
         )
 
     def list_successors(self, db: Session, task_id: int) -> list[TaskDependency]:
