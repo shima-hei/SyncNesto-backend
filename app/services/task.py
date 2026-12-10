@@ -994,6 +994,7 @@ class TaskService:
         end_date: date | None = None,
         requirement_id: int | None = None,
         assignee_id: int | None = None,
+        include_description: bool = True,
     ) -> tuple[list[Task], list[TaskDependency], list[Milestone], set[int]]:
         """ガントチャート用データを取得する。"""
         self._ensure_project_exists(db, project_id)
@@ -1004,6 +1005,7 @@ class TaskService:
             end_date=end_date,
             requirement_id=requirement_id,
             assignee_id=assignee_id,
+            include_description=include_description,
         )
         dependencies, blocked_task_ids = self.dependency_repository.list_for_gantt(
             db, project_id

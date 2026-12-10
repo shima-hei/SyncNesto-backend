@@ -4,6 +4,8 @@ from io import BytesIO
 from time import time
 from zipfile import ZipFile
 
+from sqlalchemy import event
+
 from app.models.audit_log import AuditLog
 from app.models.task import Task, TaskChangeLog
 from app.models.user import UserType
@@ -94,6 +96,7 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
             project_id=project.id,
             task_code=f"PLAN-{i}",
             title='=WEBSERVICE("https://example.test")',
+            description="既存ガントのタスク本文",
         )
         for i in range(3)
     ]
@@ -194,8 +197,25 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
         ).status_code
         == 403
     )
-    response = client.post(root + "/export", json={**export, "audience": "internal"})
+    statements = []
+
+    def track_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    bind = db.get_bind()
+    event.listen(bind, "before_cursor_execute", track_statement)
+    try:
+        response = client.post(
+            root + "/export", json={**export, "audience": "internal"}
+        )
+    finally:
+        event.remove(bind, "before_cursor_execute", track_statement)
     assert response.status_code == 200, response.text
+    assert any("task_gantt_orders" in statement for statement in statements)
+    assert all("tasks.description" not in statement for statement in statements)
+    assert {task["description"] for task in client.get(root).json()["tasks"]} == {
+        "既存ガントのタスク本文"
+    }
     with ZipFile(BytesIO(response.content)) as workbook:
         assert sum("/worksheets/sheet" in path for path in workbook.namelist()) == 4
         assert not any("external" in path for path in workbook.namelist())

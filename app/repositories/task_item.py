@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime
 from typing import Any
 
 from sqlalchemy import case, delete, func, or_, select, text, update
-from sqlalchemy.orm import Session, aliased, load_only
+from sqlalchemy.orm import Session, aliased, defer, load_only
 
 from app.models.task import (
     RequirementTaskRelation,
@@ -443,12 +443,15 @@ class TaskRepository:
         end_date: date | None = None,
         requirement_id: int | None = None,
         assignee_id: int | None = None,
+        include_description: bool = True,
     ) -> list[Task]:
         """ガントチャート用タスク一覧を取得する。"""
         query = db.query(Task).filter(
             Task.project_id == project_id,
             Task.deleted_at.is_(None),
         )
+        if not include_description:
+            query = query.options(defer(Task.description, raiseload=True))
         if requirement_id is not None:
             query = query.join(
                 RequirementTaskRelation,
