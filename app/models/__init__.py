@@ -67,6 +67,11 @@ from app.models.notification_email import (
 )
 from app.models.project import Project, ProjectMember
 from app.models.project_goal_source_event import ProjectGoalSourceEvent
+from app.models.project_schedule import (
+    ProjectCalendarEvent,
+    ProjectScheduleAssumption,
+    ProjectScheduleAssumptionTask,
+)
 from app.models.rbac import Permission, Role, RolePermission, UserRole
 from app.models.request_limit import RequestLimit
 from app.models.requirement import (
@@ -148,6 +153,9 @@ from app.models.verification_evidence import (
 from app.models.verification_verdict import VerificationEvent, VerificationRequest
 
 __all__ = [
+    "ProjectCalendarEvent",
+    "ProjectScheduleAssumption",
+    "ProjectScheduleAssumptionTask",
     "ProjectTaskType",
     "VerificationEvent",
     "VerificationRequest",
