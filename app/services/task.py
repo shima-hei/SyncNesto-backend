@@ -32,7 +32,7 @@ from app.repositories.task_change_log import TaskChangeLogRepository
 from app.repositories.task_comment import TaskCommentRepository
 from app.repositories.task_dependency import TaskDependencyRepository
 from app.repositories.task_estimate import append_legacy_estimate
-from app.repositories.task_item import TaskRepository
+from app.repositories.task_item import GanttWorkbookTask, TaskRepository
 from app.repositories.task_milestone import MilestoneRepository
 from app.repositories.task_requirement import (
     RequirementTaskRelationRepository,
@@ -994,7 +994,6 @@ class TaskService:
         end_date: date | None = None,
         requirement_id: int | None = None,
         assignee_id: int | None = None,
-        include_description: bool = True,
     ) -> tuple[list[Task], list[TaskDependency], list[Milestone], set[int]]:
         """ガントチャート用データを取得する。"""
         self._ensure_project_exists(db, project_id)
@@ -1005,13 +1004,23 @@ class TaskService:
             end_date=end_date,
             requirement_id=requirement_id,
             assignee_id=assignee_id,
-            include_description=include_description,
         )
         dependencies, blocked_task_ids = self.dependency_repository.list_for_gantt(
             db, project_id
         )
         milestones = self.milestone_repository.list_by_project(db, project_id)
         return tasks, dependencies, milestones, blocked_task_ids
+
+    def get_gantt_workbook(
+        self, db: Session, project_id: int, task_ids: set[int] | None
+    ) -> tuple[list[GanttWorkbookTask], list[TaskDependency], list[Milestone]]:
+        self._ensure_project_exists(db, project_id)
+        tasks = self.task_repository.list_for_gantt_workbook(db, project_id, task_ids)
+        if task_ids is not None and len(tasks) != len(task_ids):
+            raise NotFoundError()
+        dependencies, _ = self.dependency_repository.list_for_gantt(db, project_id)
+        milestones = self.milestone_repository.list_by_project(db, project_id)
+        return tasks, dependencies, milestones
 
     def ensure_user_can_access_task(
         self,

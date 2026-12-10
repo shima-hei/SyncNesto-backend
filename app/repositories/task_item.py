@@ -1,21 +1,39 @@
 """タスク管理Repositoryを定義するモジュール。"""
 
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import case, delete, func, or_, select, text, update
-from sqlalchemy.orm import Session, aliased, defer, load_only
+from sqlalchemy.orm import Session, aliased, load_only
 
 from app.models.task import (
     RequirementTaskRelation,
     Task,
     TaskGanttOrder,
 )
+from app.models.task_phase import ProjectPhase
 from app.schemas.task import (
     TaskCreate,
     TaskUpdate,
 )
 from app.schemas.task_phase import PhaseScope
+
+
+class GanttWorkbookTask(NamedTuple):
+    id: int
+    parent_task_id: int | None
+    task_code: str
+    title: str
+    start_date: date | None
+    due_date: date | None
+    status: str
+    assignee_id: int | None
+    estimated_minutes: int | None
+    planned_minutes: int | None
+    actual_minutes: int | None
+    remaining_minutes: int | None
+    version: int
+    phase_name: str | None
 
 
 class TaskRepository:
@@ -443,15 +461,12 @@ class TaskRepository:
         end_date: date | None = None,
         requirement_id: int | None = None,
         assignee_id: int | None = None,
-        include_description: bool = True,
     ) -> list[Task]:
         """ガントチャート用タスク一覧を取得する。"""
         query = db.query(Task).filter(
             Task.project_id == project_id,
             Task.deleted_at.is_(None),
         )
-        if not include_description:
-            query = query.options(defer(Task.description, raiseload=True))
         if requirement_id is not None:
             query = query.join(
                 RequirementTaskRelation,
@@ -472,6 +487,41 @@ class TaskRepository:
             .order_by(*self._gantt_order_by())
             .all()
         )
+
+    def list_for_gantt_workbook(
+        self, db: Session, project_id: int, task_ids: set[int] | None
+    ) -> list[GanttWorkbookTask]:
+        """社内帳票で使う確定値と工程名をガントと同じ順で読む。"""
+        query = (
+            select(
+                Task.id,
+                Task.parent_task_id,
+                Task.task_code,
+                Task.title,
+                Task.start_date,
+                Task.due_date,
+                Task.status,
+                Task.assignee_id,
+                Task.estimated_minutes,
+                Task.planned_minutes,
+                Task.actual_minutes,
+                Task.remaining_minutes,
+                Task.version,
+                ProjectPhase.name,
+            )
+            .select_from(Task)
+            .outerjoin(TaskGanttOrder, TaskGanttOrder.task_id == Task.id)
+            .outerjoin(
+                ProjectPhase,
+                (ProjectPhase.project_id == Task.project_id)
+                & (ProjectPhase.id == Task.phase_id),
+            )
+            .where(Task.project_id == project_id, Task.deleted_at.is_(None))
+            .order_by(*self._gantt_order_by())
+        )
+        if task_ids is not None:
+            query = query.where(Task.id.in_(task_ids))
+        return [GanttWorkbookTask(*row) for row in db.execute(query).tuples()]
 
     @staticmethod
     def _gantt_order_by():

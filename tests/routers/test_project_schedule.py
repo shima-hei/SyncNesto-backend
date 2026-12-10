@@ -1,5 +1,6 @@
 """工程管理操作の版・認可・原子性を確認する。"""
 
+from datetime import UTC, datetime
 from io import BytesIO
 from time import time
 from xml.etree import ElementTree
@@ -9,6 +10,7 @@ from sqlalchemy import event
 
 from app.models.audit_log import AuditLog
 from app.models.task import Task, TaskChangeLog
+from app.models.task_phase import ProjectPhase
 from app.models.user import UserType
 from tests.helpers.auth import authorize_as
 
@@ -93,6 +95,11 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
     actor, project = create_test_user(), create_test_project()
     assign_project_role(user=actor, project=project, role_key="project_admin")
     title = '=WEBSERVICE("https://example.test") & <予定>\x01 🗓'
+    phase = ProjectPhase(
+        project_id=project.id, name="旧工程", archived_at=datetime.now(UTC)
+    )
+    db.add(phase)
+    db.flush()
     tasks = [
         Task(
             project_id=project.id,
@@ -102,6 +109,8 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
         )
         for i in range(3)
     ]
+    tasks[0].phase_scope = "phase"
+    tasks[0].phase_id = phase.id
     db.add_all(tasks)
     db.commit()
     ids = [task.id for task in tasks]
@@ -227,5 +236,7 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
         assert b"&amp; &lt;" in grid
         cells = ElementTree.fromstring(grid).findall(".//{*}t")
         assert sum(cell.text == title.replace("\x01", "") for cell in cells) == 2
+        wbs = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+        assert sum(cell.text == "旧工程" for cell in wbs.findall(".//{*}t")) == 1
         assert b' r="H4" s="1"' in grid
         assert b"PLAN-2" not in grid

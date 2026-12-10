@@ -10,10 +10,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
-from app.models.task import Task
+from app.core.exceptions import BadRequestError, ForbiddenError
 from app.models.user import User
-from app.repositories.task_phase import TaskPhaseRepository
+from app.repositories.task_item import GanttWorkbookTask
 from app.schemas.project_schedule import GanttWorkbookRequest
 from app.services import project_schedule
 from app.services.task import TaskService
@@ -179,8 +178,8 @@ STYLES = f"""<?xml version="1.0" encoding="UTF-8"?>
 """
 
 
-def _wbs(tasks: list[Task]) -> list[tuple[str, Task]]:
-    by_parent: dict[int | None, list[Task]] = {}
+def _wbs(tasks: list[GanttWorkbookTask]) -> list[tuple[str, GanttWorkbookTask]]:
+    by_parent: dict[int | None, list[GanttWorkbookTask]] = {}
     ids = {task.id for task in tasks}
     for task in tasks:
         parent = task.parent_task_id if task.parent_task_id in ids else None
@@ -204,14 +203,10 @@ def generate_gantt_workbook(
     span = (request.end - request.start).days + 1
     if not 1 <= span <= 366:
         raise BadRequestError("Excelには1日〜366日の表示範囲を指定してください。")
-    tasks, edges, milestones, _ = TaskService().get_gantt(
-        db, project_id=project_id, include_description=False
+    task_ids = set(request.task_ids) if request.scope == "visible" else None
+    tasks, edges, milestones = TaskService().get_gantt_workbook(
+        db, project_id, task_ids
     )
-    if request.scope == "visible":
-        ids = set(request.task_ids)
-        tasks = [task for task in tasks if task.id in ids]
-        if len(tasks) != len(ids):
-            raise NotFoundError()
     selected = {task.id: task for task in tasks}
     gantt, wbs, relations, holidays = (Sheet() for _ in range(4))
     date_columns = [request.start + timedelta(days=i) for i in range(span)]
@@ -261,7 +256,6 @@ def generate_gantt_workbook(
             "版",
         ]
     )
-    phases = TaskPhaseRepository().presentation(db, tasks)
     for number, task in _wbs(tasks):
         start, end = task.start_date or task.due_date, task.due_date or task.start_date
         fills = range(0)
@@ -288,7 +282,7 @@ def generate_gantt_workbook(
                 task.task_code,
                 task.title,
                 task.parent_task_id,
-                phases.get(task.id, {}).get("phase_name"),
+                task.phase_name,
                 task.assignee_id,
                 task.status,
                 task.start_date,
