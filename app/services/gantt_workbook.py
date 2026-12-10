@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from functools import cache
 from io import BytesIO
 from xml.etree import ElementTree as ET
+from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from sqlalchemy.orm import Session
@@ -43,24 +44,31 @@ class Sheet:
         self.next_row = 1
 
     def row(self, values: list[object], fills: range = range(0)) -> None:
-        row = ET.Element("row", r=str(self.next_row))
+        number = self.next_row
+        cells: list[str] = []
         for column, value in enumerate(values, 1):
             if value is None or value == "":
                 continue
-            cell = ET.SubElement(row, "c", r=f"{_column(column)}{self.next_row}")
+            coordinate = f"{_column(column)}{number}"
             if isinstance(value, int):
-                ET.SubElement(cell, "v").text = str(value)
+                cells.append(f'<c r="{coordinate}"><v>{escape(str(value))}</v></c>')
             else:
-                cell.set("t", "inlineStr")
-                text = ET.SubElement(
-                    ET.SubElement(cell, "is"),
-                    "t",
-                    {"{http://www.w3.org/XML/1998/namespace}space": "preserve"},
+                text = escape(ILLEGAL_XML.sub("", str(value))[:32767])
+                element = (
+                    f'<t xml:space="preserve">{text}</t>'
+                    if text
+                    else '<t xml:space="preserve" />'
                 )
-                text.text = ILLEGAL_XML.sub("", str(value))[:32767]
-        for column in fills:
-            ET.SubElement(row, "c", r=f"{_column(column)}{self.next_row}", s="1")
-        self._rows.write(ET.tostring(row, encoding="utf-8"))
+                cells.append(
+                    f'<c r="{coordinate}" t="inlineStr"><is>{element}</is></c>'
+                )
+        cells.extend(f'<c r="{_column(column)}{number}" s="1" />' for column in fills)
+        row = (
+            f'<row r="{number}">{"".join(cells)}</row>'
+            if cells
+            else f'<row r="{number}" />'
+        )
+        self._rows.write(row.encode("utf-8", errors="xmlcharrefreplace"))
         self.next_row += 1
 
     def write_to(self, archive: ZipFile, path: str) -> None:

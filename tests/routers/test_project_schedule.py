@@ -2,6 +2,7 @@
 
 from io import BytesIO
 from time import time
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 from sqlalchemy import event
@@ -91,11 +92,12 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
 ):
     actor, project = create_test_user(), create_test_project()
     assign_project_role(user=actor, project=project, role_key="project_admin")
+    title = '=WEBSERVICE("https://example.test") & <予定>\x01 🗓'
     tasks = [
         Task(
             project_id=project.id,
             task_code=f"PLAN-{i}",
-            title='=WEBSERVICE("https://example.test")',
+            title=title,
             description="既存ガントのタスク本文",
         )
         for i in range(3)
@@ -222,5 +224,8 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
         grid = workbook.read("xl/worksheets/sheet1.xml")
         assert b"=WEBSERVICE" in grid and b"inlineStr" in grid
         assert b"<f" not in grid and b"hyperlink" not in grid
+        assert b"&amp; &lt;" in grid
+        cells = ElementTree.fromstring(grid).findall(".//{*}t")
+        assert sum(cell.text == title.replace("\x01", "") for cell in cells) == 2
         assert b' r="H4" s="1"' in grid
         assert b"PLAN-2" not in grid
