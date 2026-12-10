@@ -329,4 +329,5 @@ class TestCaseRead(TestCaseUpdate):
     active: bool
     executed_by: int | None = None
     executed_by_name: str | None = None
+    executed_by_avatar_url: str | None = None
     executed_at: datetime | None = None

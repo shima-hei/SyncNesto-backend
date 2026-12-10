@@ -14,6 +14,7 @@ from app.schemas.test_collaboration import TestEvidenceRead, TestExecutionRead
 from app.services.file_upload import FileUploadService
 from app.services.storage import StorageService
 from app.services.test_design import TestDesignService
+from app.services.test_design_cases import build_executor_profiles
 
 ALLOWED_TYPES = {
     "image/png": (".png", b"\x89PNG\r\n\x1a\n"),
@@ -65,27 +66,29 @@ class TestEvidenceService:
         """実行履歴と証跡件数を返す。"""
         self._case_execution(db, project_id, design_id, case_id)
         rows = self.repository.executions(db, case_id)
-        names = self.repository.user_names(
-            db, {row.executed_by for row in rows if row.executed_by is not None}
-        )
-        return [
-            TestExecutionRead(
-                id=row.id,
-                case_id=row.case_id,
-                run_number=row.run_number,
-                status=row.status,
-                actual_result=row.actual_result,
-                notes=row.notes,
-                source=row.source,
-                executed_by=row.executed_by,
-                executed_by_name=names.get(row.executed_by)
-                if row.executed_by
-                else None,
-                executed_at=row.executed_at,
-                evidence_count=len(self.repository.evidence(db, row.id)),
+        executors = build_executor_profiles(db, (row.executed_by for row in rows))
+        responses = []
+        for row in rows:
+            executor = executors.get(row.executed_by)
+            responses.append(
+                TestExecutionRead(
+                    id=row.id,
+                    case_id=row.case_id,
+                    run_number=row.run_number,
+                    status=row.status,
+                    actual_result=row.actual_result,
+                    notes=row.notes,
+                    source=row.source,
+                    executed_by=row.executed_by,
+                    executed_by_name=executor.name if executor is not None else None,
+                    executed_by_avatar_url=(
+                        executor.avatar_url if executor is not None else None
+                    ),
+                    executed_at=row.executed_at,
+                    evidence_count=len(self.repository.evidence(db, row.id)),
+                )
             )
-            for row in rows
-        ]
+        return responses
 
     def list_evidence(
         self,
@@ -162,7 +165,7 @@ class TestEvidenceService:
         self._validate_metadata(data.filename, data.content_type, data.byte_size)
         if len(self.repository.evidence(db, execution_id)) >= MAX_FILES_PER_EXECUTION:
             raise BadRequestError("1回の実行に添付できるファイルは20件までです")
-        return FileUploadService(self.storage.for_demo(db)).plan(
+        return FileUploadService(self.storage.for_session(db)).plan(
             data,
             user_id=actor_id,
             scope=f"evidence:{project_id}:{design_id}:{case_id}:{execution_id}",
@@ -180,7 +183,7 @@ class TestEvidenceService:
     ) -> TestEvidenceRead:
         """一時ファイルを検証し、再上書きできない保存先へ登録する。"""
         self._case_execution(db, project_id, design_id, case_id, execution_id)
-        storage = self.storage.for_demo(db)
+        storage = self.storage.for_session(db)
         uploads = FileUploadService(storage)
         upload_id, data, key = uploads.verify(
             token,
@@ -238,7 +241,7 @@ class TestEvidenceService:
             raise BadRequestError("1回の実行に添付できるファイルは20件までです")
         filename, extension = self._validate_file(filename, content_type, content)
         evidence_id = evidence_id or uuid4()
-        storage = self.storage.for_demo(db)
+        storage = self.storage.for_session(db)
         key = storage.object_key(
             f"projects/{project_id}/test-cases/{case_id}/executions/"
             f"{execution_id}/{evidence_id}{extension}"
@@ -296,7 +299,7 @@ class TestEvidenceService:
         evidence = self.get_evidence(
             db, project_id, design_id, case_id, execution_id, evidence_id
         )
-        return self.storage.for_demo(db).private_object_url(evidence.storage_key)
+        return self.storage.for_session(db).private_object_url(evidence.storage_key)
 
     def delete(
         self,

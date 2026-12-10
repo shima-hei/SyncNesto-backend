@@ -381,7 +381,7 @@ class SpecificationService:
                 )
             )
         }
-        storage = StorageService().for_demo(db)
+        storage = StorageService().for_session(db)
         return [
             SpecificationCommentRead.model_validate(comment).model_copy(
                 update={

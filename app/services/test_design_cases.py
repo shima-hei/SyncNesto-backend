@@ -2,9 +2,45 @@
 
 import hashlib
 import json
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+from sqlalchemy.orm import Session
 
 from app.models.test_design import TestCase
+from app.presenters.user import build_comment_author_avatar_url
+from app.repositories.test_collaboration import TestCollaborationRepository
 from app.schemas.test_design import TestCaseRead, TestDesignRead
+from app.services.storage import StorageService
+
+
+@dataclass(frozen=True)
+class TestExecutorProfile:
+    """テスト実行者の画面表示に使う情報。"""
+
+    name: str
+    avatar_url: str | None
+
+
+def build_executor_profiles(
+    db: Session, executor_ids: Iterable[int | None]
+) -> dict[int | None, TestExecutorProfile]:
+    """実行者を一括取得し、同じ利用者の画像URLは一度だけ生成する。"""
+    users = TestCollaborationRepository().users_by_ids(
+        db, {executor_id for executor_id in executor_ids if executor_id is not None}
+    )
+    if not users:
+        return {}
+    storage = StorageService().for_session(db)
+    return {
+        user_id: TestExecutorProfile(
+            name=user.name,
+            avatar_url=build_comment_author_avatar_url(
+                user if user.deleted_at is None else None, storage
+            ),
+        )
+        for user_id, user in users.items()
+    }
 
 
 def case_sources(design: TestDesignRead) -> dict[str, dict]:
@@ -104,7 +140,9 @@ def case_key(case: TestCase) -> str:
 
 
 def present_case(
-    case: TestCase, sources: dict[str, dict], executor_name: str | None = None
+    case: TestCase,
+    sources: dict[str, dict],
+    executor: TestExecutorProfile | None = None,
 ) -> TestCaseRead:
     """元データの変更・削除・無効化をケースごとに示す。"""
     source = sources.get(case_key(case))
@@ -122,7 +160,10 @@ def present_case(
             actual_result=case.actual_result,
             notes=case.notes,
             executed_by=case.executed_by,
-            executed_by_name=executor_name,
+            executed_by_name=executor.name if executor is not None else None,
+            executed_by_avatar_url=executor.avatar_url
+            if executor is not None
+            else None,
             executed_at=case.executed_at,
             version=case.version,
             active=source is not None,

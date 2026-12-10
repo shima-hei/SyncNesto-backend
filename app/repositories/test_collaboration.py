@@ -161,9 +161,16 @@ class TestCollaborationRepository:
 
     def user_names(self, db: Session, user_ids: set[int]) -> dict[int, str]:
         """投稿者・実行者の表示名を一括取得する。"""
+        return {
+            user_id: user.name
+            for user_id, user in self.users_by_ids(db, user_ids).items()
+        }
+
+    def users_by_ids(self, db: Session, user_ids: set[int]) -> dict[int, User]:
+        """実行者などの表示情報を一括取得する。"""
         return (
             {
-                row.id: row.name
+                row.id: row
                 for row in db.scalars(select(User).where(User.id.in_(user_ids)))
             }
             if user_ids

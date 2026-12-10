@@ -80,7 +80,7 @@ class DocumentAttachmentService:
         self.documents.get(db, project_id, document_id, lock=True)
         self.validate_metadata(data.filename, data.content_type, data.byte_size)
         self.check_count(db, document_id)
-        return FileUploadService(self.storage.for_demo(db)).plan(
+        return FileUploadService(self.storage.for_session(db)).plan(
             data, user_id=actor_id, scope=f"document:{project_id}:{document_id}"
         )
 
@@ -94,7 +94,7 @@ class DocumentAttachmentService:
     ) -> DocumentAttachment:
         """許可の本人・用途・期限と一時ファイルを検証する。"""
         self.documents.get(db, project_id, document_id, lock=True)
-        storage = self.storage.for_demo(db)
+        storage = self.storage.for_session(db)
         uploads = FileUploadService(storage)
         upload_id, metadata, key = uploads.verify(
             token, user_id=actor_id, scope=f"document:{project_id}:{document_id}"
@@ -139,7 +139,7 @@ class DocumentAttachmentService:
         document = self.documents.get(db, project_id, document_id, lock=True)
         name = self.validate_content(filename, content_type, content)
         self.check_count(db, document_id)
-        storage = self.storage.for_demo(db)
+        storage = self.storage.for_session(db)
         row_id = attachment_id or uuid4()
         key = storage.object_key(
             f"projects/{project_id}/documents/{document_id}/{row_id}/{uuid4()}"
@@ -201,7 +201,7 @@ class DocumentAttachmentService:
     ) -> str:
         """認可後に、強制download用の短期署名URLを発行する。"""
         row = self.get(db, project_id, document_id, attachment_id)
-        return self.storage.for_demo(db).private_object_url(
+        return self.storage.for_session(db).private_object_url(
             row.storage_key, download_filename=row.filename
         )
 
