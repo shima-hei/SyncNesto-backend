@@ -926,6 +926,32 @@ def test_orm_read_update_delete_and_reference_guards(db, tenant_context):
     assert len(scoped_models()) >= 40
 
 
+def test_pending_parent_does_not_exempt_other_tenant_references(db, tenant_context):
+    """同じflushの親子を許可し、同種の既存参照には組織境界を適用する。"""
+    ctx = tenant_context
+    project_id = ctx["pa"].id
+    foreign_parent_id = ctx["task"].id
+    parent_id = foreign_parent_id + 1000
+    db.info.update(tenant_id=ctx["a"].id, tenant_user_id=ctx["user"].id)
+    parent = Task(id=parent_id, project_id=project_id, task_code="LOCAL-P", title="親")
+    child = Task(
+        project_id=project_id,
+        task_code="LOCAL-C",
+        title="子",
+        parent_task_id=parent_id,
+    )
+    db.add_all([parent, child])
+    db.flush()
+    assert child.parent_task_id == parent.id
+    db.rollback()
+
+    db.add_all([parent, child])
+    child.parent_task_id = foreign_parent_id
+    with pytest.raises(ForbiddenError):
+        db.flush()
+    db.rollback()
+
+
 def test_every_business_operation_rejects_unowned_tenant(client, create_test_user):
     """すべての既存HTTP operationで、存在しない組織の選択を先に拒否する。"""
     authorize_as(client, create_test_user())

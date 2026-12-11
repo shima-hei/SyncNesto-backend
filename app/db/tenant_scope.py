@@ -342,7 +342,12 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
     existing: dict[str, set[tuple]] = {}
     identity_references: set[int] = set()
     guest_identities: set[int] = set()
-    for row in db.new | db.dirty | db.deleted:
+    new_rows = db.new
+    pending_by_table: dict[str, list] = {}
+    for row in new_rows:
+        pending_by_table.setdefault(row.__table__.name, []).append(row)
+    pending_values: dict[tuple[str, str], set] = {}
+    for row in new_rows | db.dirty | db.deleted:
         if not isinstance(row, models):
             continue
         name = row.__tablename__
@@ -353,8 +358,9 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
             previous = inspect(row).attrs.tenant_id.history.deleted
             if previous and previous[0] != tenant_id:
                 raise ForbiddenError()
-            if row.tenant_id is None and row in db.new:
+            if row.tenant_id is None and row in new_rows:
                 row.tenant_id = tenant_id
+                pending_values.pop((row.__table__.name, "tenant_id"), None)
             if row.tenant_id != tenant_id:
                 raise ForbiddenError()
         # 参照先の所属を、ORMのidentity mapや取得済みデータに依存せず確認する。
@@ -371,7 +377,7 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
                     continue
                 parent = fk.column.table.name
                 if parent == "users" and (
-                    row in db.new
+                    row in new_rows
                     or inspect(row).attrs[column.name].history.has_changes()
                 ):
                     # 共通Identityへの新しい業務参照も、現在組織内に限定する。
@@ -389,18 +395,14 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
                     continue
                 if parent == name and value == getattr(row, "id", None):
                     continue
-                pending = next(
-                    (
-                        p
-                        for p in db.new
-                        if p.__table__.name == parent
-                        and getattr(p, fk.column.name) == value
-                    ),
-                    None,
-                )
-                if pending is not None:
-                    continue
-                references.setdefault((parent, fk.column.name), set()).add(value)
+                key = (parent, fk.column.name)
+                if key not in pending_values:
+                    pending_values[key] = {
+                        getattr(pending, fk.column.name)
+                        for pending in pending_by_table.get(parent, ())
+                    }
+                if value not in pending_values[key]:
+                    references.setdefault(key, set()).add(value)
     for name, identities in existing.items():
         table = Base.metadata.tables[name]
         keys = list(table.primary_key.columns)
