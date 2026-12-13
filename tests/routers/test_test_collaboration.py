@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event
 
 from app.core.config import settings
 from app.routers import test_collaboration as collaboration_router
@@ -329,7 +330,7 @@ def test_comment_anchor_reply_conflict_and_deleted_target(
     assert len(client.get(comment_url + f"/{comment['id']}/changes").json()) == 2
 
 
-def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
+def test_evidence_belongs_to_one_execution(client, db, context, monkeypatch):
     """再実行後も古い証跡を新しい結果へ混ぜず、形式と所属を検証する。"""
     _, _, url, _, _ = context
     case = client.get(url + "/cases").json()[0]
@@ -345,7 +346,23 @@ def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
         lambda **kwargs: saved.append(kwargs["key"]),
     )
     runs_url = url + f"/cases/{case['id']}/executions"
-    run1 = client.get(runs_url).json()[0]
+
+    def read_history():
+        statements = []
+
+        def record(connection, cursor, statement, parameters, event_context, many):
+            statements.append(statement)
+
+        event.listen(db.get_bind(), "before_cursor_execute", record)
+        try:
+            response = client.get(runs_url)
+            assert response.status_code == 200
+            return response.json(), len(statements)
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", record)
+
+    first_runs, query_count = read_history()
+    run1 = first_runs[0]
     evidence_url = runs_url + f"/{run1['id']}/evidence"
     uploaded = client.post(
         evidence_url,
@@ -362,7 +379,9 @@ def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
         },
     )
     assert second.status_code == 200, second.text
-    runs = client.get(runs_url).json()
+    runs, second_count = read_history()
+    assert second_count == query_count
+    assert [row["run_number"] for row in runs] == [2, 1]
     assert [row["status"] for row in runs] == ["passed", "failed"]
     assert runs[0]["evidence_count"] == 0
     assert runs[1]["evidence_count"] == 1
@@ -377,6 +396,7 @@ def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
     evidence_id = uploaded.json()["id"]
     assert client.delete(evidence_url + f"/{evidence_id}").status_code == 204
     assert client.get(evidence_url).json() == []
+    assert [row["evidence_count"] for row in client.get(runs_url).json()] == [0, 0]
     assert client.get(evidence_url + f"/{evidence_id}/download").status_code == 404
 
 

@@ -64,9 +64,9 @@ class TestEvidenceService:
     ) -> list[TestExecutionRead]:
         """実行履歴と証跡件数を返す。"""
         self._case_execution(db, project_id, design_id, case_id)
-        rows = self.repository.executions(db, case_id)
+        rows = self.repository.executions_with_counts(db, case_id)
         names = self.repository.user_names(
-            db, {row.executed_by for row in rows if row.executed_by is not None}
+            db, {row.executed_by for row, _ in rows if row.executed_by is not None}
         )
         return [
             TestExecutionRead(
@@ -82,9 +82,9 @@ class TestEvidenceService:
                 if row.executed_by
                 else None,
                 executed_at=row.executed_at,
-                evidence_count=len(self.repository.evidence(db, row.id)),
+                evidence_count=evidence_count,
             )
-            for row in rows
+            for row, evidence_count in rows
         ]
 
     def list_evidence(

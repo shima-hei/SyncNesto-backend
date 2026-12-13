@@ -287,11 +287,11 @@ class TestDesignService:
         )
         case.executed_by = actor_id
         case.executed_at = datetime.now(timezone.utc)
-        history = TestCollaborationRepository().executions(db, case.id)
+        latest_run = TestCollaborationRepository().latest_run_number(db, case.id)
         db.add(
             TestExecution(
                 case_id=case.id,
-                run_number=history[0].run_number + 1 if history else 1,
+                run_number=latest_run + 1,
                 status=data.status,
                 actual_result=data.actual_result,
                 notes=data.notes,

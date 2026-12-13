@@ -178,14 +178,35 @@ class TestCollaborationRepository:
             )
         )
 
-    def executions(self, db: Session, case_id: UUID) -> list[TestExecution]:
-        """新しい順に実行履歴を取得する。"""
+    def latest_run_number(self, db: Session, case_id: UUID) -> int:
+        """結果の保存時は対象ケースの最終実行番号だけを取得する。"""
+        return (
+            db.scalar(
+                select(func.max(TestExecution.run_number)).where(
+                    TestExecution.case_id == case_id
+                )
+            )
+            or 0
+        )
+
+    def executions_with_counts(
+        self, db: Session, case_id: UUID
+    ) -> list[tuple[TestExecution, int]]:
+        """新しい順に実行履歴と各実行の有効な証跡件数を一度に取得する。"""
+        evidence_count = (
+            select(func.count(TestEvidence.id))
+            .where(
+                TestEvidence.execution_id == TestExecution.id,
+                TestEvidence.deleted_at.is_(None),
+            )
+            .scalar_subquery()
+        )
         return list(
-            db.scalars(
-                select(TestExecution)
+            db.execute(
+                select(TestExecution, evidence_count)
                 .where(TestExecution.case_id == case_id)
                 .order_by(TestExecution.run_number.desc())
-            )
+            ).tuples()
         )
 
     def execution(
