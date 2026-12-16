@@ -265,20 +265,22 @@ class TestDesignService:
         case = self.repository.case(db, design_id, case_id)
         if case is None:
             raise NotFoundError()
-        sources = case_sources(self.read(db, design))
-        executor_names = self.repository.executor_names(
-            db, {case.executed_by} if case.executed_by is not None else set()
-        )
+        sources = case_sources(self.read(db, design), only_key=case_key(case))
+
+        def current() -> dict[str, object]:
+            """競合時のみ更新前の実行者名を取得する。"""
+            executor_id = case.executed_by
+            name = (
+                self.repository.executor_names(db, {executor_id}).get(executor_id)
+                if executor_id is not None
+                else None
+            )
+            return present_case(case, sources, name).model_dump(mode="json")
+
         raise_if_version_conflict(
             current_version=case.version,
             requested_version=data.version,
-            current=present_case(
-                case,
-                sources,
-                executor_names.get(case.executed_by)
-                if case.executed_by is not None
-                else None,
-            ).model_dump(mode="json"),
+            current=current,
         )
         case.status, case.actual_result, case.notes = (
             data.status,
@@ -320,7 +322,8 @@ class TestDesignService:
         case = self.repository.case(db, design_id, case_id)
         if case is None:
             raise NotFoundError()
-        sources = case_sources(self.read(db, design))
+        key = case_key(case)
+        sources = case_sources(self.read(db, design), only_key=key)
         executor_names = self.repository.executor_names(
             db, {case.executed_by} if case.executed_by is not None else set()
         )
@@ -335,7 +338,6 @@ class TestDesignService:
                 else None,
             ).model_dump(mode="json"),
         )
-        key = case_key(case)
         if key not in sources:
             raise BadRequestError(error_messages.TEST_DESIGN_SOURCE_INACTIVE)
         case.source = sources[key]

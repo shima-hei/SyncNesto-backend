@@ -665,8 +665,11 @@ def test_deletion_disabled_patterns_and_case_conflict(client, design_context):
     assert len(cases) == 1
     case = cases[0]
     update = {"version": 1, "status": "failed", "actual_result": "記録"}
-    assert client.patch(url + f"/cases/{case['id']}", json=update).status_code == 200
-    assert client.patch(url + f"/cases/{case['id']}", json=update).status_code == 409
+    saved = client.patch(url + f"/cases/{case['id']}", json=update)
+    assert saved.status_code == 200
+    conflict = client.patch(url + f"/cases/{case['id']}", json=update)
+    assert conflict.status_code == 409
+    assert conflict.json()["current"] == saved.json()
     data["version"] = 2
     data["patterns"][0]["enabled"] = True
     assert client.put(url, json=data).status_code == 200

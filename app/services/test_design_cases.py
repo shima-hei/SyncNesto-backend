@@ -7,8 +7,10 @@ from app.models.test_design import TestCase
 from app.schemas.test_design import TestCaseRead, TestDesignRead
 
 
-def case_sources(design: TestDesignRead) -> dict[str, dict]:
-    """参照を展開し、表示順・書式以外の変更を検知できる形にする。"""
+def case_sources(
+    design: TestDesignRead, *, only_key: str | None = None
+) -> dict[str, dict]:
+    """有効な組合せを判定し、指定があれば対象ケースだけを展開する。"""
     items = {row.id: row for row in design.items}
     patterns = {row.id: row for row in design.patterns}
     levels = {row.id: row for row in design.levels}
@@ -42,6 +44,8 @@ def case_sources(design: TestDesignRead) -> dict[str, dict]:
         and patterns[link.pattern_id].enabled
     )
     for key, item, pattern in targets:
+        if only_key is not None and key != only_key:
+            continue
         item_snapshot = item.model_dump(mode="json", exclude={"position", "is_spacer"})
         # 追加前のスナップショットと互換にし、空の新列だけで影響ありにしない。
         if not item.target_feature:
