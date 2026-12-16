@@ -139,13 +139,20 @@ class TestDesignService:
             retain_body_images(
                 db, project_id, "test_design", actor_id, data.description
             )
-            self.repository.replace_graph(db, design.id, data.model_dump())
+            rename_only = old.name != data.name and all(
+                getattr(old, field) == getattr(data, field)
+                for field in TestDesignUpdate.model_fields
+                if field != "name"
+            )
+            if not rename_only:
+                self.repository.replace_graph(db, design.id, data.model_dump())
             design.name = data.name
             design.description = data.description
             design.version += 1
             design.updated_by = actor_id
             db.flush()
-            self._sync_cases(db, design)
+            # 名称変更でも未生成ケースは補完する。構造はロック後の取得結果を使う。
+            self._sync_cases(db, old if rename_only else self.read(db, design))
             db.commit()
         except IntegrityError as exc:
             raise_duplicate_after_rollback(
@@ -154,9 +161,9 @@ class TestDesignService:
         self.audit(db, design, actor_id, "updated")
         return self.read(db, design)
 
-    def _sync_cases(self, db: Session, design: TestDesign) -> None:
+    def _sync_cases(self, db: Session, design: TestDesignRead) -> None:
         """保存した設計をケースへ反映し、実行情報と変更影響の基準は保持する。"""
-        sources = case_sources(self.read(db, design))
+        sources = case_sources(design)
         cases = self.repository.cases(db, design.id)
         existing = {case_key(row): row for row in cases}
         for position, (key, source) in enumerate(sources.items()):

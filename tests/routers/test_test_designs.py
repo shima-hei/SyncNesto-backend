@@ -10,6 +10,7 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from sqlalchemy import text
 
+from app.repositories.test_design import TestDesignRepository as DesignRepository
 from tests.helpers.auth import authorize_as
 
 
@@ -57,6 +58,54 @@ def design_context(client, create_test_user, create_test_project, assign_project
     assert response.status_code == 201, response.text
     design = response.json()
     return root, f"{root}/{design['id']}", design, user, project
+
+
+def test_rename_preserves_graph_and_syncs_missing_cases(
+    client, design_context, db, monkeypatch
+):
+    """名称変更だけなら構造を書き換えず、未生成ケースの補完は続ける。"""
+    _, url, design, _, _ = design_context
+    saved = client.put(url, json=graph(design)).json()
+    cases = client.get(url + "/cases").json()
+    missing = cases.pop()
+    db.execute(
+        text("DELETE FROM test_cases WHERE id = CAST(:id AS uuid)"),
+        {"id": missing["id"]},
+    )
+    db.commit()
+    writes = []
+    original = DesignRepository.replace_graph
+
+    def track(self, session, design_id, data):
+        writes.append(design_id)
+        return original(self, session, design_id, data)
+
+    monkeypatch.setattr(DesignRepository, "replace_graph", track)
+    data = {
+        key: value
+        for key, value in saved.items()
+        if key not in {"id", "project_id", "updated_at"}
+    }
+    data["name"] = "一覧から名称変更"
+    response = client.put(url, json=data)
+    assert response.status_code == 200, response.text
+    renamed = response.json()
+    assert renamed["version"] == saved["version"] + 1
+    assert renamed["name"] == data["name"]
+    assert all(renamed[k] == v for k, v in data.items() if k != "version")
+    assert client.put(url, json=data).status_code == 409
+    assert writes == []
+    current = client.get(url + "/cases").json()
+    assert len(current) == len(cases) + 1
+    assert all(row in current for row in cases)
+    assert any(row["source"] == missing["source"] for row in current)
+
+    data.update(version=renamed["version"], name="名称と表示設定の同時変更")
+    data["layout"]["widths"]["content"] = 210
+    changed = client.put(url, json=data)
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["layout"] == data["layout"]
+    assert writes == [design["id"]]
 
 
 def test_graph_roundtrip_conflict_and_case_preservation(client, design_context):
