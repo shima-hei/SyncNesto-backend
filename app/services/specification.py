@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
+from app.core.config import settings
 from app.core.exceptions import (
     BadRequestError,
     ForbiddenError,
@@ -360,7 +361,7 @@ class SpecificationService:
     def review_thread_count(
         self, db: Session, project_id: int, specification_id: int
     ) -> int:
-        row = self.get(db, project_id, specification_id)
+        row = self.get(db, project_id, specification_id, include_content=False)
         return self.repository.comment_count(db, row.id, roots_only=True)
 
     def comments(
@@ -373,6 +374,8 @@ class SpecificationService:
     ):
         row = self.get(db, project_id, specification_id)
         comments = self.repository.comments(db, row.id, page, page_size)
+        if not comments:
+            return []
         authors = {
             user.id: user
             for user in db.scalars(
@@ -381,7 +384,12 @@ class SpecificationService:
                 )
             )
         }
-        storage = StorageService().for_demo(db)
+        storage = None
+        if any(
+            author.avatar_key not in (None, settings.default_avatar_key)
+            for author in authors.values()
+        ):
+            storage = StorageService().for_demo(db)
         return [
             SpecificationCommentRead.model_validate(comment).model_copy(
                 update={
