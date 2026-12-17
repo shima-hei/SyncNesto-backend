@@ -775,6 +775,19 @@ def test_bulk_rename_preserves_standalone_and_pattern_cases(client, design_conte
         current = client.get(url).json()
         assert current == original | saved | {"updated_at": current["updated_at"]}
         assert client.get(url + "/cases").json() == cases
+        # 実行保存時の限定取得と、通常の一覧再取得で状態・仕様を比較する。
+        case = cases[0]
+        case_url = url + f"/cases/{case['id']}"
+        result = client.patch(
+            case_url, json={"status": "passed", "version": case["version"]}
+        )
+        assert result.status_code == 200, result.text
+        assert result.json() == client.get(url + "/cases").json()[0]
+        assert result.json()["source"] == case["source"]
+        assert not result.json()["stale"]
+        execution = client.get(case_url + "/executions").json()[0]
+        assert execution["design_version_at_execution"] == current["version"]
+        assert execution["source"] == case["source"]
 
 
 def test_bulk_rename_rejects_invalid_batch_before_writes(client, design_context):

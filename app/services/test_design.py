@@ -78,6 +78,13 @@ class TestDesignService:
             **self.repository.graph(db, design.id),
         )
 
+    def _locked_case_design(self, db: Session, design: TestDesign) -> TestDesignRead:
+        """ロック済みの設計からケースの生成・影響判定に使う情報だけを取得する。"""
+        return TestDesignRead(
+            **TestDesignSummary.model_validate(design).model_dump(),
+            **self.repository.graph(db, design.id, cases_only=True),
+        )
+
     def list_designs(self, db: Session, project_id: int) -> list[TestDesignSummary]:
         """プロジェクト内の一覧を返す。"""
         self.require_project(db, project_id)
@@ -181,10 +188,7 @@ class TestDesignService:
                         design
                     ).model_dump(),
                 )
-                original = TestDesignRead(
-                    **TestDesignSummary.model_validate(design).model_dump(),
-                    **self.repository.graph(db, design.id, cases_only=True),
-                )
+                original = self._locked_case_design(db, design)
                 retain_body_images(
                     db, project_id, "test_design", user.id, design.description
                 )
@@ -365,7 +369,9 @@ class TestDesignService:
         case = self.repository.case(db, design_id, case_id)
         if case is None:
             raise NotFoundError()
-        sources = case_sources(self.read(db, design), only_key=case_key(case))
+        sources = case_sources(
+            self._locked_case_design(db, design), only_key=case_key(case)
+        )
 
         def current() -> dict[str, object]:
             """競合時のみ更新前の実行者名を取得する。"""
