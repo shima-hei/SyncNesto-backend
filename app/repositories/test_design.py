@@ -114,10 +114,11 @@ class TestDesignRepository:
             query = query.with_for_update()
         return db.scalar(query)
 
-    def graph(self, db: Session, design_id: int) -> dict:
-        """一定回数のクエリで設計全体を取得する。"""
-        result: dict = {
-            name: list(
+    def graph(self, db: Session, design_id: int, *, cases_only: bool = False) -> dict:
+        """設計全体、またはロック済みの設計のケース生成に必要な情報を取得する。"""
+
+        def rows(model):
+            return list(
                 db.scalars(
                     select(model)
                     .where(
@@ -131,8 +132,23 @@ class TestDesignRepository:
                     .order_by(model.position, model.id)
                 )
             )
-            for name, model in ENTITY_MODELS.items()
-        }
+
+        result: dict = {}
+        if cases_only:
+            items = rows(TestItem)
+            links = rows(TestItemPattern)
+            result.update(items=items, links=links, columns=rows(TestDesignColumn))
+            # 単独の項目だけなら未使用の表・因子・期待値はケースに含まれない。
+            # 新形式の参照と旧形式のリンクのどちらかがあれば全関連を読み込む。
+            if not links and not any(item.pattern_table_id for item in items):
+                return {name: result.get(name, []) for name in ENTITY_MODELS} | {
+                    "layout": {}
+                }
+        for name, model in ENTITY_MODELS.items():
+            if name not in result:
+                result[name] = rows(model)
+        if cases_only:
+            return {**result, "layout": {}}
         layout = db.get(TestDesignLayout, design_id)
         result["layout"] = layout.data if layout else {}
         return result

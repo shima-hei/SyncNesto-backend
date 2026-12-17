@@ -745,6 +745,38 @@ def test_bulk_rename_stops_at_first_conflict(client, design_context, db):
     )  # 構造保存1回、名称変更1回。
 
 
+def test_bulk_rename_preserves_standalone_and_pattern_cases(client, design_context):
+    """パターン表を使う設計と使わない設計の任意列、書式、ケースを保持する。"""
+    root, _, first, _, _ = design_context
+    second = client.post(root, json={"name": "パターン"}).json()
+    before = []
+    for design in (first, second):
+        url = f"{root}/{design['id']}"
+        data = graph(design)
+        table = str(uuid4())
+        data["pattern_tables"] = [{"id": table, "name": "判定"}]
+        for row in data["factors"] + data["patterns"]:
+            row["table_id"] = table
+        data["links"] = []
+        if design == second:
+            data["items"][0]["pattern_table_id"] = table
+        data["columns"] = [{"id": str(uuid4()), "key": "custom_a", "label": "環境"}]
+        data["items"][0]["custom_values"] = {"custom_a": "試験用"}
+        data["layout"]["widths"] = {"custom_a": 120}
+        response = client.put(url, json=data)
+        assert response.status_code == 200, response.text
+        cases = client.get(url + "/cases").json()
+        assert len(cases) == (2 if design == first else 3)
+        before.append((url, response.json(), cases))
+    request = {"changes": [rename_row(row) for _, row, _ in before]}
+    result = client.post(root + "/bulk-rename", json=request).json()
+    assert result["failed"] is None and len(result["saved"]) == 2
+    for (url, original, cases), saved in zip(before, result["saved"], strict=True):
+        current = client.get(url).json()
+        assert current == original | saved | {"updated_at": current["updated_at"]}
+        assert client.get(url + "/cases").json() == cases
+
+
 def test_bulk_rename_rejects_invalid_batch_before_writes(client, design_context):
     """末尾の入力不備でも先頭から保存しない。"""
     root, url, design, _, _ = design_context

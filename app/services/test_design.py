@@ -181,7 +181,10 @@ class TestDesignService:
                         design
                     ).model_dump(),
                 )
-                original = self.read(db, design)
+                original = TestDesignRead(
+                    **TestDesignSummary.model_validate(design).model_dump(),
+                    **self.repository.graph(db, design.id, cases_only=True),
+                )
                 retain_body_images(
                     db, project_id, "test_design", user.id, design.description
                 )
