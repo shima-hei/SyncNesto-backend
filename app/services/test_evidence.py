@@ -73,6 +73,7 @@ class TestEvidenceService:
                 id=row.id,
                 case_id=row.case_id,
                 run_number=row.run_number,
+                design_version_at_execution=row.design_version_at_execution,
                 status=row.status,
                 actual_result=row.actual_result,
                 notes=row.notes,

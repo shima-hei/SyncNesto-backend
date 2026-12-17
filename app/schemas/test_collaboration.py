@@ -126,6 +126,11 @@ class TestExecutionRead(BaseModel):
     id: UUID
     case_id: UUID
     run_number: int
+    design_version_at_execution: int | None = Field(
+        default=None,
+        ge=1,
+        description="実行結果の保存時に取得した設計書の版。未記録はnull。",
+    )
     status: str
     actual_result: str
     notes: str

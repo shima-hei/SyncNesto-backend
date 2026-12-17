@@ -394,6 +394,7 @@ class TestDesignService:
             TestExecution(
                 case_id=case.id,
                 run_number=latest_run + 1,
+                design_version_at_execution=design.version,
                 status=data.status,
                 actual_result=data.actual_result,
                 notes=data.notes,

@@ -330,6 +330,45 @@ def test_comment_anchor_reply_conflict_and_deleted_target(
     assert len(client.get(comment_url + f"/{comment['id']}/changes").json()) == 2
 
 
+def test_execution_records_locked_design_version_and_keeps_snapshot(client, context):
+    """ケース版や入力値を設計書版に流用せず、改訂後も当時の履歴を維持する。"""
+    _, _, url, _, payload = context
+    design = client.get(url).json()
+    case = client.get(url + "/cases").json()[0]
+    case_url = url + f"/cases/{case['id']}"
+    history_url = case_url + "/executions"
+    result = client.patch(
+        case_url,
+        json={
+            "version": case["version"],
+            "status": "failed",
+            "design_version_at_execution": 99999,
+        },
+    )
+    assert result.status_code == 200, result.text
+    first = client.get(history_url).json()[0]
+    assert first["design_version_at_execution"] == design["version"]
+    assert first["source"] == case["source"]
+
+    payload["version"] = design["version"]
+    payload["items"][0]["expected_result"] = "改訂後の結果"
+    updated = client.put(url, json=payload).json()
+    assert updated["version"] == design["version"] + 1
+    assert client.get(history_url).json() == [first]
+    stale = {"version": result.json()["version"], "status": "passed"}
+    assert client.patch(case_url, json=stale).status_code == 409
+    assert client.get(history_url).json() == [first]
+    current = client.get(url + "/cases").json()[0]
+    saved = client.patch(
+        case_url, json={"version": current["version"], "status": "passed"}
+    )
+    assert saved.status_code == 200, saved.text
+    latest, original = client.get(history_url).json()
+    assert original == first
+    assert latest["design_version_at_execution"] == updated["version"]
+    assert latest["source"] == current["source"] != original["source"]
+
+
 def test_evidence_belongs_to_one_execution(client, db, context, monkeypatch):
     """再実行後も古い証跡を新しい結果へ混ぜず、形式と所属を検証する。"""
     _, _, url, _, _ = context
