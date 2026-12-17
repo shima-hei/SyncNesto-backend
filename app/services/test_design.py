@@ -7,20 +7,34 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import BadRequestError, NotFoundError
+from app.core.exceptions import (
+    AppError,
+    BadRequestError,
+    ForbiddenError,
+    NotFoundError,
+    VersionConflictError,
+)
+from app.db.demo_scope import lock_active_demo
+from app.db.read_cache import read_cache
 from app.models.test_design import TestCase, TestDesign, TestExecution
+from app.models.user import User
 from app.repositories.project import ProjectRepository
 from app.repositories.test_collaboration import TestCollaborationRepository
 from app.repositories.test_design import TestDesignRepository
 from app.schemas.test_design import (
     TestCaseRead,
     TestCaseUpdate,
+    TestDesignBulkRename,
+    TestDesignBulkRenameResult,
     TestDesignCreate,
+    TestDesignNameRead,
     TestDesignRead,
+    TestDesignRenameFailure,
     TestDesignSummary,
     TestDesignUpdate,
 )
 from app.services.audit_log import AuditLogService
+from app.services.authorization import AuthorizationService
 from app.services.body_image import retain_body_images
 from app.services.conflict import (
     raise_duplicate_after_rollback,
@@ -79,7 +93,13 @@ class TestDesignService:
         ]
 
     def audit(
-        self, db: Session, design: TestDesign, actor_id: int, action: str
+        self,
+        db: Session,
+        design: TestDesign,
+        actor_id: int,
+        action: str,
+        *,
+        commit: bool = True,
     ) -> None:
         """入力本文を含めず重要操作を記録する。"""
         AuditLogService().record(
@@ -89,6 +109,8 @@ class TestDesignService:
             project_id=design.project_id,
             resource_type="test_design",
             resource_id=design.id,
+            commit=commit,
+            defer_flush=not commit,
         )
 
     def create(
@@ -116,6 +138,74 @@ class TestDesignService:
                 requested_version=version,
                 current=self.read(db, design).model_dump(mode="json"),
             )
+
+    def bulk_rename(
+        self, db: Session, project_id: int, data: TestDesignBulkRename, user: User
+    ) -> TestDesignBulkRenameResult:
+        """1行ずつロック・権限・版を確認し、確定後にだけ次へ進む。"""
+        result = TestDesignBulkRenameResult(project_id=project_id, saved=[])
+        authorization = AuthorizationService()
+        for change in data.changes:
+            try:
+                if db.info.get("demo_id") is not None:
+                    lock_active_demo(db)
+                design = self.get(db, project_id, change.id, lock=True)
+                # ロック待ち中の変更も考慮し、権限の照会結果は行をまたいで使わない。
+                session = db.info["auth_session"]
+                db.refresh(session)
+                db.refresh(user)
+                now = datetime.now(timezone.utc)
+                with read_cache(db):
+                    if (
+                        session.revoked_at is not None
+                        or session.user_id != user.id
+                        or min(session.expires_at, session.absolute_expires_at) <= now
+                        or not user.is_active
+                        or user.deleted_at is not None
+                        or user.password_change_required
+                        or not all(
+                            authorization.has_project_permission(
+                                db,
+                                user=user,
+                                project_id=project_id,
+                                permission_code=code,
+                            )
+                            for code in ("test_plan:read", "test_plan:update")
+                        )
+                    ):
+                        raise ForbiddenError()
+                raise_if_version_conflict(
+                    current_version=design.version,
+                    requested_version=change.version,
+                    current=lambda: TestDesignNameRead.model_validate(
+                        design
+                    ).model_dump(),
+                )
+                original = self.read(db, design)
+                retain_body_images(
+                    db, project_id, "test_design", user.id, design.description
+                )
+                design.name = change.name
+                design.version += 1
+                design.updated_by = user.id
+                self._sync_cases(db, original)
+                self.audit(db, design, user.id, "updated", commit=False)
+                saved = TestDesignNameRead.model_validate(design)
+                db.commit()
+                result.saved.append(saved)
+            except (AppError, IntegrityError) as exc:
+                db.rollback()
+                error = exc if isinstance(exc, AppError) else BadRequestError()
+                result.failed = TestDesignRenameFailure(
+                    id=change.id,
+                    code=error.code,
+                    message=error.message,
+                    current=TestDesignNameRead.model_validate(exc.current)
+                    if isinstance(exc, VersionConflictError)
+                    else None,
+                )
+                break
+        return result
 
     def update(
         self,

@@ -131,6 +131,62 @@ class TestDesignCreate(BaseModel):
     description: CellText = ""
 
 
+class TestDesignRename(BaseModel):
+    """一覧で確認した設計書と版、変更後の名称。本文は受け取らない。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: int = Field(ge=1, le=2147483647)
+    version: int = Field(ge=1, le=2147483647)
+    name: Name
+
+    @model_validator(mode="after")
+    def validate_name(self) -> "TestDesignRename":
+        """空白だけの名称とDBに保存できない文字を拒否する。"""
+        if not self.name.strip() or "\x00" in self.name:
+            raise ValueError("設計書名を入力してください。")
+        return self
+
+
+class TestDesignBulkRename(BaseModel):
+    """最大30件を指定順に保存する。重複は処理前に拒否する。"""
+
+    model_config = ConfigDict(extra="forbid")
+    changes: list[TestDesignRename] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def distinct_designs(self) -> "TestDesignBulkRename":
+        """同じ設計書の連続更新を受け付けない。"""
+        if len({item.id for item in self.changes}) != len(self.changes):
+            raise ValueError("同じ設計書を複数回指定できません。")
+        return self
+
+
+class TestDesignNameRead(BaseModel):
+    """保存後または版競合時の名称と版。"""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    version: int
+
+
+class TestDesignRenameFailure(BaseModel):
+    """処理を止めた行。権限がある版競合の場合だけ現行値を返す。"""
+
+    id: int
+    code: str
+    message: str
+    current: TestDesignNameRead | None = None
+
+
+class TestDesignBulkRenameResult(BaseModel):
+    """確定済みの先頭行からの結果。失敗行より後は未処理。"""
+
+    project_id: int
+    saved: list[TestDesignNameRead]
+    failed: TestDesignRenameFailure | None = None
+
+
 class TestDesignUpdate(TestDesignCreate):
     """設計書の原子的な保存単位。"""
 

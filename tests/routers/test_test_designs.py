@@ -11,6 +11,7 @@ from alembic.operations import Operations
 from sqlalchemy import text
 
 from app.repositories.test_design import TestDesignRepository as DesignRepository
+from app.services.test_design import TestDesignService as DesignService
 from tests.helpers.auth import authorize_as
 
 
@@ -692,6 +693,142 @@ def test_project_scope(
     outsider = create_test_user(email="outside@example.com")
     authorize_as(client, outsider)
     assert client.get(url).status_code == 403
+
+
+def rename_row(design, name="改訂"):
+    """一覧から送る最小限の変更。"""
+    return {"id": design["id"], "version": design["version"], "name": name}
+
+
+def test_bulk_rename_stops_at_first_conflict(client, design_context, db):
+    """前の行だけが確定し、再送しても二重に書き込まない。"""
+    root, url, design, user, project = design_context
+    stale = client.post(root, json={"name": "競合"}).json()
+    last = client.post(root, json={"name": "未処理"}).json()
+    latest = client.put(f"{root}/{stale['id']}", json=graph(stale)).json()
+    first = client.put(url, json=graph(design)).json()
+    cases = client.get(url + "/cases").json()
+    missing = cases.pop()
+    db.execute(
+        text("DELETE FROM test_cases WHERE id = CAST(:id AS uuid)"),
+        {"id": missing["id"]},
+    )
+    db.commit()
+    request = {"changes": [rename_row(row) for row in (first, stale, last)]}
+    response = client.post(root + "/bulk-rename", json=request)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["project_id"] == project.id
+    assert result["saved"] == [rename_row(first) | {"version": first["version"] + 1}]
+    assert result["failed"]["id"] == stale["id"]
+    assert result["failed"]["code"] == "VERSION_CONFLICT"
+    assert result["failed"]["current"] == rename_row(latest, latest["name"])
+    retry = client.post(root + "/bulk-rename", json=request).json()
+    assert retry["saved"] == [] and retry["failed"]["id"] == first["id"]
+    renamed = client.get(url).json()
+    assert renamed == first | result["saved"][0] | {"updated_at": renamed["updated_at"]}
+    assert client.get(f"{root}/{last['id']}").json() == last
+    assert client.get(f"{root}/{stale['id']}").json() == latest
+    current = client.get(url + "/cases").json()
+    assert len(current) == len(cases) + 1
+    assert all(row in current for row in cases)
+    assert (
+        db.scalar(
+            text(
+                "SELECT count(*) FROM audit_logs "
+                "WHERE event_type='test_design.updated' "
+                "AND project_id=:p AND actor_user_id=:u AND resource_id=:id"
+            ),
+            {"p": project.id, "u": user.id, "id": first["id"]},
+        )
+        == 2
+    )  # 構造保存1回、名称変更1回。
+
+
+def test_bulk_rename_rejects_invalid_batch_before_writes(client, design_context):
+    """末尾の入力不備でも先頭から保存しない。"""
+    root, url, design, _, _ = design_context
+    row = rename_row(design)
+    second = row | {"id": row["id"] + 1}
+    for changes in (
+        [],
+        [row, row],
+        [row, second | {"name": "　 "}],
+        [row, second | {"name": "欠\x00損"}],
+        [row, second | {"name": "あ" * 201}],
+        [row, second | {"description": "対象外"}],
+        [row, second | {"version": True}],
+        [row, second | {"version": 0}],
+        [row | {"id": row["id"] + i} for i in range(31)],
+    ):
+        response = client.post(root + "/bulk-rename", json={"changes": changes})
+        assert response.status_code == 422, response.text
+    assert client.get(url).json() == design
+
+
+def test_bulk_rename_scope(
+    client, design_context, create_test_project, create_test_user, assign_project_role
+):
+    """別案件、組織差替え、閲覧者には現行値を返さず更新しない。"""
+    root, url, design, user, project = design_context
+    other = create_test_project(project_code="OTHER", name="別")
+    assign_project_role(user=user, project=other, role_key="project_admin")
+    data = {"changes": [rename_row(design)]}
+    path = f"/projects/{other.id}/test-designs/bulk-rename"
+    result = client.post(path, json=data).json()
+    assert result["saved"] == []
+    assert result["failed"]["code"] == "NOT_FOUND"
+    assert result["failed"]["current"] is None
+    for headers in ({"X-Tenant-ID": "999999"}, {}):
+        if not headers:
+            viewer = create_test_user(email="viewer@example.com")
+            assign_project_role(user=viewer, project=project, role_key="viewer")
+            authorize_as(client, viewer)
+        response = client.post(root + "/bulk-rename", json=data, headers=headers)
+        assert response.status_code == 403
+        assert design["name"] not in response.text
+    assert client.get(url).json() == design
+
+
+@pytest.mark.parametrize(
+    ("after_lock", "expected"), [(False, "NOT_FOUND"), (True, "FORBIDDEN")]
+)
+def test_bulk_rename_rechecks_membership(
+    client, design_context, db, monkeypatch, after_lock, expected
+):
+    """所属失効時は取得前ならスコープ外、ロック後なら権限再検査で止める。"""
+    root, _, design, user, project = design_context
+    second = client.post(root, json={"name": "保持"}).json()
+    original = DesignService.get
+
+    def get(self, session, project_id, design_id, *, lock=False):
+        def fetch():
+            return original(self, session, project_id, design_id, lock=lock)
+
+        row = fetch() if after_lock else None
+        if lock and design_id == second["id"]:
+            db.execute(
+                text(
+                    "UPDATE project_members SET deleted_at=now() "
+                    "WHERE project_id=:p AND user_id=:u"
+                ),
+                {"p": project.id, "u": user.id},
+            )
+            db.commit()
+        return row if after_lock else fetch()
+
+    monkeypatch.setattr(DesignService, "get", get)
+    data = {"changes": [rename_row(design), rename_row(second)]}
+    result = client.post(root + "/bulk-rename", json=data).json()
+    assert result["saved"] == [rename_row(design) | {"version": 2}]
+    assert result["failed"]["code"] == expected
+    assert result["failed"]["current"] is None
+    assert (
+        db.scalar(
+            text("SELECT name FROM test_designs WHERE id=:id"), {"id": second["id"]}
+        )
+        == second["name"]
+    )
 
 
 def test_concurrent_updates_reject_one_writer(client, design_context):

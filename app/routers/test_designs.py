@@ -12,6 +12,8 @@ from app.schemas.test_design import (
     CaseGenerateRequest,
     TestCaseRead,
     TestCaseUpdate,
+    TestDesignBulkRename,
+    TestDesignBulkRenameResult,
     TestDesignCreate,
     TestDesignRead,
     TestDesignSummary,
@@ -42,6 +44,21 @@ def create_test_design(
 ) -> TestDesignRead:
     """空の設計書を作成する。"""
     return service.create(db, project_id, data, user.id)
+
+
+@router.post(
+    "/bulk-rename",
+    response_model=TestDesignBulkRenameResult,
+    dependencies=[Depends(require_project_permission("test_plan:read"))],
+)
+def bulk_rename_test_designs(
+    project_id: int,
+    data: TestDesignBulkRename,
+    user: User = Depends(require_project_permission("test_plan:update")),
+    db: Session = Depends(get_db),
+) -> TestDesignBulkRenameResult:
+    """名称を指定順に確定し、失敗した最初の行とその前までの保存結果を返す。"""
+    return service.bulk_rename(db, project_id, data, user)
 
 
 @router.get("/{design_id}", response_model=TestDesignRead)
