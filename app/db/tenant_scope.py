@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 
-from sqlalchemy import and_, event, inspect, or_, select, tuple_
+from sqlalchemy import ColumnElement, and_, event, inspect, or_, select, tuple_
 from sqlalchemy.orm import LoaderCriteriaOption, Session, with_loader_criteria
 
 from app.core.exceptions import ForbiddenError
@@ -209,6 +209,23 @@ MENTION_OWNERS = {
 
 def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
     """テーブルから組織までの所有経路をSQL式で返す。"""
+    return _build_filter(name, tenant_id, user_id, {})
+
+
+def _build_filter(
+    name: str,
+    tenant_id: int,
+    user_id: int | None,
+    conditions: dict[tuple[str, int, int | None], ColumnElement[bool]],
+) -> ColumnElement[bool]:
+    """同じ組み立ての中で、所有経路の共通部分だけを共有する。"""
+
+    def parent_filter(parent: str) -> ColumnElement[bool]:
+        key = (parent, tenant_id, user_id)
+        if key not in conditions:
+            conditions[key] = _build_filter(parent, tenant_id, user_id, conditions)
+        return conditions[key]
+
     table = Base.metadata.tables[name]
     if name == "mcp_connections":
         condition = table.c.tenant_id == tenant_id
@@ -242,7 +259,7 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
             *(
                 table.c[column].in_(
                     select(Base.metadata.tables[parent].c.id).where(
-                        ownership_filter(parent, tenant_id, user_id)
+                        parent_filter(parent)
                     )
                 )
                 for column, parent in MENTION_OWNERS.items()
@@ -252,9 +269,7 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
     return join_conditions(
         *(
             table.c[column].in_(
-                select(Base.metadata.tables[parent].c[key]).where(
-                    ownership_filter(parent, tenant_id, user_id)
-                )
+                select(Base.metadata.tables[parent].c[key]).where(parent_filter(parent))
             )
             for column, parent, key in parents
         )
@@ -293,6 +308,8 @@ def _build_scope_options(
 ) -> tuple[LoaderCriteriaOption, ...]:
     """DBが現在の組織・案件所属を照合するSQL条件を組み立てる。"""
     options = []
+    # この呼び出しで生成するSQL式に限定し、所属や認可の結果は保持しない。
+    conditions: dict[tuple[str, int, int | None], ColumnElement[bool]] = {}
     for model in scoped_models():
         name = model.__tablename__
         # 組織管理の案件一覧には組織権限を使い、内容はProject所属を要求する。
@@ -302,7 +319,7 @@ def _build_scope_options(
         options.append(
             with_loader_criteria(
                 model,
-                ownership_filter(name, tenant_id, scoped_user),
+                _build_filter(name, tenant_id, scoped_user, conditions),
                 include_aliases=True,
             )
         )
