@@ -347,8 +347,8 @@ DESIGN_TOOLS = {
     ),
 }
 
-# 新しい設計操作を開発用に追加しても公開カタログは変えない。
-PLUGIN_DESIGN_READ_TOOLS = {
+# 設計の書込みを開けない環境で、全clientに読取りだけを提示する。
+DESIGN_READ_TOOLS = {
     name: DESIGN_TOOLS[name]
     for name in (
         "search_design_apis",

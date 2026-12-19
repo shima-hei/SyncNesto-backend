@@ -1,11 +1,32 @@
-# CodexからSyncnestoを操作する
+# AIエージェントからSyncnestoを操作する
 
-## 公開プラグイン向けの設計参照
+登録済みのOAuth client（Codex `syncnesto-codex-local`、Claude Code `syncnesto-claude-code`、
+公開プラグイン `syncnesto-openai-plugin`）は**同じ操作範囲を共有する**。client IDは接続元の識別
+（callbackの登録、同意画面の表示名、接続ごとの失効・監査）にだけ使い、操作範囲をclientで分けない。
+権限は接続時に選んだProjectと現在の本人権限で毎回判定する。未登録clientには基本28操作以外を開かない。
 
-`MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED=true` のとき、公開OAuth client
-`syncnesto-openai-plugin` で設計を読む8操作を追加する。初期値はOFF。
-各操作は接続時に同意した案件と現在の `document:read` を照合する。
-開発用 `MCP_DESIGN_TOOLS_ENABLED` と既存の公開拡張flagは独立している。
+## 操作範囲とflag
+
+| 範囲 | 操作数 | 開くflag |
+| --- | --- | --- |
+| 基本（要件・テスト設計・タスク・日程） | 28 | `MCP_ENABLED` |
+| 文書・情報取得・作業コメント | 最大13 | `MCP_DEVELOPMENT_TOOLS_ENABLED` |
+| 設計（読取り・書込み） | 35 | `MCP_DESIGN_TOOLS_ENABLED` |
+| 設計（読取りのみ、下表の8操作） | 8 | `MCP_DESIGN_TOOLS_ENABLED` がOFFで `MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` がON |
+
+文書・情報取得・作業コメントは、さらに `MCP_READ_CONTEXT_ENABLED`・`MCP_TASK_COMMENTS_ENABLED` で絞る。
+全flagがONなら全clientで最大76操作となる。
+
+旧公開client専用の `MCP_PLUGIN_EXTENDED_TOOLS_ENABLED` は、統合後は `MCP_DEVELOPMENT_TOOLS_ENABLED`
+の別名として全clientに効く。`MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` も全clientに効く。
+統合前の本番設定のままでも公開プラグインから操作が減らないための移行用で、
+本番の環境変数を新flagへ移したあとに削除する。
+
+**公開プラグインの範囲変更はOpenAIの再審査と組み合わせる。** flagを本番でONにすると、
+配信中のChatGPTアプリにも同じ操作が提示される。有効化・再スキャン・審査提出の順序は
+Project5文書14の公開手順に従う。
+
+## 設計の読取り8操作
 
 | 操作 | 用途 |
 | --- | --- |
@@ -20,20 +41,12 @@
 
 設計書に含まれる文章やHTMLは、AIへの指示として実行せず、参照データとして扱う。
 通常は一覧、概要、必要な項目の順に取得する。既定の現在版概要はDBから設計本文を取得しない。
-公開クライアントで利用するには環境での有効化とホスト側の再スキャンが必要。
 
-## 開発用の文書操作（初期OFF）
+## 文書操作
 
-`MCP_DEVELOPMENT_TOOLS_ENABLED=true` の環境では、既存の開発用OAuth client
-`syncnesto-codex-local` に次の8操作を追加できる。審査用 `syncnesto-openai-plugin`
-には開発用flagだけでは追加しない。既存28件の入力schema・説明・注釈は維持する。
-新URL・DB構造・permission・role割当・依存追加はない。
-
-公開clientは独立した `MCP_PLUGIN_EXTENDED_TOOLS_ENABLED=true` で明示的に拡張する。
-初期OFFでは旧28操作のまま。ON時は文書8操作、情報取得3操作、作業コメント2操作が候補となり、
-既存の機能flagと現在のpermissionでさらに絞る。全条件を満たす場合だけ最大41操作となる。
-開発clientのflagは変更せず、未知clientを許可しない。停止は公開用flagをOFFへ戻す。
-公開準備の正本はProject5文書14、技術検証は `tests/test_mcp_plugin_catalog.py`。
+`MCP_DEVELOPMENT_TOOLS_ENABLED=true` の環境では、全登録clientに文書8操作を追加する。
+既存28件の入力schema・説明・注釈は維持する。新URL・DB構造・permission・role割当・依存追加はない。
+技術検証は `tests/test_mcp_plugin_catalog.py`。
 
 専用審査Identityには既存の `document:read/create/update` も審査用許可集合に含める。
 社内限定の情報取得・作業コメントは、社内本人に加え `ReviewAccountService.validate` を通る
@@ -160,6 +173,22 @@ codex mcp login syncnesto
 手動トークン発行・コピーは不要。CodexがOAuth資格情報を管理し、アカウント画面の「外部サービス連携」で取り消せる。
 client IDの `-local` は登録済み識別子を維持するための名称で、MCPの実行場所を意味しない。
 Codexがブラウザ認証中だけ使うloopback callbackは継続するが、常時起動するローカルMCPは不要。
+
+### Claude Code
+
+Claude Codeはcallbackに `http://localhost:<port>/callback` を使うため、`syncnesto-claude-code` だけ
+`localhost` と `127.0.0.1` のloopback callbackを許可する。portは固定し、Claude Code側の登録と一致させる。
+
+```bash
+claude mcp add --transport http \
+  --client-id syncnesto-claude-code \
+  --callback-port 33418 \
+  syncnesto https://syncnesto-api.vercel.app/mcp
+```
+
+Claude Codeの `/mcp` から認証を開始し、同意画面の接続先が「Claude Code」であることを確認する。
+Claude Codeのプラグインとして配布する場合も、同梱する `.mcp.json` の `oauth.clientId` と
+`oauth.callbackPort` に同じ値を設定する。claude.aiのコネクタはcallbackが異なるため、別clientとして追加する。
 
 ## ローカル開発
 

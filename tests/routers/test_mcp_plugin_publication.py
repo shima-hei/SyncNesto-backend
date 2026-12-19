@@ -88,10 +88,10 @@ def test_public_client_document_patch_replay_and_flag_rollback(
     )
 
 
-def test_public_design_reads_reuse_web_permissions_and_leave_writes_closed(
+def test_public_design_reads_reuse_web_permissions_and_share_write_flag(
     client, context, db, monkeypatch, create_test_project, assign_project_role
 ):
-    """公開用flag、同意範囲、同一案件の設計ID、応答とSQLの互換性を検証する。"""
+    """読取り専用flag、同意範囲、設計ID、SQL互換と共通の書込みflagを検証する。"""
     user, project, _ = context
     other_project = create_test_project()
     assign_project_role(user=user, project=other_project, role_key="member")
@@ -111,7 +111,7 @@ def test_public_design_reads_reuse_web_permissions_and_leave_writes_closed(
     headers = api_headers(direct, tokens["access_token"])
     args = {"key": False, "design_id": design_id}
 
-    monkeypatch.setattr(settings, "mcp_design_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_design_tools_enabled", False)
     assert (
         operate(direct, headers, "get_design_artifact", project.id, **args).status_code
         == 404
@@ -187,3 +187,11 @@ def test_public_design_reads_reuse_web_permissions_and_leave_writes_closed(
         operate(direct, headers, "get_design_artifact", project.id, **args).status_code
         == 404
     )
+    monkeypatch.setattr(settings, "mcp_design_tools_enabled", True)
+    names = {
+        row["name"]
+        for row in direct.get("/integrations/mcp/catalog", headers=headers).json()[
+            "tools"
+        ]
+    }
+    assert {"get_design_artifact", "patch_design_artifacts"} <= names

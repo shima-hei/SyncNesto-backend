@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.core.config import settings
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLAUDE_CODE_CLIENT_ID, CLIENT_ID, PLUGIN_CLIENT_ID
 from app.models.mcp import McpConnection, McpCredential
 from app.models.task import Task
 from tests.helpers.auth import authorize_as
@@ -136,6 +136,43 @@ def test_plugin_callback_and_client_bound_credentials(client, context, monkeypat
         ).status_code
         == 401
     )
+
+
+def test_claude_code_localhost_flow_is_client_bound(client, context):
+    """Claude Codeはlocalhost callbackで接続し、名前とtokenを他clientと分ける。"""
+    _, project, _ = context
+    callback = "http://localhost:33418/callback"
+    assert begin(client, redirect_uri=callback)[0].status_code == 400
+    response, _, _ = begin(
+        client, client_id=CLAUDE_CODE_CLIENT_ID, redirect_uri=callback
+    )
+    request_id = parse_qs(urlsplit(response.headers["location"]).query)["request_id"][0]
+    consent = client.get("/integrations/mcp/authorization-requests/" + request_id)
+    assert consent.json()["client_name"] == "Claude Code"
+    direct, tokens, code_params = connect(
+        client, project.id, client_id=CLAUDE_CODE_CLIENT_ID, redirect_uri=callback
+    )
+    assert (
+        direct.post(
+            "/oauth/token", data={**code_params, "client_id": CLIENT_ID}
+        ).status_code
+        == 400
+    )
+    refresh = {
+        "client_id": CLAUDE_CODE_CLIENT_ID,
+        "resource": settings.mcp_resource_url,
+        "grant_type": "refresh_token",
+        "refresh_token": tokens["refresh_token"],
+    }
+    assert (
+        direct.post(
+            "/oauth/token", data={**refresh, "client_id": CLIENT_ID}
+        ).status_code
+        == 400
+    )
+    api_headers(direct, tokens["access_token"])
+    rotated = direct.post("/oauth/token", data=refresh)
+    assert rotated.status_code == 200, rotated.text
 
 
 def test_removed_plugin_callback_cannot_be_approved(client, context, monkeypatch):

@@ -1,7 +1,7 @@
 """追加ツールの公開をOAuth clientごとの明示flagで制御する。"""
 
 from app.core.config import settings
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLIENT_IDS
 from app.models.mcp import McpConnection
 from app.schemas import mcp_development as s
 from app.schemas import mcp_read as r
@@ -98,12 +98,12 @@ DEVELOPMENT_TOOLS = {
 
 
 def development_tools(connection: McpConnection) -> dict[str, McpTool]:
-    """開発用flagで公開接続を拡張せず、未知clientも許可しない。"""
-    enabled = {
-        CLIENT_ID: settings.mcp_development_tools_enabled,
-        PLUGIN_CLIENT_ID: settings.mcp_plugin_extended_tools_enabled,
-    }.get(connection.client_id, False)
-    if not enabled:
+    """登録済みclientへ同じ範囲を開き、未知clientは許可しない。"""
+    enabled = (
+        settings.mcp_development_tools_enabled
+        or settings.mcp_plugin_extended_tools_enabled
+    )
+    if connection.client_id not in CLIENT_IDS or not enabled:
         return {}
     return {
         name: tool

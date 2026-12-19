@@ -18,7 +18,7 @@ from app.core.exceptions import (
     NotFoundError,
     VersionConflictError,
 )
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLIENT_IDS
 from app.core.schema_cache import model_json_schema
 from app.db.read_cache import read_cache
 from app.models.mcp import McpConnection
@@ -36,8 +36,8 @@ from app.schemas.test_design import TestDesignUpdate
 from app.services.audit_log import AuditLogService
 from app.services.mcp_auth import McpAuthService
 from app.services.mcp_catalog import (
+    DESIGN_READ_TOOLS,
     DESIGN_TOOLS,
-    PLUGIN_DESIGN_READ_TOOLS,
     TOOLS,
     McpTool,
 )
@@ -123,15 +123,14 @@ class McpOperationsService:
 
     @staticmethod
     def tools(connection: McpConnection) -> dict[str, McpTool]:
-        """クライアントごとに明示された範囲の設計操作を選択する。"""
+        """登録済みclientはflagだけで決まる同じ範囲を共有し、未知clientは開かない。"""
+        if connection.client_id not in CLIENT_IDS:
+            return TOOLS
         design = {}
-        if connection.client_id == CLIENT_ID and settings.mcp_design_tools_enabled:
+        if settings.mcp_design_tools_enabled:
             design = DESIGN_TOOLS
-        if (
-            connection.client_id == PLUGIN_CLIENT_ID
-            and settings.mcp_plugin_design_read_tools_enabled
-        ):
-            design = PLUGIN_DESIGN_READ_TOOLS
+        elif settings.mcp_plugin_design_read_tools_enabled:
+            design = DESIGN_READ_TOOLS
         return {**TOOLS, **development_tools(connection), **design}
 
     def catalog(self, db: Session, connection: McpConnection, user: User) -> list[dict]:

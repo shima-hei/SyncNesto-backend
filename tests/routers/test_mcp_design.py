@@ -480,7 +480,8 @@ def test_collection_settings_and_new_tools_use_local_gate(design_mcp, monkeypatc
         catalog = service.catalog(
             db, McpConnection(project_ids=[1], client_id=PLUGIN_CLIENT_ID), User()
         )
-    assert not {"get_design_items", "patch_design_artifacts"} & {
+    # 公開pluginも同じflagで設計の読取り・書込みを提示する。
+    assert {"get_design_items", "patch_design_artifacts"} <= {
         item["name"] for item in catalog
     }
 

@@ -27,7 +27,7 @@ from tests.routers.test_mcp import remote_context as remote_context
     "enabled,client_id,objectives,count",
     [
         (False, CLIENT_ID, True, 28),
-        (True, PLUGIN_CLIENT_ID, True, 28),
+        (True, PLUGIN_CLIENT_ID, True, 36),
         (True, CLIENT_ID, False, 36),
         (True, CLIENT_ID, True, 36),
     ],
@@ -133,7 +133,7 @@ def test_document_roundtrip_revision_and_replay(development, db):
 def test_gate_and_current_permission_are_checked_on_every_operation(
     development, db, monkeypatch
 ):
-    """flag OFF・審査client・read剥奪は一覧を経由せず指定しても拒否する。"""
+    """flag OFF・未登録client・read剥奪は一覧を経由せず指定しても拒否する。"""
     created = create(development)
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", False)
     assert (
@@ -144,7 +144,7 @@ def test_gate_and_current_permission_are_checked_on_every_operation(
     )
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     connection = db.scalar(select(McpConnection))
-    connection.client_id = PLUGIN_CLIENT_ID
+    connection.client_id = "unknown-client"
     db.commit()
     # token自体のclient bindingが無効なら401、認証済みでも追加操作は404。
     assert call(

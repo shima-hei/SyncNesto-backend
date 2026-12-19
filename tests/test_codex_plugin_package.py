@@ -6,7 +6,7 @@ from zipfile import ZipFile
 import pytest
 
 from app.core.mcp import PLUGIN_CLIENT_ID
-from app.services.mcp_catalog import PLUGIN_DESIGN_READ_TOOLS, TOOLS
+from app.services.mcp_catalog import DESIGN_READ_TOOLS, TOOLS
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS
 from scripts.build_codex_plugin import FILES, ROOT, build
 
@@ -77,7 +77,7 @@ def test_submission_requires_real_listing_and_preserves_oauth(tmp_path):
         auth = server["extensions"]["com.openai"]["auth"]
         assert auth["client"]["clientId"] == PLUGIN_CLIENT_ID
         assert auth["client"]["tokenEndpointAuthMethod"] == "none"
-        tools = set(TOOLS) | set(DEVELOPMENT_TOOLS) | set(PLUGIN_DESIGN_READ_TOOLS)
+        tools = set(TOOLS) | set(DEVELOPMENT_TOOLS) | set(DESIGN_READ_TOOLS)
         for case in manifest["extensions"]["com.openai"]["review"]["test_cases"][
             "positive"
         ]:
