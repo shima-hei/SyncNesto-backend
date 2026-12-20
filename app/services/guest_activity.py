@@ -55,9 +55,10 @@ class GuestActivityService:
                 db, original, actor, query, query.selected_columns.project_id
             )
             t = self.repository.notifications
+            notice = query.selected_columns.notice_id
             db.execute(
                 update(t)
-                .where(t.c.id.in_(query.with_only_columns(t.c.id)))
+                .where(t.c.id.in_(query.with_only_columns(notice)))
                 .values(read_at=func.coalesce(t.c.read_at, func.clock_timestamp()))
             )
             row = db.execute(query).mappings().first()

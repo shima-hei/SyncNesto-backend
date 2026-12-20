@@ -365,3 +365,35 @@ class QaTaskCreated(BaseModel):
     task_id: int
     task_code: str
     item: QaItemRead
+
+
+class GuestQaCreate(BaseModel):
+    """招待ゲストの起票。公開範囲は顧客公開に固定し、回答者・分類は社内側が決める。"""
+
+    title: str = Field(min_length=1, max_length=255)
+    question: str = Field(default="", max_length=20000)
+    due_date: date | None = None
+
+    _title = field_validator("title")(_strip_required)
+
+
+class GuestQaCommentCreate(BaseModel):
+    """招待ゲストのコメント。常に顧客向けで、メンションは扱わない。"""
+
+    body: str = Field(min_length=1, max_length=20000)
+    parent_comment_id: int | None = None
+
+    _body = field_validator("body")(_strip_required)
+
+
+class QaGuestAnswererRead(BaseModel):
+    """顧客公開の質問の回答者にできる、有効な参加中の招待ゲスト。"""
+
+    id: int
+    name: str
+    display_label: str
+    expires_at: datetime
+
+
+class QaGuestAnswererList(BaseModel):
+    items: list[QaGuestAnswererRead]

@@ -1,6 +1,7 @@
 """Q&Aの登録・編集・状態遷移・関連・タスク化/ToDo化の業務ルール。"""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime
 
 from pydantic import ValidationError
@@ -17,6 +18,7 @@ from app.core.exceptions import (
     NotFoundError,
 )
 from app.models.notification import NotificationTargetType, NotificationType
+from app.models.project import Project
 from app.models.qa import QA_OPEN_STATUSES, QaCategory, QaChangeLog, QaItem, QaItemLink
 from app.models.requirement import RequirementDocument
 from app.models.todo import Todo, TodoLink
@@ -56,6 +58,7 @@ from app.services.audit_log import AuditLogService
 from app.services.authorization import AuthorizationService
 from app.services.conflict import raise_if_version_conflict
 from app.services.notification import NotificationService
+from app.services.qa_guest_notice import QaGuestAccess
 
 QUESTION_FIELDS = ("title", "question", "answerer_id", "due_date", "category_id")
 LOGGED_FIELDS = (*QUESTION_FIELDS, "visibility", "answer")
@@ -933,8 +936,15 @@ class QaService:
     def _validate_answerer(
         self, db: Session, project_id: int, answerer_id: int | None, visibility: str
     ) -> None:
-        """社内限定の質問ではゲスト種別を回答者にしない（Q-03）。"""
+        """社内限定の質問ではゲスト種別を回答者にしない（Q-03）。
+
+        顧客公開の質問では、案件メンバーに加えて参加中の招待ゲストも回答者にできる。
+        """
         if answerer_id is None:
+            return
+        if visibility == "customer" and QaGuestAccess().is_participant(
+            db, project_id, answerer_id
+        ):
             return
         query = (
             CommentMentionRepository()
@@ -1055,18 +1065,21 @@ class QaService:
                     )
                 )
             )
-        NotificationService().emit(
-            db,
-            recipient_ids=recipient_ids,
-            actor_id=actor.id,
-            project_id=item.project_id,
-            kind=kind,
-            target_type=NotificationTargetType.QA_ITEM,
-            target_id=item.id,
-            version=item.version,
-            target_title=f"{item.qa_code} {item.title}",
-            context={"qa_item_id": item.id},
-        )
+        with _internal_recipients_scope(db, item.project_id):
+            NotificationService().emit(
+                db,
+                recipient_ids=recipient_ids,
+                actor_id=actor.id,
+                project_id=item.project_id,
+                kind=kind,
+                target_type=NotificationTargetType.QA_ITEM,
+                target_id=item.id,
+                version=item.version,
+                target_title=f"{item.qa_code} {item.title}",
+                context={"qa_item_id": item.id},
+            )
+        # 招待ゲストは案件メンバーではないため、共有通知で届ける。
+        QaGuestAccess().notify(db, item, actor.id, kind, recipient_ids)
 
     def _notify_assigned(
         self, db: Session, item: QaItem, actor: User, *, previous: int | None
@@ -1129,6 +1142,28 @@ class QaService:
             except ValidationError:
                 continue
         return self._readable(db, user, references)
+
+
+@contextmanager
+def _internal_recipients_scope(db: Session, project_id: int) -> Iterator[None]:
+    """招待ゲストの共有経路では、社内の宛先判定だけ案件の組織で行う。
+
+    共有経路のsessionは組織を持たないため、通知の宛先（組織の有効メンバー）を
+    判定する間だけ案件の組織を設定する。ゲストの書き込みは先にflushして、
+    組織内の参照検証の対象にしない。
+    """
+    if db.info.get("tenant_id") is not None:
+        yield
+        return
+    db.flush()
+    db.info["tenant_id"] = db.scalar(
+        select(Project.tenant_id).where(Project.id == project_id)
+    )
+    try:
+        yield
+    finally:
+        db.info.pop("tenant_id", None)
+        db.info.pop("tenant_scope_options", None)
 
 
 def _json(value):

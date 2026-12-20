@@ -122,6 +122,22 @@ GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS = {
     ("post", _SHARED_FORMAL + "/decision"),
 }
 
+# 招待ゲストのQ&A（QA-007）は参加IDと本人を検証し、組織選択を要求しない。
+_SHARED_QA = "/shared/projects/{participation_id}/qa-items"
+GUEST_QA_IDENTITY_OPERATIONS = {
+    ("get", _SHARED_QA),
+    ("post", _SHARED_QA),
+    ("get", _SHARED_QA + "/summary"),
+    ("get", _SHARED_QA + "/{qa_id}"),
+    ("post", _SHARED_QA + "/{qa_id}/answer"),
+    ("post", _SHARED_QA + "/{qa_id}/accept"),
+    ("post", _SHARED_QA + "/{qa_id}/return"),
+    ("post", _SHARED_QA + "/{qa_id}/withdraw"),
+    ("get", _SHARED_QA + "/{qa_id}/comments"),
+    ("post", _SHARED_QA + "/{qa_id}/comments"),
+    ("get", _SHARED_QA + "/{qa_id}/change-logs"),
+}
+
 SHARED_NOTIFICATION_IDENTITY_OPERATIONS = {
     ("get", "/shared/notifications"),
     ("get", "/shared/notifications/unread-count"),
@@ -448,6 +464,7 @@ def test_all_business_routes_require_tenant_context(client):
         recipient_router,
         same_origin,
     )
+    from app.routers.guest_qa import router as guest_qa_router
     from app.routers.guest_requirement_workflow import shared_router as workflow_router
     from app.routers.guest_workspace import activity_router, comment_router
     from app.routers.guest_workspace import shared_router as workspace_router
@@ -466,6 +483,7 @@ def test_all_business_routes_require_tenant_context(client):
     invitation_count = 0
     approval_count = 0
     workflow_count = 0
+    guest_qa_count = 0
     notification_count = 0
     email_count = 0
     for path, operations in client.app.openapi()["paths"].items():
@@ -515,6 +533,20 @@ def test_all_business_routes_require_tenant_context(client):
                     p["name"] == "X-Tenant-ID" for p in operation.get("parameters", [])
                 )
                 workflow_count += 1
+                continue
+            if (method, path) in GUEST_QA_IDENTITY_OPERATIONS:
+                route = next(
+                    route
+                    for route in guest_qa_router.routes
+                    if isinstance(route, APIRoute)
+                    and route.path == path
+                    and method.upper() in route.methods
+                )
+                assert has_current_user(route.dependant), (method, path)
+                assert not any(
+                    p["name"] == "X-Tenant-ID" for p in operation.get("parameters", [])
+                )
+                guest_qa_count += 1
                 continue
             if (method, path) in GUEST_APPROVAL_IDENTITY_OPERATIONS:
                 route = next(
@@ -596,6 +628,7 @@ def test_all_business_routes_require_tenant_context(client):
     assert invitation_count == len(INVITATION_IDENTITY_OPERATIONS)
     assert approval_count == len(GUEST_APPROVAL_IDENTITY_OPERATIONS)
     assert workflow_count == len(GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS)
+    assert guest_qa_count == len(GUEST_QA_IDENTITY_OPERATIONS)
     assert notification_count == len(SHARED_NOTIFICATION_IDENTITY_OPERATIONS)
     assert email_count == len(EMAIL_IDENTITY_OPERATIONS)
 
@@ -975,6 +1008,7 @@ def test_every_business_operation_rejects_unowned_tenant(client, create_test_use
                 | INVITATION_IDENTITY_OPERATIONS
                 | GUEST_APPROVAL_IDENTITY_OPERATIONS
                 | GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS
+                | GUEST_QA_IDENTITY_OPERATIONS
                 | SHARED_NOTIFICATION_IDENTITY_OPERATIONS
                 | EMAIL_IDENTITY_OPERATIONS
             ):

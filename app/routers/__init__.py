@@ -28,6 +28,7 @@ from app.routers import (
     gantt_order,
     guest_fixed_approvals,
     guest_invitations,
+    guest_qa,
     guest_requirement_workflow,
     guest_workspace,
     health,
@@ -78,6 +79,7 @@ def include_business_routers(api: APIRouter) -> None:
     api.include_router(guest_workspace.shared_router)
     api.include_router(guest_workspace.comment_router)
     api.include_router(guest_workspace.activity_router)
+    api.include_router(guest_qa.router)
     api.include_router(mfa.router)
     api.include_router(mfa.operator_router)
     api.include_router(mcp.browser_router)
@@ -93,6 +95,7 @@ def include_business_routers(api: APIRouter) -> None:
         fixed_approvals.router,
         guest_fixed_approvals.router,
         guest_invitations.router,
+        guest_qa.internal_router,
         guest_requirement_workflow.router,
         guest_requirement_workflow.approval_router,
         guest_workspace.router,

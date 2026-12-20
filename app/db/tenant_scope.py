@@ -5,7 +5,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 
-from sqlalchemy import ColumnElement, and_, event, inspect, or_, select, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    event,
+    func,
+    inspect,
+    or_,
+    select,
+    tuple_,
+)
 from sqlalchemy.orm import LoaderCriteriaOption, Session, with_loader_criteria
 
 from app.core.exceptions import ForbiddenError
@@ -367,6 +376,8 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
     existing: dict[str, set[tuple]] = {}
     identity_references: set[int] = set()
     guest_identities: set[int] = set()
+    # 顧客公開のQ&Aの回答者だけは、その案件に参加中の招待ゲストも許す（QA-007、Q-02）。
+    participant_references: set[tuple[int, int]] = set()
     new_rows = db.new
     pending_by_table: dict[str, list] = {}
     for row in new_rows:
@@ -411,6 +422,8 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
                         and column.name == "user_id"
                     ):
                         guest_identities.add(value)
+                    elif name == "qa_items" and column.name == "answerer_id":
+                        participant_references.add((row.project_id, value))
                     else:
                         identity_references.add(value)
                 if parent not in OWNERS and parent not in {
@@ -477,6 +490,14 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
         )
         if allowed_guests != guest_identities:
             raise ForbiddenError()
+    if participant_references:
+        participants = _current_guest_participants(
+            db, tenant_id, participant_references
+        )
+        # 参加中のゲストでなければ、通常どおり組織メンバーであることを要求する。
+        identity_references |= {
+            user for pair in participant_references - participants for _, user in [pair]
+        }
     if identity_references:
         users = Base.metadata.tables["users"]
         memberships = Base.metadata.tables["tenant_members"]
@@ -497,3 +518,42 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
         )
         if allowed_identities != identity_references:
             raise ForbiddenError()
+
+
+def _current_guest_participants(
+    db: Session, tenant_id: int, pairs: set[tuple[int, int]]
+) -> set[tuple[int, int]]:
+    """同じ組織の案件に、現在有効な参加（期限内・失効なし・組織外）を持つ組だけ返す。"""
+    parts, projects, users, memberships = (
+        Base.metadata.tables[name]
+        for name in (
+            "project_guest_participations",
+            "projects",
+            "users",
+            "tenant_members",
+        )
+    )
+    return set(
+        db.connection()
+        .execute(
+            select(parts.c.project_id, parts.c.user_id)
+            .join(projects, projects.c.id == parts.c.project_id)
+            .join(users, users.c.id == parts.c.user_id)
+            .where(
+                tuple_(parts.c.project_id, parts.c.user_id).in_(pairs),
+                projects.c.tenant_id == tenant_id,
+                projects.c.deleted_at.is_(None),
+                parts.c.status == "active",
+                parts.c.expires_at > func.clock_timestamp(),
+                users.c.is_active.is_(True),
+                users.c.deleted_at.is_(None),
+                ~users.c.id.in_(
+                    select(memberships.c.user_id).where(
+                        memberships.c.tenant_id == tenant_id,
+                        memberships.c.status == "active",
+                    )
+                ),
+            )
+        )
+        .tuples()
+    )
