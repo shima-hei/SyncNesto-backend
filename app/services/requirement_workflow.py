@@ -626,10 +626,10 @@ class RequirementWorkflowService:
             open_issues, resolved_issues, blocking_issues = (
                 self.repository.management_issue_counts(work, document_id)
             )
-            open_qa, blocking_qa = (
+            open_qa, blocking_qa, resolved_qa = (
                 QaRepository().document_counts(work, project_id, document_id)
                 if actor.user_type == UserType.INTERNAL and permits("qa:read")
-                else (None, None)
+                else (None, None, None)
             )
             return RequirementReviewManagementRead(
                 current_review=requests.get("review"),
@@ -652,6 +652,7 @@ class RequirementWorkflowService:
                 blocking_issue_count=blocking_issues,
                 open_qa_count=open_qa,
                 blocking_qa_count=blocking_qa,
+                resolved_qa_count=resolved_qa,
             )
 
     def list(

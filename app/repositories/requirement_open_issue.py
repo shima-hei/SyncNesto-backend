@@ -2,9 +2,10 @@
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import or_, text
+from sqlalchemy import ColumnElement, exists, or_, select, text
 from sqlalchemy.orm import Session
 
+from app.models.qa import QaItem
 from app.models.requirement import (
     RequirementOpenIssue,
 )
@@ -14,8 +15,29 @@ from app.schemas.requirement import (
 )
 
 
+def unmigrated_open_issue() -> ColumnElement[bool]:
+    """Q&Aへ移行していない未決事項だけを残す条件（OI-002）。
+
+    移行済みの未決事項は過去の記録として読み取り専用で残し、一覧・件数・承認判定・
+    出力では移行先のQ&Aとして数える。移行先のQ&Aを削除しても元の未決事項は戻さない。
+    """
+    return ~exists().where(QaItem.legacy_open_issue_id == RequirementOpenIssue.id)
+
+
 class RequirementOpenIssueRepository:
     """RequirementOpenIssueテーブルへのデータアクセス処理を提供する。"""
+
+    def migrated_qa_items(self, db: Session, issue_ids: list[int]) -> dict[int, QaItem]:
+        """未決事項IDごとの移行先Q&A（削除済みを含む）。"""
+        if not issue_ids:
+            return {}
+        return {
+            item.legacy_open_issue_id: item
+            for item in db.scalars(
+                select(QaItem).where(QaItem.legacy_open_issue_id.in_(issue_ids))
+            )
+            if item.legacy_open_issue_id is not None
+        }
 
     def create(
         self,
@@ -142,6 +164,7 @@ class RequirementOpenIssueRepository:
         query = db.query(RequirementOpenIssue).filter(
             RequirementOpenIssue.document_id.in_(document_ids),
             RequirementOpenIssue.deleted_at.is_(None),
+            unmigrated_open_issue(),
         )
         if q:
             like_pattern = f"%{q}%"
@@ -188,6 +211,7 @@ class RequirementOpenIssueRepository:
             .filter(
                 RequirementOpenIssue.document_id == document_id,
                 RequirementOpenIssue.deleted_at.is_(None),
+                unmigrated_open_issue(),
             )
             .order_by(RequirementOpenIssue.id)
             .all()

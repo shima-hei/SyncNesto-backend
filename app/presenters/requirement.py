@@ -2,6 +2,7 @@
 
 from typing import cast
 
+from app.models.qa import QaItem
 from app.models.requirement import (
     Requirement,
     RequirementApproval,
@@ -299,16 +300,22 @@ def build_requirement_list_response(
 
 def build_requirement_open_issue_response(
     issue: RequirementOpenIssue,
+    migrated: QaItem | None = None,
 ) -> RequirementOpenIssueRead:
     """未決事項レスポンスを組み立てる。
 
     Args:
         issue: レスポンスへ変換する未決事項。
+        migrated: Q&Aへ移行済みの場合の移行先。内容は移行時点の記録のまま返す。
 
     Returns:
         未決事項読み取りレスポンス。
     """
-    return RequirementOpenIssueRead.model_validate(issue)
+    response = RequirementOpenIssueRead.model_validate(issue)
+    if migrated is not None:
+        response.migrated_qa_id = migrated.id
+        response.migrated_qa_code = migrated.qa_code
+    return response
 
 
 def build_requirement_open_issue_list_response(

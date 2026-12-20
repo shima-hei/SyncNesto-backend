@@ -110,6 +110,12 @@ class QaItem(Base):
         Index("ix_qa_items_project_status", "project_id", "status"),
         Index("ix_qa_items_answerer_status", "answerer_id", "status"),
         Index("ix_qa_items_asker_status", "asker_id", "status"),
+        Index(
+            "uq_qa_items_legacy_open_issue_id",
+            "legacy_open_issue_id",
+            unique=True,
+            postgresql_where=text("legacy_open_issue_id IS NOT NULL"),
+        ),
         {"comment": db_comment("Q&A", "案件内の質問・回答・確認状態")},
     )
 
@@ -201,6 +207,15 @@ class QaItem(Base):
     )
     impact_scope: Mapped[str | None] = mapped_column(
         Text, comment=db_comment("影響範囲", "未決事項としての影響範囲")
+    )
+    legacy_open_issue_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "requirement_open_issues.id", name="fk_qa_items_legacy_open_issue_id"
+        ),
+        comment=db_comment(
+            "移行元の未決事項ID",
+            "未決事項から移行したQ&Aだけが持つ。移行済みの未決事項は読み取り専用",
+        ),
     )
     version: Mapped[int] = mapped_column(
         Integer, default=1, server_default="1", comment=db_comment("版", "楽観的排他")

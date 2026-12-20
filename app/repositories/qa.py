@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import date
 
-from sqlalchemy import Integer, Select, case, cast, func, or_, select, text
+from sqlalchemy import Integer, Select, case, cast, func, or_, select, text, true
 from sqlalchemy.orm import Session
 
 from app.models.qa import (
@@ -17,6 +17,8 @@ from app.models.qa import (
 
 # タスク採番（1398362937）・ボード（1398362938）と重ならない案件単位のロック。
 QA_CODE_LOCK = 1398362950
+# 未決事項から移したQ&Aの監査ログ。ロールバック後も番号を再利用しないために読む。
+QA_MIGRATED_EVENT = "qa_item.migrated_from_open_issue"
 
 
 @dataclass(frozen=True)
@@ -38,18 +40,29 @@ class QaRepository:
     """論理削除済みを除いて案件内のQ&Aを扱う。"""
 
     def next_code(self, db: Session, project_id: int) -> str:
-        """同じ案件の採番をtransaction終了まで直列化し、削除済みも数える。"""
+        """同じ案件の採番をtransaction終了まで直列化し、削除済みも数える。
+
+        未決事項の移行をロールバックして消したQ&Aの番号も、移行時の監査ログから
+        数えて再利用しない（OI-002）。
+        """
         db.execute(
             text("SELECT pg_advisory_xact_lock(:lock, :project_id)"),
             {"lock": QA_CODE_LOCK, "project_id": project_id},
         )
         maximum = db.execute(
             text("""
-                SELECT COALESCE(MAX(CAST(substring(qa_code from '^QA-([0-9]+)$')
-                    AS INTEGER)), 0)
-                FROM qa_items WHERE project_id = :project_id
+                SELECT GREATEST(
+                    (SELECT COALESCE(MAX(CAST(
+                        substring(qa_code from '^QA-([0-9]+)$') AS INTEGER)), 0)
+                    FROM qa_items WHERE project_id = :project_id),
+                    (SELECT COALESCE(MAX(CAST(
+                        substring(metadata->>'qa_code' from '^QA-([0-9]+)$')
+                        AS INTEGER)), 0)
+                    FROM audit_logs
+                    WHERE project_id = :project_id AND event_type = :migrated)
+                )
             """),
-            {"project_id": project_id},
+            {"project_id": project_id, "migrated": QA_MIGRATED_EVENT},
         ).scalar_one()
         return f"QA-{maximum + 1}"
 
@@ -175,20 +188,60 @@ class QaRepository:
 
     def document_counts(
         self, db: Session, project_id: int, document_id: int
-    ) -> tuple[int, int]:
-        """要件定義書に紐付いた未解決件数と、そのうち承認前に解決が必要な件数。"""
+    ) -> tuple[int, int, int]:
+        """要件定義書に紐付いた未解決件数、そのうち承認前に解決が必要な件数、
+        解決済み・取り下げの件数。"""
         open_ = QaItem.status.in_(QA_OPEN_STATUSES)
         row = db.execute(
             select(
                 func.count().filter(open_),
                 func.count().filter(open_, QaItem.blocks_approval.is_(True)),
+                func.count().filter(~open_),
             ).where(
                 QaItem.project_id == project_id,
                 QaItem.requirement_document_id == document_id,
                 QaItem.deleted_at.is_(None),
             )
         ).one()
-        return int(row[0]), int(row[1])
+        return int(row[0]), int(row[1]), int(row[2])
+
+    def document_items(
+        self, db: Session, project_id: int, document_id: int, *, customer_only: bool
+    ) -> list[tuple[QaItem, int | None]]:
+        """要件定義書の未決事項の章に載せるQ&Aと、関連する要件ID（OI-002）。
+
+        移行した未決事項は元の順、その後に新しく紐付いたQ&Aを並べる。
+        """
+        items = list(
+            db.scalars(
+                select(QaItem)
+                .where(
+                    QaItem.project_id == project_id,
+                    QaItem.requirement_document_id == document_id,
+                    QaItem.deleted_at.is_(None),
+                    QaItem.visibility == "customer" if customer_only else true(),
+                )
+                .order_by(
+                    QaItem.legacy_open_issue_id.is_(None),
+                    QaItem.legacy_open_issue_id,
+                    QaItem.id,
+                )
+            )
+        )
+        related: dict[int, int] = {}
+        if items:
+            for qa_item_id, target_id in db.execute(
+                select(QaItemLink.qa_item_id, QaItemLink.target_id)
+                .where(
+                    QaItemLink.qa_item_id.in_([item.id for item in items]),
+                    QaItemLink.target_kind == "requirement",
+                    QaItemLink.container_id == document_id,
+                )
+                .order_by(QaItemLink.id)
+            ):
+                if target_id.isdigit():
+                    related.setdefault(qa_item_id, int(target_id))
+        return [(item, related.get(item.id)) for item in items]
 
     def categories(self, db: Session, project_id: int) -> list[QaCategory]:
         """未削除の分類を表示順で返す。"""

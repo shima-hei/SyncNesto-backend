@@ -22,6 +22,7 @@ from app.schemas.requirement import (
     StandardRequirementDocumentCreate,
     StandardRequirementDocumentResult,
 )
+from app.services.qa import is_guest
 from app.services.standard_requirement_document import (
     StandardRequirementDocumentService,
 )
@@ -263,5 +264,6 @@ def export_requirement_document(
         document_id=document_id,
         export_in=export_in,
         actor_id=current_user.id,
+        customer_only=is_guest(current_user),
     )
     return build_requirement_document_export_response(export_result)
