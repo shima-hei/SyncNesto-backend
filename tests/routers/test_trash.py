@@ -306,7 +306,13 @@ def test_purge_each_kind_retains_related_business_data(
                 specification_id=incoming.id, related_specification_id=specification.id
             )
         )
-    qa_item = QaItem(project_id=project.id, qa_code="QA-1", title="回収するQ&A")
+    qa_item = QaItem(
+        project_id=project.id,
+        qa_code="QA-1",
+        title="回収するQ&A",
+        requirement_document_id=reqdoc.id,
+        blocks_approval=True,
+    )
     todo = Todo(project_id=project.id, title="回収するToDo")
     db.add_all([qa_item, todo])
     db.flush()
@@ -377,6 +383,11 @@ def test_purge_each_kind_retains_related_business_data(
         assert db.get(Task, child.id).parent_task_id is None
     if kind == "requirement_section":
         assert db.get(Requirement, requirement.id).section_id is None
+    if kind == "requirement_document":
+        # 承認前解決は要件定義書と一緒に外し、Q&A自体は残す。
+        kept = db.get(QaItem, qa_item.id)
+        assert kept is not None
+        assert kept.requirement_document_id is None and not kept.blocks_approval
     if kind == "document_attachment":
         assert db.get(ProjectDocument, identity) is not None
 

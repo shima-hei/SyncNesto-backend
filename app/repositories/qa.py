@@ -31,6 +31,7 @@ class QaListFilters:
     visibility: str | None = None
     overdue: bool | None = None
     customer_only: bool = False
+    requirement_document_id: int | None = None
 
 
 class QaRepository:
@@ -95,6 +96,10 @@ class QaRepository:
             statement = statement.where(QaItem.asker_id == filters.asker_id)
         if filters.visibility is not None:
             statement = statement.where(QaItem.visibility == filters.visibility)
+        if filters.requirement_document_id is not None:
+            statement = statement.where(
+                QaItem.requirement_document_id == filters.requirement_document_id
+            )
         if filters.overdue is not None:
             overdue = (
                 QaItem.due_date.is_not(None)
@@ -167,6 +172,23 @@ class QaRepository:
             .one()
         )
         return dict(row)
+
+    def document_counts(
+        self, db: Session, project_id: int, document_id: int
+    ) -> tuple[int, int]:
+        """要件定義書に紐付いた未解決件数と、そのうち承認前に解決が必要な件数。"""
+        open_ = QaItem.status.in_(QA_OPEN_STATUSES)
+        row = db.execute(
+            select(
+                func.count().filter(open_),
+                func.count().filter(open_, QaItem.blocks_approval.is_(True)),
+            ).where(
+                QaItem.project_id == project_id,
+                QaItem.requirement_document_id == document_id,
+                QaItem.deleted_at.is_(None),
+            )
+        ).one()
+        return int(row[0]), int(row[1])
 
     def categories(self, db: Session, project_id: int) -> list[QaCategory]:
         """未削除の分類を表示順で返す。"""

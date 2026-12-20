@@ -89,6 +89,10 @@ class QaItemCreate(BaseModel):
     due_date: date | None = None
     category_id: int | None = None
     visibility: QaVisibility = "internal"
+    # 未決事項の役割（OI-001）。設定には requirement:update が必要。
+    requirement_document_id: int | None = None
+    blocks_approval: bool = False
+    impact_scope: str | None = Field(default=None, max_length=2000)
 
     _title = field_validator("title")(_strip_required)
 
@@ -104,6 +108,9 @@ class QaItemUpdate(BaseModel):
     category_id: int | None = None
     visibility: QaVisibility | None = None
     answer: str | None = Field(default=None, max_length=20000)
+    requirement_document_id: int | None = None
+    blocks_approval: bool | None = None
+    impact_scope: str | None = Field(default=None, max_length=2000)
 
     @field_validator("title")
     @classmethod
@@ -152,6 +159,13 @@ class QaReopen(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
 
+class QaRequirementDocumentRead(BaseModel):
+    """紐付いた要件定義書。ゴミ箱にある場合は返さない。"""
+
+    id: int
+    title: str
+
+
 class QaItemRead(BaseModel):
     """Q&Aの詳細と一覧の行。"""
 
@@ -175,6 +189,7 @@ class QaItemRead(BaseModel):
     withdrawn_reason: str | None
     withdrawn_at: datetime | None
     requirement_document_id: int | None
+    requirement_document: QaRequirementDocumentRead | None
     blocks_approval: bool
     impact_scope: str | None
     version: int

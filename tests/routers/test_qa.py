@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from app.models.notification import Notification
 from app.models.qa import QaChangeLog, QaItem, QaItemLink
+from app.models.requirement import RequirementOpenIssue
 from app.models.task import Task
 from app.models.user import UserType
 from app.services.qa import QaService
@@ -428,3 +429,102 @@ def test_categories_summary_and_filters(qa):
     )
     assert client.get(base + f"/qa-items/{overdue['id']}").json()["category"] is None
     assert client.get(base + "/qa-categories").json()["items"] == []
+
+
+def test_requirement_role_blocks_formal_approval(
+    qa, db, create_test_user, assign_project_role, create_test_requirement_document
+):
+    """未決事項の役割（OI-001）：承認判定・件数・権限・ゲストへの非表示。"""
+    project, users, base, as_ = qa
+    document = create_test_requirement_document(project=project)
+    approver = create_test_user(email="approver@example.com", name="approver")
+    assign_project_role(user=approver, project=project, role_key="project_admin")
+    client = as_("admin")
+    # 要件定義書なしでは承認前解決を設定できない。
+    response = client.post(
+        base + "/qa-items", json={"title": "x", "blocks_approval": True}
+    )
+    assert response.status_code == 400
+    blocking = create(
+        client,
+        base,
+        title="移行方針",
+        requirement_document_id=document.id,
+        blocks_approval=True,
+        impact_scope="画面A",
+    )
+    assert blocking["requirement_document"] == {
+        "id": document.id,
+        "title": document.title,
+    }
+    plain = create(client, base, title="補足", requirement_document_id=document.id)
+    public = create(
+        client,
+        base,
+        title="顧客向け",
+        visibility="customer",
+        requirement_document_id=document.id,
+    )
+    issue = RequirementOpenIssue(
+        document_id=document.id, issue_code="ISSUE-1", title="既存の未決事項"
+    )
+    db.add(issue)
+    db.commit()
+
+    doc_url = base + f"/requirement-documents/{document.id}"
+    preview_url = doc_url + "/formal-approval-requests/preview"
+    payload = {"document_version": document.version, "participant_ids": [approver.id]}
+
+    def blockers():
+        response = client.post(preview_url, json=payload)
+        assert response.status_code == 200, response.text
+        return response.json()["blockers"]
+
+    assert blockers() == [
+        {"kind": "open_issue", "id": str(issue.id), "title": "既存の未決事項"},
+        {"kind": "qa_item", "id": str(blocking["id"]), "title": "QA-1 移行方針"},
+    ]
+    management = client.get(doc_url + "/review-management").json()
+    assert (management["open_qa_count"], management["blocking_qa_count"]) == (3, 1)
+    assert management["open_issue_count"] == 1
+    listed = client.get(
+        base + "/qa-items", params={"requirement_document_id": document.id}
+    ).json()
+    assert {row["id"] for row in listed["items"]} == {
+        blocking["id"],
+        plain["id"],
+        public["id"],
+    }
+
+    # ゲスト種別には要件定義書との紐付けを返さず、設定もさせない。
+    guest = as_("guest")
+    read = guest.get(base + f"/qa-items/{public['id']}").json()
+    assert read["requirement_document_id"] is None
+    assert read["requirement_document"] is None
+    response = guest.patch(
+        base + f"/qa-items/{public['id']}",
+        json={"version": public["version"], "impact_scope": "x"},
+    )
+    assert response.status_code == 403
+
+    # 要件定義書を外すと承認前解決も外れる。
+    client = as_("admin")
+    url = base + f"/qa-items/{plain['id']}"
+    plain = client.patch(
+        url, json={"version": plain["version"], "blocks_approval": True}
+    )
+    assert plain.status_code == 200, plain.text
+    cleared = client.patch(
+        url,
+        json={"version": plain.json()["version"], "requirement_document_id": None},
+    ).json()
+    assert cleared["requirement_document_id"] is None
+    assert cleared["blocks_approval"] is False
+
+    # 取り下げたQ&Aは承認を止めない。既存の未決事項の判定は変わらない。
+    withdrawn = client.post(
+        base + f"/qa-items/{blocking['id']}/withdraw",
+        json={"version": blocking["version"], "reason": "不要になった"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert [row["kind"] for row in blockers()] == ["open_issue"]

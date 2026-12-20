@@ -40,7 +40,7 @@ from app.schemas.qa import (
 )
 from app.schemas.smart_link import SmartLinkKind
 from app.schemas.todo import TodoRead
-from app.services.qa import QaService
+from app.services.qa import QaService, is_guest
 from app.services.qa_category import QaCategoryService
 from app.services.qa_comment import QaCommentService
 
@@ -60,6 +60,7 @@ def list_filters(
     scope: QaListScope,
     visibility: QaVisibility | None,
     overdue: bool | None,
+    requirement_document_id: int | None = None,
 ) -> QaListFilters:
     """表示範囲（自分への質問・自分の質問）を回答者・質問者の条件にする。"""
     if scope == "assigned_to_me":
@@ -74,6 +75,8 @@ def list_filters(
         asker_id=asker_id,
         visibility=visibility,
         overdue=overdue,
+        # ゲスト種別には要件定義書との紐付けを見せないため条件にも使わない。
+        requirement_document_id=None if is_guest(user) else requirement_document_id,
     )
 
 
@@ -88,6 +91,7 @@ def list_qa_items(
     scope: QaListScope = "all",
     visibility: QaVisibility | None = None,
     overdue: bool | None = None,
+    requirement_document_id: int | None = None,
     sort: QaSort = "-code",
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
@@ -105,6 +109,7 @@ def list_qa_items(
         scope,
         visibility,
         overdue,
+        requirement_document_id,
     )
     return service.list(
         db, user, project_id, filters, sort=sort, page=page, page_size=page_size
@@ -120,12 +125,22 @@ def summarize_qa_items(
     asker_id: int | None = None,
     scope: QaListScope = "all",
     visibility: QaVisibility | None = None,
+    requirement_document_id: int | None = None,
     user: User = Depends(require_project_permission("qa:read")),
     db: Session = Depends(get_db),
 ):
     """一覧上部の状態別件数。状態以外の条件は一覧と同じ。"""
     filters = list_filters(
-        user, q, None, category_id, answerer_id, asker_id, scope, visibility, None
+        user,
+        q,
+        None,
+        category_id,
+        answerer_id,
+        asker_id,
+        scope,
+        visibility,
+        None,
+        requirement_document_id,
     )
     return service.summary(db, user, project_id, filters)
 

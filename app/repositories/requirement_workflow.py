@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models.artifact_release import ArtifactRelease, ArtifactReleaseNode
 from app.models.project import Project, ProjectMember
+from app.models.qa import QA_OPEN_STATUSES, QaItem
 from app.models.requirement import RequirementOpenIssue
 from app.models.requirement_workflow import (
     RequirementReviewThread,
@@ -180,12 +181,28 @@ class RequirementWorkflowRepository:
             )
             .order_by(issue.id)
         )
+        # Q&Aの未決事項の役割（OI-001）。解決済み・取り下げは止めない。
+        qa_items = db.execute(
+            select(QaItem.id, QaItem.qa_code, QaItem.title, QaItem.version)
+            .where(
+                QaItem.project_id == project_id,
+                QaItem.requirement_document_id == document_id,
+                QaItem.deleted_at.is_(None),
+                QaItem.blocks_approval.is_(True),
+                QaItem.status.in_(QA_OPEN_STATUSES),
+            )
+            .order_by(QaItem.id)
+        )
         return [
             *(
                 ("correction", str(row.id), row.body.splitlines()[0][:160], row.version)
                 for row in corrections
             ),
             *(("open_issue", str(row.id), row.title, row.version) for row in issues),
+            *(
+                ("qa_item", str(row.id), f"{row.qa_code} {row.title}", row.version)
+                for row in qa_items
+            ),
         ]
 
     def management_requests(

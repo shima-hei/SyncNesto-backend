@@ -115,6 +115,13 @@ QA_ANSWERER_INVALID = "回答者には案件のメンバーを指定してくだ
 QA_VISIBILITY_FORBIDDEN = "公開範囲は管理者だけが設定できます"
 QA_COMMENT_AUDIENCE_INVALID = "顧客向けコメントは顧客公開の質問にだけ投稿できます"
 QA_MENTION_GUEST_FORBIDDEN = "社内向けの内容でゲストをメンションすることはできません"
+QA_REQUIREMENT_FORBIDDEN = (
+    "要件定義書との紐付けは要件を編集できる社内メンバーだけが設定できます"
+)
+QA_REQUIREMENT_DOCUMENT_NOT_FOUND = "要件定義書が見つかりません"
+QA_BLOCKS_APPROVAL_REQUIRES_DOCUMENT = (
+    "承認前に解決が必要にするには要件定義書を選んでください"
+)
 TODO_NOT_FOUND = "ToDoが見つかりません"
 TODO_TITLE_REQUIRED = "ToDo内容を入力してください"
 TODO_ASSIGNEE_INVALID = "担当者には案件の社内メンバーを指定してください"

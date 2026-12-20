@@ -24,7 +24,8 @@ from app.models.requirement_workflow import (
     RequirementWorkflowParticipant,
     RequirementWorkflowRequest,
 )
-from app.models.user import User
+from app.models.user import User, UserType
+from app.repositories.qa import QaRepository
 from app.repositories.requirement_workflow import RequirementWorkflowRepository
 from app.schemas.artifact_release import (
     ArtifactCreateRequest,
@@ -625,6 +626,11 @@ class RequirementWorkflowService:
             open_issues, resolved_issues, blocking_issues = (
                 self.repository.management_issue_counts(work, document_id)
             )
+            open_qa, blocking_qa = (
+                QaRepository().document_counts(work, project_id, document_id)
+                if actor.user_type == UserType.INTERNAL and permits("qa:read")
+                else (None, None)
+            )
             return RequirementReviewManagementRead(
                 current_review=requests.get("review"),
                 active_review_count=active,
@@ -644,6 +650,8 @@ class RequirementWorkflowService:
                 open_issue_count=open_issues,
                 resolved_issue_count=resolved_issues,
                 blocking_issue_count=blocking_issues,
+                open_qa_count=open_qa,
+                blocking_qa_count=blocking_qa,
             )
 
     def list(

@@ -18,6 +18,7 @@ from app.core.exceptions import (
 )
 from app.models.notification import NotificationTargetType, NotificationType
 from app.models.qa import QA_OPEN_STATUSES, QaCategory, QaChangeLog, QaItem, QaItemLink
+from app.models.requirement import RequirementDocument
 from app.models.todo import Todo, TodoLink
 from app.models.user import User, UserType
 from app.repositories.comment_mention import CommentMentionRepository
@@ -35,6 +36,7 @@ from app.schemas.qa import (
     QaLinkList,
     QaLinkRead,
     QaReopen,
+    QaRequirementDocumentRead,
     QaReturn,
     QaReverseLinkList,
     QaSummary,
@@ -54,6 +56,9 @@ from app.services.notification import NotificationService
 
 QUESTION_FIELDS = ("title", "question", "answerer_id", "due_date", "category_id")
 LOGGED_FIELDS = (*QUESTION_FIELDS, "visibility", "answer")
+# 未決事項の役割（OI-001）。社内向けの設定で、ゲストには返さない。
+REQUIREMENT_FIELDS = ("requirement_document_id", "blocks_approval", "impact_scope")
+NON_NULL_FIELDS = {"title", "question", "visibility", "blocks_approval"}
 # 顧客公開の質問で、ゲストへ見せてよい履歴の操作。
 GUEST_VISIBLE_ACTIONS = {
     "created",
@@ -88,7 +93,9 @@ class QaPresenter:
             for user in db.scalars(select(User).where(User.id.in_(wanted)))
         }
 
-    def items(self, db: Session, items: list[QaItem]) -> list[QaItemRead]:
+    def items(
+        self, db: Session, items: list[QaItem], *, guest: bool = False
+    ) -> list[QaItemRead]:
         users = self.users(
             db,
             (
@@ -116,6 +123,26 @@ class QaPresenter:
             if category_ids
             else {}
         )
+        document_ids = {
+            item.requirement_document_id
+            for item in items
+            if item.requirement_document_id and not guest
+        }
+        documents = (
+            {
+                document.id: QaRequirementDocumentRead(
+                    id=document.id, title=document.title
+                )
+                for document in db.scalars(
+                    select(RequirementDocument).where(
+                        RequirementDocument.id.in_(document_ids),
+                        RequirementDocument.deleted_at.is_(None),
+                    )
+                )
+            }
+            if document_ids
+            else {}
+        )
         today = date.today()
         return [
             QaItemRead(
@@ -140,9 +167,10 @@ class QaPresenter:
                 resolved_at=item.resolved_at,
                 withdrawn_reason=item.withdrawn_reason,
                 withdrawn_at=item.withdrawn_at,
-                requirement_document_id=item.requirement_document_id,
-                blocks_approval=item.blocks_approval,
-                impact_scope=item.impact_scope,
+                requirement_document_id=None if guest else item.requirement_document_id,
+                requirement_document=documents.get(item.requirement_document_id or 0),
+                blocks_approval=False if guest else item.blocks_approval,
+                impact_scope=None if guest else item.impact_scope,
                 version=item.version,
                 created_at=item.created_at,
                 updated_at=item.updated_at,
@@ -150,8 +178,8 @@ class QaPresenter:
             for item in items
         ]
 
-    def item(self, db: Session, item: QaItem) -> QaItemRead:
-        return self.items(db, [item])[0]
+    def item(self, db: Session, item: QaItem, *, guest: bool = False) -> QaItemRead:
+        return self.items(db, [item], guest=guest)[0]
 
 
 class QaService:
@@ -201,7 +229,7 @@ class QaService:
             today=date.today(),
         )
         return QaItemList(
-            items=self.presenter.items(db, rows),
+            items=self.presenter.items(db, rows, guest=is_guest(user)),
             total=total,
             page=page,
             page_size=page_size,
@@ -216,7 +244,9 @@ class QaService:
         )
 
     def read(self, db: Session, user: User, project_id: int, qa_id: int) -> QaItemRead:
-        return self.presenter.item(db, self.get_visible(db, user, project_id, qa_id))
+        return self.presenter.item(
+            db, self.get_visible(db, user, project_id, qa_id), guest=is_guest(user)
+        )
 
     def _scope_filters(self, user: User, filters: QaListFilters) -> QaListFilters:
         if not is_guest(user):
@@ -238,6 +268,19 @@ class QaService:
             raise ForbiddenError(error_messages.QA_VISIBILITY_FORBIDDEN)
         self._validate_answerer(db, project_id, answerer_id, visibility)
         self._validate_category(db, project_id, category_id)
+        requirement = {
+            field: getattr(data, field)
+            for field in REQUIREMENT_FIELDS
+            if getattr(data, field) not in (None, False)
+        }
+        if requirement:
+            self._validate_requirement(
+                db,
+                user,
+                project_id,
+                data.requirement_document_id,
+                data.blocks_approval,
+            )
         item = QaItem(
             project_id=project_id,
             qa_code=self.repository.next_code(db, project_id),
@@ -248,6 +291,9 @@ class QaService:
             answerer_id=answerer_id,
             due_date=data.due_date,
             category_id=category_id,
+            requirement_document_id=data.requirement_document_id,
+            blocks_approval=data.blocks_approval,
+            impact_scope=data.impact_scope,
             created_by=user.id,
             updated_by=user.id,
         )
@@ -276,21 +322,31 @@ class QaService:
             commit=False,
         )
         db.commit()
-        return self.presenter.item(db, item)
+        return self.presenter.item(db, item, guest=is_guest(user))
 
     def update(
         self, db: Session, user: User, project_id: int, qa_id: int, data: QaItemUpdate
     ) -> QaItemRead:
         """質問の項目は質問者、回答は確認待ちの回答者、公開範囲は管理者が変える。"""
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, data.version)
+        self._check_version(db, user, item, data.version)
         changes = {
             field: getattr(data, field)
             for field in data.model_fields_set
-            if field != "version" and getattr(item, field) != getattr(data, field)
+            if field != "version"
+            and getattr(item, field) != getattr(data, field)
+            and not (field in NON_NULL_FIELDS and getattr(data, field) is None)
         }
+        if (
+            "requirement_document_id" in changes
+            and changes["requirement_document_id"] is None
+            and item.blocks_approval
+            and "blocks_approval" not in changes
+        ):
+            # 要件定義書を外すと承認前解決の設定も外す。
+            changes["blocks_approval"] = False
         if not changes:
-            return self.presenter.item(db, item)
+            return self.presenter.item(db, item, guest=is_guest(user))
         manage = self.can_manage(db, user, project_id)
         if not manage:
             if set(changes) & set(QUESTION_FIELDS) and item.asker_id != user.id:
@@ -311,6 +367,17 @@ class QaService:
             self._validate_answerer(db, project_id, answerer_id, visibility)
         if "category_id" in changes:
             self._validate_category(db, project_id, changes["category_id"])
+        if set(REQUIREMENT_FIELDS) & set(changes):
+            self._validate_requirement(
+                db,
+                user,
+                project_id,
+                changes.get("requirement_document_id", item.requirement_document_id),
+                changes.get("blocks_approval", item.blocks_approval),
+                document_changed="requirement_document_id" in changes
+                or changes.get("blocks_approval") is True,
+            )
+        previous_blocks = item.blocks_approval
         previous_answerer = item.answerer_id
         previous_visibility = item.visibility
         for field, value in changes.items():
@@ -329,6 +396,22 @@ class QaService:
         db.flush()
         if "answerer_id" in changes:
             self._notify_assigned(db, item, user, previous=previous_answerer)
+        if item.blocks_approval != previous_blocks:
+            # 正式承認の判定に影響するため監査ログに残す。
+            self.audit.record(
+                db,
+                event_type="qa_item.approval_requirement_changed",
+                actor_user_id=user.id,
+                project_id=project_id,
+                resource_type="qa_item",
+                resource_id=item.id,
+                metadata={
+                    "qa_code": item.qa_code,
+                    "requirement_document_id": item.requirement_document_id,
+                    "blocks_approval": item.blocks_approval,
+                },
+                commit=False,
+            )
         if "visibility" in changes:
             self.audit.record(
                 db,
@@ -345,7 +428,7 @@ class QaService:
                 commit=False,
             )
         db.commit()
-        return self.presenter.item(db, item)
+        return self.presenter.item(db, item, guest=is_guest(user))
 
     def delete(
         self, db: Session, user: User, project_id: int, qa_id: int, version: int
@@ -354,7 +437,7 @@ class QaService:
         if not self.can_manage(db, user, project_id):
             raise ForbiddenError()
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, version)
+        self._check_version(db, user, item, version)
         item.deleted_at = now()
         item.version += 1
         item.updated_by = user.id
@@ -378,7 +461,7 @@ class QaService:
     ) -> QaItemRead:
         """回答者本人、未割当なら社内メンバー、または管理者が回答する。"""
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, data.version)
+        self._check_version(db, user, item, data.version)
         self._require_status(item, "awaiting_answer")
         manage = self.can_manage(db, user, project_id)
         if item.answerer_id is None:
@@ -417,14 +500,14 @@ class QaService:
             {item.asker_id},
         )
         db.commit()
-        return self.presenter.item(db, item)
+        return self.presenter.item(db, item, guest=is_guest(user))
 
     def accept(
         self, db: Session, user: User, project_id: int, qa_id: int, data: QaAccept
     ) -> QaItemRead:
         """質問者が了承する。管理者の代理解決は理由を必須にする。"""
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, data.version)
+        self._check_version(db, user, item, data.version)
         self._require_status(item, "awaiting_confirmation")
         proxy = self._require_asker_or_manage(db, user, item)
         reason = (data.reason or "").strip() or None
@@ -441,7 +524,7 @@ class QaService:
             {item.asker_id, item.answerer_id},
         )
         db.commit()
-        return self.presenter.item(db, item)
+        return self.presenter.item(db, item, guest=is_guest(user))
 
     def return_to_answerer(
         self, db: Session, user: User, project_id: int, qa_id: int, data: QaReturn
@@ -450,7 +533,7 @@ class QaService:
         from app.services.qa_comment import QaCommentService
 
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, data.version)
+        self._check_version(db, user, item, data.version)
         self._require_status(item, "awaiting_confirmation")
         self._require_asker_or_manage(db, user, item)
         comment = QaCommentService().add(
@@ -470,13 +553,13 @@ class QaService:
         )
         self._notify(db, item, user, NotificationType.QA_RETURNED, {item.answerer_id})
         db.commit()
-        return self.presenter.item(db, item)
+        return self.presenter.item(db, item, guest=is_guest(user))
 
     def withdraw(
         self, db: Session, user: User, project_id: int, qa_id: int, data: QaWithdraw
     ) -> QaItemRead:
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, data.version)
+        self._check_version(db, user, item, data.version)
         self._require_status(item, *QA_OPEN_STATUSES)
         self._require_asker_or_manage(db, user, item)
         item.withdrawn_by = user.id
@@ -486,14 +569,14 @@ class QaService:
             db, item, user, "withdrawn", action="withdrawn", reason=data.reason
         )
         db.commit()
-        return self.presenter.item(db, item)
+        return self.presenter.item(db, item, guest=is_guest(user))
 
     def reopen(
         self, db: Session, user: User, project_id: int, qa_id: int, data: QaReopen
     ) -> QaItemRead:
         """解決済み・取り下げを回答待ちへ戻す。回答内容は残す。"""
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, data.version)
+        self._check_version(db, user, item, data.version)
         self._require_status(item, "resolved", "withdrawn")
         self._require_asker_or_manage(db, user, item)
         item.resolved_by = item.resolved_at = None
@@ -507,7 +590,7 @@ class QaService:
             reason=(data.reason or "").strip() or None,
         )
         db.commit()
-        return self.presenter.item(db, item)
+        return self.presenter.item(db, item, guest=is_guest(user))
 
     # ---- 関連（QA-005） ----
 
@@ -614,7 +697,7 @@ class QaService:
 
         self._require_permission(db, user, project_id, "task:create")
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
-        self._check_version(db, item, data.version)
+        self._check_version(db, user, item, data.version)
         self._require_involved(db, user, item)
         assignee_id = data.assignee_id
         if assignee_id is None and item.answerer_id is not None:
@@ -659,7 +742,7 @@ class QaService:
         return QaTaskCreated(
             task_id=task.id,
             task_code=task.task_code,
-            item=self.presenter.item(db, item),
+            item=self.presenter.item(db, item, guest=is_guest(user)),
         )
 
     def create_todo(
@@ -701,11 +784,15 @@ class QaService:
 
     # ---- 共通 ----
 
-    def _check_version(self, db: Session, item: QaItem, version: int) -> None:
+    def _check_version(
+        self, db: Session, user: User, item: QaItem, version: int
+    ) -> None:
         raise_if_version_conflict(
             current_version=item.version,
             requested_version=version,
-            current=lambda: self.presenter.item(db, item).model_dump(mode="json"),
+            current=lambda: self.presenter.item(
+                db, item, guest=is_guest(user)
+            ).model_dump(mode="json"),
         )
 
     def _require_status(self, item: QaItem, *statuses: str) -> None:
@@ -770,6 +857,34 @@ class QaService:
             self.repository.get_category(db, project_id, category_id) is None
         ):
             raise BadRequestError(error_messages.QA_CATEGORY_NOT_FOUND)
+
+    def _validate_requirement(
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        document_id: int | None,
+        blocks_approval: bool,
+        *,
+        document_changed: bool = True,
+    ) -> None:
+        """未決事項の役割は要件を編集できる社内メンバーだけが設定する（OI-001）。"""
+        if is_guest(user) or not self.authorization.has_project_permission(
+            db, user=user, project_id=project_id, permission_code="requirement:update"
+        ):
+            raise ForbiddenError(error_messages.QA_REQUIREMENT_FORBIDDEN)
+        if blocks_approval and document_id is None:
+            raise BadRequestError(error_messages.QA_BLOCKS_APPROVAL_REQUIRES_DOCUMENT)
+        if document_id is not None and document_changed:
+            document = db.scalar(
+                select(RequirementDocument.id).where(
+                    RequirementDocument.id == document_id,
+                    RequirementDocument.project_id == project_id,
+                    RequirementDocument.deleted_at.is_(None),
+                )
+            )
+            if document is None:
+                raise BadRequestError(error_messages.QA_REQUIREMENT_DOCUMENT_NOT_FOUND)
 
     def _transition(
         self,
