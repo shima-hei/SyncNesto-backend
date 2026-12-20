@@ -632,3 +632,106 @@ def test_http_screen_import_and_duplicate_share_existing_mcp_projection(
         (item,) = looked_up.json()["items"]
         assert item["id"] == expected["id"] and item["title"] == expected["title"]
         assert item["version"] == 1 and item["status"] == "draft"
+
+
+def test_embedded_transport_returns_argument_reasons_without_input_values(
+    remote_context, context, monkeypatch
+):
+    """400は引数の位置と理由を返し、入力値は返さない。モックアップは1件ずつ追加できる。"""
+    monkeypatch.setattr(settings, "mcp_design_tools_enabled", True)
+    remote, _ = remote_context
+    _, project, _ = context
+
+    def call(name, **arguments):
+        return remote_call(remote, name, {"project_id": project.id, **arguments})
+
+    screen = call(
+        "create_design_artifact",
+        idempotency_key=uuid4().hex,
+        data={"title": "モックアップ追加", "content": {"type": "screen"}},
+    )
+    assert not screen.get("isError"), screen
+    screen = screen["structuredContent"]
+
+    missing_parent = call(
+        "get_design_items", design_id=screen["id"], section="components"
+    )
+    assert missing_parent["isError"]
+    text = missing_parent["content"][0]["text"]
+    assert text.startswith("Syncnestoの操作に失敗しました (400)：")
+    assert "componentsにはparent_idが必要です" in text and "artboards" in text
+
+    secret = "SECRET-" + "v" * 300
+    invalid_title = call(
+        "create_design_artifact",
+        idempotency_key=uuid4().hex,
+        data={"title": secret, "content": {"type": "screen"}},
+    )
+    assert invalid_title["isError"]
+    text = invalid_title["content"][0]["text"]
+    assert "data.title" in text and "SECRET-" not in text
+
+    table = call(
+        "create_design_artifact",
+        idempotency_key=uuid4().hex,
+        data={"title": "テーブル", "content": {"type": "database"}},
+    )["structuredContent"]
+    invalid_column = call(
+        "patch_design_artifacts",
+        idempotency_key=uuid4().hex,
+        updates=[
+            {
+                "design_id": table["id"],
+                "version": table["version"],
+                "items": [
+                    {
+                        "section": "columns",
+                        "item_id": str(uuid4()),
+                        "mode": "add",
+                        "values": {
+                            "physical_name": "code",
+                            "data_type": "unknown_kind",
+                        },
+                    }
+                ],
+            }
+        ],
+    )
+    assert invalid_column["isError"]
+    text = invalid_column["content"][0]["text"]
+    assert f"design_id={table['id']}.content.database.columns[0].data_type" in text
+    assert "unknown_kind" not in text
+
+    mockup = str(uuid4())
+    html_source = "<main>" + "画面" * 20000 + "</main>"
+    added = call(
+        "patch_design_artifacts",
+        idempotency_key=uuid4().hex,
+        updates=[
+            {
+                "design_id": screen["id"],
+                "version": screen["version"],
+                "items": [
+                    {
+                        "section": "mockups",
+                        "item_id": mockup,
+                        "mode": "add",
+                        "values": {"name": "一覧", "html": html_source, "css": ""},
+                    }
+                ],
+            }
+        ],
+    )
+    assert not added.get("isError"), added
+    raw = call("get_design_artifact", design_id=screen["id"], section="mockups")
+    assert raw["structuredContent"]["mockups"][0]["html"] == html_source
+
+
+def test_parent_id_rule_is_in_input_schema():
+    """モデルが一覧取得の時点で親IDの要否を読める。"""
+    from app.core.schema_cache import model_json_schema
+    from app.schemas.mcp_design import DesignItemEdit, DesignItemsInput
+
+    for schema in (DesignItemsInput, DesignItemEdit):
+        parent = model_json_schema(schema)["properties"]["parent_id"]
+        assert "artboards" in parent["description"]

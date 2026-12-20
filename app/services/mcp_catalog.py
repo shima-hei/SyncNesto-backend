@@ -152,7 +152,14 @@ TOOLS = {
     ),
 }
 
-# 開発接続の設計操作。公開接続には下の読み取り操作だけを追加できる。
+# 設計本文の上限より、MCPの1回の入力上限が先に効く場合がある。
+DESIGN_WRITE_LIMIT = (
+    "1回の入力はUTF-8で256KiBまで。HTMLモックアップはhtml10万字・css5万字まで保存できるが、"
+    "日本語の多いHTMLは文字数の上限より先に入力上限に達する。大きい場合は設計を先に作り、"
+    "patch_design_artifactsでモックアップを1件ずつ追加する。"
+)
+
+# 設計操作。MCP_DESIGN_TOOLS_ENABLEDで全登録clientへ同じ範囲を開く。
 DESIGN_TOOLS = {
     "list_design_screens": McpTool(
         ds.DesignScreenListInput,
@@ -208,13 +215,13 @@ DESIGN_TOOLS = {
     "create_design_artifact": McpTool(
         ds.DesignArtifactCreate,
         ("document:create",),
-        "画面・API・DB設計の下書きを作る。",
+        "画面・API・DB設計の下書きを作る。" + DESIGN_WRITE_LIMIT,
         True,
     ),
     "update_design_artifact": McpTool(
         ds.DesignArtifactUpdate,
         ("document:update",),
-        "版付きで設計内容を下書きに保存する。",
+        "版付きで設計内容を下書きに保存する。" + DESIGN_WRITE_LIMIT,
         True,
     ),
     "list_design_collections": McpTool(
@@ -288,12 +295,15 @@ DESIGN_TOOLS = {
     "get_design_items": McpTool(
         ds.DesignItemsInput,
         ("document:read",),
-        "項目・遷移・処理・レイヤー・カラムなどを構成と版で絞ってページ取得する。HTML原本はget_design_artifactのmockupsを明示する。",
+        "項目・遷移・処理・レイヤー・カラムなどを構成と版で絞ってページ取得する。"
+        "components・steps・api_use_itemsは、artboards・actions・stepsで取得した親のIDをparent_idに指定する。"
+        "HTML原本はget_design_artifactのmockupsを明示する。",
     ),
     "patch_design_artifacts": McpTool(
         ds.DesignArtifactPatchBatch,
         ("document:update",),
-        "利用者が確認した変更を指定の版と項目UUIDで一括保存する。いずれかに競合や不正な参照があれば全件を取り消す。",
+        "利用者が確認した変更を指定の版と項目UUIDで一括保存する。いずれかに競合や不正な参照があれば全件を取り消す。"
+        + DESIGN_WRITE_LIMIT,
         True,
     ),
     "get_design_collection": McpTool(

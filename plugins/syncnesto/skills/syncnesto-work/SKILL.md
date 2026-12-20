@@ -31,6 +31,21 @@ Syncnesto MCPを使い、利用者が依頼した範囲のプロジェクトで�
   作業説明の末尾へ進捗を何度も転記しない。返信先は同じ作業の取得済みコメントIDを使う。
   メンションは既存の通知を発生させるため宛先を依頼範囲に限定し、位置はこの操作で定義されたUTF-16単位とする。
 
+## 画面・API・DB設計の登録
+
+設計の作成・更新操作が接続のツール一覧にある場合だけ使う。書き込みは利用者が内容を確認してから行う。
+
+- まず `list_design_artifacts` で同じ画面・APIが既にないか確認する。重複して新規作成しない。
+- 新規は `create_design_artifact` で下書きを作り、返った `id` と `version` を以後の更新に使う。
+  画面とAPIを遷移・利用と同時に作る場合は `create_related_design_draft` を使う。
+- 既存設計の修正は `patch_design_artifacts` を優先し、取得した版と項目UUIDで必要な項目だけ
+  add/update/removeする。追加する項目のUUIDは新しく生成する。全体を置き換える場合だけ `update_design_artifact` を使う。
+- ワイヤーフレームは `artboards`、その中の部品は `components`、HTMLは `mockups` に入れる。
+  `components`・`steps`・`api_use_items` は、`artboards`・`actions`・`steps` で取得した親のIDを `parent_id` に指定する。
+- 1回の入力はUTF-8で256KiBまで。大きなHTMLは設計を先に作り、モックアップを1件ずつ追加する。
+- 400は返された引数の位置と理由を直して再送する。409は最新版を取得し直し、利用者の意図と差分を確認してから保存する。
+- 指摘は `create_design_comment` で対象版と項目パスを指定し、1指摘=1コメントで投稿する。
+
 ## 箇所を指定するレビュー
 
 投稿を依頼されたレビューは1指摘=1コメントで行い、複数の独立した問題を一つにまとめない。

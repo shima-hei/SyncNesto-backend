@@ -15,6 +15,7 @@ from app.core.exceptions import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
+    McpInvalidInputError,
     NotFoundError,
     VersionConflictError,
 )
@@ -214,7 +215,7 @@ class McpOperationsService:
         try:
             data = cast(s.WriteInput, tool.schema.model_validate(operation.arguments))
         except ValidationError as exc:
-            raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+            raise McpInvalidInputError.from_validation(exc) from exc
         project_id = data.project_id
         if not self.allowed(db, connection, user, project_id, tool.permissions):
             raise ForbiddenError()
@@ -638,7 +639,7 @@ class McpOperationsService:
             try:
                 updated = TestDesignUpdate.model_validate(graph)
             except ValidationError as exc:
-                raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+                raise McpInvalidInputError.from_validation(exc) from exc
             return summary(
                 self.designs.update(db, project_id, design.id, updated, actor_id)
             )

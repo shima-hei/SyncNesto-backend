@@ -16,7 +16,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.exception_handlers import get_status_code
-from app.core.exceptions import AppError, NotFoundError
+from app.core.exceptions import (
+    AppError,
+    BadRequestError,
+    McpInvalidInputError,
+    NotFoundError,
+)
 from app.core.mcp import (
     MCP_PATH,
     MCP_RESOURCE_METADATA_PATH,
@@ -93,6 +98,10 @@ class EmbeddedMCP(SyncnestoMCP):
                 if isinstance(exc, McpOAuthError)
                 else get_status_code(exc)
             )
+            if status == 400 and isinstance(exc, BadRequestError):
+                # 画面にも表示する業務メッセージと、入力値を含まない項目の理由だけ返す。
+                details = exc.details if isinstance(exc, McpInvalidInputError) else ()
+                raise operation_error(status, exc.message, details) from None
             raise operation_error(status) from None
         except ValidationError:
             raise operation_error(422) from None
