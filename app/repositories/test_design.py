@@ -1,5 +1,6 @@
 """テスト設計のDBアクセス。commitはServiceが管理する。"""
 
+from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import case, delete, func, select, update
@@ -34,6 +35,15 @@ ENTITY_MODELS = {
     "expected_values": ExpectedValue,
     "expected_selections": TestPatternExpectedValue,
 }
+
+
+@dataclass(frozen=True)
+class SelectionChanges:
+    """ロック中の設計書で削除・変更する選択と、変更後・新規の選択。"""
+
+    remove: list[UUID]
+    replace_all: bool
+    insert: list[dict]
 
 
 class TestDesignRepository:
@@ -118,6 +128,21 @@ class TestDesignRepository:
         """設計全体、またはロック済みの設計のケース生成に必要な情報を取得する。"""
 
         def rows(model):
+            # 大量の選択行は表示・比較専用。所属条件を適用するORM列を指定し、
+            # 変更対象ではない10万件をSessionの管理下に置かない。
+            if model in (TestPatternValue, TestPatternExpectedValue):
+                fields = (
+                    (TestPatternValue.factor_id, TestPatternValue.level_id)
+                    if model is TestPatternValue
+                    else (TestPatternExpectedValue.expected_value_id,)
+                )
+                return list(
+                    db.execute(
+                        select(model.id, model.position, model.pattern_id, *fields)
+                        .where(model.design_id == design_id)
+                        .order_by(model.position, model.id)
+                    ).mappings()
+                )
             return list(
                 db.scalars(
                     select(model)
@@ -153,16 +178,29 @@ class TestDesignRepository:
         result["layout"] = layout.data if layout else {}
         return result
 
-    def replace_graph(self, db: Session, design_id: int, data: dict) -> None:
+    def replace_graph(
+        self,
+        db: Session,
+        design_id: int,
+        data: dict,
+        *,
+        selections: dict[str, SelectionChanges],
+    ) -> None:
         """既存IDを維持し、依存関係順に差分を適用する。"""
-        db.execute(
-            delete(TestPatternValue).where(TestPatternValue.design_id == design_id)
-        )
-        db.execute(
-            delete(TestPatternExpectedValue).where(
-                TestPatternExpectedValue.design_id == design_id
-            )
-        )
+        # IDを維持した組み合わせの入れ替えもある。変更前の参照を先に外す。
+        for name in ("values", "expected_selections"):
+            model = ENTITY_MODELS[name]
+            changes = selections[name]
+            if not changes.remove:
+                continue
+            statement = delete(model).where(model.design_id == design_id)
+            if changes.replace_all:
+                db.execute(statement)
+                continue
+            # 大きな表の再生成で一つのIN句に10万IDを展開しない。
+            for start in range(0, len(changes.remove), 1000):
+                ids = changes.remove[start : start + 1000]
+                db.execute(statement.where(model.id.in_(ids)))
         for name in (
             "links",
             "levels",
@@ -203,6 +241,12 @@ class TestDesignRepository:
             "expected_selections",
         ):
             model = ENTITY_MODELS[name]
+            if name in selections:
+                # 新しい参照も通常のflushでテナント検証を通す。
+                for values in selections[name].insert:
+                    db.add(model(design_id=design_id, **values))
+                db.flush()
+                continue
             existing = {
                 row.id: row
                 for row in db.scalars(select(model).where(model.design_id == design_id))
@@ -213,8 +257,9 @@ class TestDesignRepository:
                     db.add(model(design_id=design_id, **values))
                 else:
                     for key, value in values.items():
-                        setattr(row, key, value)
-                    if hasattr(row, "deleted_at"):
+                        if getattr(row, key) != value:
+                            setattr(row, key, value)
+                    if getattr(row, "deleted_at", None) is not None:
                         row.deleted_at = None
             db.flush()
         db.execute(

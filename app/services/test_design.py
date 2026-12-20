@@ -1,5 +1,6 @@
 """設計書の原子的保存、競合制御、ケースの独立管理。"""
 
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from uuid import UUID
 
@@ -20,8 +21,9 @@ from app.models.test_design import TestCase, TestDesign, TestExecution
 from app.models.user import User
 from app.repositories.project import ProjectRepository
 from app.repositories.test_collaboration import TestCollaborationRepository
-from app.repositories.test_design import TestDesignRepository
+from app.repositories.test_design import SelectionChanges, TestDesignRepository
 from app.schemas.test_design import (
+    EntityInput,
     TestCaseRead,
     TestCaseUpdate,
     TestDesignBulkRename,
@@ -47,6 +49,24 @@ from app.services.test_design_cases import (
     source_hash,
     source_without_item_code,
 )
+
+
+def _selection_changes(
+    previous: Sequence[EntityInput], current: Sequence[EntityInput]
+) -> SelectionChanges:
+    """順序はpositionで比較し、変更のない選択は書き戻さない。"""
+    removed = {row.id: row for row in previous}
+    inserts = []
+    for row in current:
+        if removed.get(row.id) == row:
+            del removed[row.id]
+        else:
+            inserts.append(row.model_dump())
+    return SelectionChanges(
+        remove=list(removed),
+        replace_all=len(removed) == len(previous),
+        insert=inserts,
+    )
 
 
 class TestDesignService:
@@ -242,14 +262,27 @@ class TestDesignService:
                 if field != "name"
             )
             if not rename_only:
-                self.repository.replace_graph(db, design.id, data.model_dump())
+                selections = {
+                    "values": _selection_changes(old.values, data.values),
+                    "expected_selections": _selection_changes(
+                        old.expected_selections, data.expected_selections
+                    ),
+                }
+                self.repository.replace_graph(
+                    db,
+                    design.id,
+                    data.model_dump(exclude=set(selections)),
+                    selections=selections,
+                )
             design.name = data.name
             design.description = data.description
             design.version += 1
             design.updated_by = actor_id
             db.flush()
             # 名称変更でも未生成ケースは補完する。構造はロック後の取得結果を使う。
-            self._sync_cases(db, old if rename_only else self.read(db, design))
+            self._sync_cases(
+                db, old if rename_only else self._locked_case_design(db, design)
+            )
             db.commit()
         except IntegrityError as exc:
             raise_duplicate_after_rollback(

@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 from app.repositories.test_design import TestDesignRepository as DesignRepository
 from app.services.test_design import TestDesignService as DesignService
@@ -77,9 +77,9 @@ def test_rename_preserves_graph_and_syncs_missing_cases(
     writes = []
     original = DesignRepository.replace_graph
 
-    def track(self, session, design_id, data):
+    def track(self, session, design_id, data, *, selections):
         writes.append(design_id)
-        return original(self, session, design_id, data)
+        return original(self, session, design_id, data, selections=selections)
 
     monkeypatch.setattr(DesignRepository, "replace_graph", track)
     data = {
@@ -428,6 +428,101 @@ def test_legacy_current_case_captures_source_before_change(client, design_contex
     )
     assert changed["acknowledged_source"]["item"]["content"] == "ログイン"
     assert changed["source"]["item"]["content"] == "変更後"
+
+
+def test_selection_changes_preserve_unchanged_cells_and_scope(
+    client, design_context, db
+):
+    """表示順・未選択を保持し、期待値だけの編集では水準を書き直さない。"""
+    _, url, design, user, project = design_context
+    data = graph(design)
+    first = data["values"][0]
+    second = {
+        **first,
+        "id": str(uuid4()),
+        "pattern_id": data["patterns"][1]["id"],
+        "level_id": None,
+        "position": 1,
+    }
+    data["values"].append(second)
+    expected = {"id": str(uuid4()), "name": "成功"}
+    data["expected_values"] = [expected]
+    saved = client.put(url, json=data).json()
+    data["version"] = saved["version"]
+    data["values"].reverse()
+    data["expected_selections"] = [
+        {
+            "id": str(uuid4()),
+            "pattern_id": first["pattern_id"],
+            "expected_value_id": expected["id"],
+        }
+    ]
+    sql = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith(("DELETE FROM", "INSERT INTO", "UPDATE")):
+            sql.append(statement.split(" WHERE")[0])
+
+    event.listen(db.get_bind(), "before_cursor_execute", record)
+    try:
+        edited = client.put(url, json=data)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", record)
+    assert edited.status_code == 200, edited.text
+    assert any(s.startswith("INSERT INTO test_pattern_expected_values ") for s in sql)
+    assert not any(" test_pattern_values " in s for s in sql)
+    assert edited.json()["values"] == saved["values"]
+    data["version"] = edited.json()["version"]
+    first["pattern_id"], second["pattern_id"] = (
+        second["pattern_id"],
+        first["pattern_id"],
+    )
+    first["position"], second["position"] = 2, 0
+    swapped = client.put(url, json=data)
+    assert swapped.status_code == 200, swapped.text
+    assert swapped.json()["values"] == [second, first]
+    assert client.get(url).json() == swapped.json()
+    data["version"] = swapped.json()["version"]
+    first["level_id"] = None
+    partial = client.put(url, json=data)
+    assert partial.status_code == 200, partial.text
+    assert partial.json()["values"] == [second, first]
+    tenant = project.tenant_id
+    db.info.update(tenant_id=tenant, tenant_user_id=user.id)
+    repo = DesignRepository()
+    visible = repo.graph(db, design["id"])
+    assert len(visible["values"]) == 2 and len(visible["expected_selections"]) == 1
+    db.info["tenant_id"] = tenant + 1
+    hidden = repo.graph(db, design["id"])
+    assert hidden["values"] == hidden["expected_selections"] == []
+
+
+@pytest.mark.parametrize("field", ["values", "expected_selections"])
+def test_foreign_selection_id_rolls_back_entire_edit(client, design_context, field):
+    """選択のIDだけが別設計と衝突した場合にも、削除と他の編集を残さない。"""
+    root, url, design, _, _ = design_context
+    other = client.post(root, json={"name": "別設計"}).json()
+    other_url = f"{root}/{other['id']}"
+    data, foreign = graph(design), graph(other)
+    for doc in (data, foreign):
+        expected = {"id": str(uuid4()), "name": "成功"}
+        doc["expected_values"] = [expected]
+        doc["expected_selections"] = [
+            {
+                "id": str(uuid4()),
+                "pattern_id": doc["patterns"][0]["id"],
+                "expected_value_id": expected["id"],
+            }
+        ]
+    before = client.put(url, json=data).json()
+    untouched = client.put(other_url, json=foreign).json()
+    data["version"] = before["version"]
+    data["items"][0]["content"] = "保存してはいけない"
+    data[field][0]["id"] = untouched[field][0]["id"]
+    rejected = client.put(url, json=data)
+    assert rejected.status_code == 409, rejected.text
+    assert client.get(url).json() == before
+    assert client.get(other_url).json() == untouched
 
 
 def test_expected_value_roundtrip_and_impact(client, design_context):
