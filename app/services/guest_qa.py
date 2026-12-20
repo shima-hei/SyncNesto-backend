@@ -34,6 +34,7 @@ from app.services.publication_access_context import (
 )
 from app.services.qa import QaService, is_guest
 from app.services.qa_comment import QaCommentService
+from app.services.qa_transfer import QaExportFile, QaExportService
 
 
 class GuestQaService:
@@ -109,6 +110,23 @@ class GuestQaService:
     ) -> QaSummary:
         with self.scope(original, user, participation_id) as (db, actor, project_id):
             return self.items.summary(db, actor, project_id, filters)
+
+    @retry_publication_operation
+    def export(
+        self,
+        original: Session,
+        user: User,
+        participation_id: UUID,
+        filters: QaListFilters,
+        *,
+        sort: str,
+        file_format: str,
+    ) -> QaExportFile:
+        """顧客公開の質問だけを、関連項目の列を除いて出力する。"""
+        with self.scope(original, user, participation_id) as (db, actor, project_id):
+            return QaExportService().export(
+                db, actor, project_id, filters, sort=sort, file_format=file_format
+            )
 
     @retry_publication_operation
     def read(

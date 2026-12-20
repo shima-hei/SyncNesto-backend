@@ -1,5 +1,7 @@
 """Q&A（質問票）API。案件権限をDependencyで、対象ごとの関与をServiceで判定する。"""
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, Query, Response, status
 from sqlalchemy.orm import Session
 
@@ -19,6 +21,10 @@ from app.schemas.qa import (
     QaCommentList,
     QaCommentRead,
     QaCommentUpdate,
+    QaImportCommit,
+    QaImportPreview,
+    QaImportRequest,
+    QaImportResult,
     QaItemCreate,
     QaItemList,
     QaItemRead,
@@ -45,11 +51,26 @@ from app.schemas.todo import TodoRead
 from app.services.qa import QaService, is_guest
 from app.services.qa_category import QaCategoryService
 from app.services.qa_comment import QaCommentService
+from app.services.qa_transfer import QaExportFile, QaExportService, QaImportService
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["qa"])
 service = QaService()
 comments = QaCommentService()
 categories = QaCategoryService()
+exporter = QaExportService()
+importer = QaImportService()
+
+
+def export_response(file: QaExportFile) -> Response:
+    """ダウンロード用の応答。共有・キャッシュさせない。"""
+    return Response(
+        file.content,
+        media_type=file.media_type,
+        headers={
+            "Content-Disposition": f"attachment; filename=qa-items.{file.extension}",
+            "Cache-Control": "private, no-store",
+        },
+    )
 
 
 def list_filters(
@@ -145,6 +166,65 @@ def summarize_qa_items(
         requirement_document_id,
     )
     return service.summary(db, user, project_id, filters)
+
+
+@router.get("/qa-items/export", response_class=Response, include_in_schema=False)
+def export_qa_items(
+    project_id: int,
+    file_format: Literal["xlsx", "csv"] = Query("xlsx", alias="format"),
+    q: str | None = Query(None, max_length=200),
+    status_: list[QaStatus] | None = Query(None, alias="status"),
+    category_id: int | None = None,
+    answerer_id: int | None = None,
+    asker_id: int | None = None,
+    scope: QaListScope = "all",
+    visibility: QaVisibility | None = None,
+    overdue: bool | None = None,
+    requirement_document_id: int | None = None,
+    sort: QaSort = "-code",
+    user: User = Depends(require_project_permission("qa:read")),
+    db: Session = Depends(get_db),
+):
+    """一覧と同じ条件の全件をxlsxまたはCSV（UTF-8・BOM付き）で返す。"""
+    filters = list_filters(
+        user,
+        q,
+        status_,
+        category_id,
+        answerer_id,
+        asker_id,
+        scope,
+        visibility,
+        overdue,
+        requirement_document_id,
+    )
+    return export_response(
+        exporter.export(
+            db, user, project_id, filters, sort=sort, file_format=file_format
+        )
+    )
+
+
+@router.post("/qa-items/import/preview", response_model=QaImportPreview)
+def preview_qa_import(
+    project_id: int,
+    data: QaImportRequest,
+    user: User = Depends(require_project_permission("qa:create")),
+    db: Session = Depends(get_db),
+):
+    """CSVの各行を検証して返す。何も登録しない。"""
+    return importer.preview(db, user, project_id, data.content)
+
+
+@router.post("/qa-items/import/commit", response_model=QaImportResult)
+def commit_qa_import(
+    project_id: int,
+    data: QaImportCommit,
+    user: User = Depends(require_project_permission("qa:create")),
+    db: Session = Depends(get_db),
+):
+    """CSVを検証し直し、選んだ方法で新規の質問を登録する。"""
+    return importer.commit(db, user, project_id, data)
 
 
 @router.post("/qa-items", response_model=QaItemRead, status_code=201)

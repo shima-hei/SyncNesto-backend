@@ -1,14 +1,15 @@
 """招待ゲストのQ&A API（QA-007）。共有ワークスペースの参加IDの下に置く。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 
 from app.core.auth import get_current_user, require_project_permission
 from app.models.user import User
 from app.routers.artifact_releases import Db
 from app.routers.guest_invitations import InvitationRoute
+from app.routers.qa import export_response
 from app.schemas.qa import (
     GuestQaCommentCreate,
     GuestQaCreate,
@@ -72,6 +73,27 @@ def summarize_shared_qa_items(
     """状態別件数。状態以外の条件は一覧と同じ。"""
     filters = guest_filters(user, q, None, scope, None)
     return service.summary(db, user, participation_id, filters)
+
+
+@router.get("/export", response_class=Response, include_in_schema=False)
+def export_shared_qa_items(
+    participation_id: UUID,
+    db: Db,
+    user: Guest,
+    file_format: Literal["xlsx", "csv"] = Query("xlsx", alias="format"),
+    q: str | None = Query(None, max_length=200),
+    status_: list[QaStatus] | None = Query(None, alias="status"),
+    scope: QaListScope = "all",
+    overdue: bool | None = None,
+    sort: QaSort = "-code",
+):
+    """一覧と同じ条件の顧客公開の質問を、関連項目を除いて出力する。"""
+    filters = guest_filters(user, q, status_, scope, overdue)
+    return export_response(
+        service.export(
+            db, user, participation_id, filters, sort=sort, file_format=file_format
+        )
+    )
 
 
 @router.post("", response_model=QaItemRead, status_code=201)

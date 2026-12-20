@@ -397,3 +397,55 @@ class QaGuestAnswererRead(BaseModel):
 
 class QaGuestAnswererList(BaseModel):
     items: list[QaGuestAnswererRead]
+
+
+# ---- CSV取り込み（QA-009） ----
+
+QA_IMPORT_MAX_CHARS = 2_000_000
+QaImportOnError = Literal["skip", "abort"]
+
+
+class QaImportRequest(BaseModel):
+    """取り込むCSVの本文。文字コードは画面側でUTF-8へ変換して送る。"""
+
+    content: str = Field(min_length=1, max_length=QA_IMPORT_MAX_CHARS)
+
+
+class QaImportCommit(QaImportRequest):
+    """登録方法。``skip`` は誤りのない行だけを登録する。
+
+    ``abort`` は誤りが1行でもあれば何も登録しない。
+    """
+
+    on_error: QaImportOnError = "abort"
+
+
+class QaImportRow(BaseModel):
+    """CSVの1行を検証した結果。``line`` は見出しを1行目とする行番号。"""
+
+    line: int
+    title: str
+    question: str
+    category: str | None
+    answerer: QaUserRead | None
+    due_date: date | None
+    visibility: QaVisibility
+    errors: list[str]
+
+
+class QaImportPreview(BaseModel):
+    rows: list[QaImportRow]
+    total: int
+    valid: int
+    invalid: int
+
+
+class QaImportCreated(BaseModel):
+    line: int
+    id: int
+    qa_code: str
+
+
+class QaImportResult(BaseModel):
+    created: list[QaImportCreated]
+    skipped: list[QaImportRow]

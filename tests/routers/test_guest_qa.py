@@ -1,5 +1,7 @@
 """招待ゲストのQ&A（QA-007・QA-008、AC-24〜26・28・29）を実PostgreSQLで検証する。"""
 
+import csv
+import io
 import time
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
@@ -148,6 +150,12 @@ def test_guest_reads_customer_qa_answers_and_asks(guest_qa, db):
     assert [item["qa_code"] for item in listing["items"]] == ["QA-2"]
     assert listing["items"][0]["requirement_document_id"] is None
     assert ok(client.get(shared(part, "/summary")))["awaiting_answer"] == 1
+    # 出力も顧客公開の質問だけで、関連項目の列を含めない（AC-35）。
+    exported = client.get(shared(part, "/export"), params={"format": "csv"})
+    assert exported.status_code == 200, exported.text
+    rows = list(csv.reader(io.StringIO(exported.content.decode("utf-8-sig"))))
+    assert rows[0][-1] == "公開範囲" and "関連項目" not in rows[0]
+    assert [row[0] for row in rows[1:]] == ["QA-2"]
     assert client.get(shared(part, f"/{internal['id']}")).status_code == 404
     assert client.get(shared(part, f"/{internal['id']}/comments")).status_code == 404
     comments = ok(client.get(shared(part, f"/{asked['id']}/comments")))["items"]

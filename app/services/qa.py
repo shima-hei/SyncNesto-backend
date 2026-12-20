@@ -262,9 +262,18 @@ class QaService:
     # ---- 登録・編集・削除 ----
 
     def create(
-        self, db: Session, user: User, project_id: int, data: QaItemCreate
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        data: QaItemCreate,
+        *,
+        commit: bool = True,
     ) -> QaItemRead:
-        """件名だけでも登録できる。ゲスト種別の質問は顧客公開に固定する。"""
+        """件名だけでも登録できる。ゲスト種別の質問は顧客公開に固定する。
+
+        CSV取り込みは複数件を1つのtransactionで確定するため ``commit=False`` で呼ぶ。
+        """
         visibility = data.visibility
         answerer_id = data.answerer_id
         category_id = data.category_id
@@ -352,7 +361,8 @@ class QaService:
             metadata={"qa_code": item.qa_code, "visibility": item.visibility},
             commit=False,
         )
-        db.commit()
+        if commit:
+            db.commit()
         return self.presenter.item(db, item, guest=is_guest(user))
 
     def update(
