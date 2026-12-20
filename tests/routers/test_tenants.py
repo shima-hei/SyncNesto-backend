@@ -600,6 +600,24 @@ def test_all_business_routes_require_tenant_context(client):
     assert email_count == len(EMAIL_IDENTITY_OPERATIONS)
 
 
+_OPENAPI_PATHS: dict[tuple, dict] = {}
+
+
+def openapi_paths(app) -> dict:
+    """同じルート構成のアプリではOpenAPIの生成結果を使い回す（1回約3秒）。"""
+    key = tuple(
+        (
+            type(route).__name__,
+            getattr(route, "path", ""),
+            tuple(sorted(getattr(route, "methods", None) or ())),
+        )
+        for route in app.routes
+    )
+    if key not in _OPENAPI_PATHS:
+        _OPENAPI_PATHS[key] = app.openapi()["paths"]
+    return _OPENAPI_PATHS[key]
+
+
 @pytest.mark.parametrize(
     "method,path,body",
     [
@@ -690,7 +708,7 @@ def test_cross_tenant_id_operations(client, db, tenant_context, method, path, bo
     assert any(
         method.lower() in operations
         and re.fullmatch(re.sub(r"\{[^}]+\}", "[^/]+", template), url.split("?")[0])
-        for template, operations in client.app.openapi()["paths"].items()
+        for template, operations in openapi_paths(client.app).items()
     ), url
     response = client.request(method, url, json=body)
     assert response.status_code in (403, 404), response.text
