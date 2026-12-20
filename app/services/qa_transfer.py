@@ -59,6 +59,8 @@ COLUMNS = (
     "公開範囲",
     "関連項目",
 )
+# xlsxの列幅（半角文字数）。日本語は1文字が約2幅。
+COLUMN_WIDTHS = (9, 30, 50, 14, 14, 14, 12, 11, 50, 17, 17, 10, 24)
 STATUS_LABELS = {
     "awaiting_answer": "回答待ち",
     "awaiting_confirmation": "確認待ち",
@@ -217,7 +219,10 @@ class QaExportService:
         return result
 
     def _xlsx(self, rows: list[list[str]]) -> bytes:
-        sheet = Sheet()
+        columns = len(rows[0]) if rows else 0
+        sheet = Sheet(
+            widths=COLUMN_WIDTHS[:columns], freeze_header=True, auto_filter=True
+        )
         for row in rows:
             sheet.row(list(row))
         return _pack({"Q&A": sheet})

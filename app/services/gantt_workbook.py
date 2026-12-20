@@ -38,12 +38,27 @@ def _column(number: int) -> str:
 
 
 class Sheet:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        widths: tuple[float, ...] = (),
+        freeze_header: bool = False,
+        auto_filter: bool = False,
+    ) -> None:
+        """widths は1列目からの列幅（文字数）。
+
+        見出し固定とフィルタは1行目を見出しとする。
+        """
         self._rows = BytesIO()
         self.next_row = 1
+        self.widths = widths
+        self.freeze_header = freeze_header
+        self.auto_filter = auto_filter
+        self.last_column = 0
 
     def row(self, values: list[object], fills: range = range(0)) -> None:
         number = self.next_row
+        self.last_column = max(self.last_column, len(values))
         cells: list[str] = []
         for column, value in enumerate(values, 1):
             if value is None or value == "":
@@ -70,11 +85,39 @@ class Sheet:
         self._rows.write(row.encode("utf-8", errors="xmlcharrefreplace"))
         self.next_row += 1
 
+    def _head(self) -> bytes:
+        if not (self.widths or self.freeze_header):
+            return SHEET_XML_START
+        parts = [SHEET_XML_START.decode("utf-8").removesuffix("<sheetData>")]
+        if self.freeze_header:
+            parts.append(
+                '<sheetViews><sheetView workbookViewId="0">'
+                '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft"'
+                ' state="frozen"/>'
+                '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/>'
+                "</sheetView></sheetViews>"
+            )
+        if self.widths:
+            columns = "".join(
+                f'<col min="{index}" max="{index}" width="{width:g}" customWidth="1"/>'
+                for index, width in enumerate(self.widths, 1)
+            )
+            parts.append(f"<cols>{columns}</cols>")
+        parts.append("<sheetData>")
+        return "".join(parts).encode("utf-8")
+
+    def _tail(self) -> bytes:
+        tail = "</sheetData>"
+        if self.auto_filter and self.last_column:
+            last = f"{_column(self.last_column)}{max(self.next_row - 1, 1)}"
+            tail += f'<autoFilter ref="A1:{last}"/>'
+        return f"{tail}</worksheet>".encode("utf-8")
+
     def write_to(self, archive: ZipFile, path: str) -> None:
         with archive.open(path, "w") as part, self._rows.getbuffer() as rows:
-            part.write(SHEET_XML_START)
+            part.write(self._head())
             part.write(rows)
-            part.write(b"</sheetData></worksheet>")
+            part.write(self._tail())
 
 
 def _write_xml(archive: ZipFile, path: str, element: ET.Element) -> None:

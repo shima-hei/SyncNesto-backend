@@ -68,6 +68,21 @@ def xlsx_rows(response) -> list[list[str]]:
     return rows
 
 
+def xlsx_layout(response) -> tuple[str | None, int, str | None]:
+    """見出し固定の分割位置、列幅の指定数、フィルタ範囲を返す。"""
+    with ZipFile(io.BytesIO(response.content)) as archive:
+        sheet = ET.fromstring(archive.read("xl/worksheets/sheet1.xml"))
+    pane = sheet.find(f"{MAIN}sheetViews/{MAIN}sheetView/{MAIN}pane")
+    widths = sheet.findall(f"{MAIN}cols/{MAIN}col")
+    assert all(float(col.attrib["width"]) > 8 for col in widths)
+    found = sheet.find(f"{MAIN}autoFilter")
+    return (
+        pane.attrib.get("state") if pane is not None else None,
+        len(widths),
+        found.attrib["ref"] if found is not None else None,
+    )
+
+
 def test_export_matches_filters_columns_and_audience(qa):
     """絞り込み結果と列が一致し、文字化けせず、ゲスト種別には顧客公開だけを出す。"""
     base, users, as_ = qa
@@ -151,6 +166,8 @@ def test_export_matches_filters_columns_and_audience(qa):
     ]
     assert row[9] and not row[10]
     assert row[11:] == ["社内限定", f"タスク {task['task_code']}"]
+    # 見出し行を固定し、列幅とフィルタを全列に付ける。
+    assert xlsx_layout(workbook) == ("frozen", 13, "A1:M2")
 
     text = client.get(base + "/qa-items/export", params={**params, "format": "csv"})
     assert text.headers["content-type"].startswith("text/csv")
@@ -166,6 +183,8 @@ def test_export_matches_filters_columns_and_audience(qa):
     )
     assert "関連項目" not in rows[0] and len(rows[0]) == 12
     assert [row[0] for row in rows[1:]] == ["QA-2"]
+    guest_workbook = as_("guest").get(base + "/qa-items/export")
+    assert xlsx_layout(guest_workbook) == ("frozen", 12, "A1:L2")
     assert (
         client.get(base + "/qa-items/export", params={"format": "pdf"}).status_code
         == 422
