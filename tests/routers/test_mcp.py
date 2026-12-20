@@ -173,6 +173,9 @@ def test_claude_code_localhost_flow_is_client_bound(client, context):
     api_headers(direct, tokens["access_token"])
     rotated = direct.post("/oauth/token", data=refresh)
     assert rotated.status_code == 200, rotated.text
+    listed = client.get("/integrations/mcp/connections").json()
+    assert [item["client_name"] for item in listed] == ["Claude Code"]
+    assert "client_id" not in listed[0]
 
 
 def test_removed_plugin_callback_cannot_be_approved(client, context, monkeypatch):

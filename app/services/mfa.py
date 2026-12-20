@@ -541,7 +541,9 @@ class MfaService:
         self.audit_event(db, user, "factor_removed", metadata={"method": factor.kind})
         db.commit()
         self.notify(
-            db, user, "認証手段が削除され、既存のログインとCodex接続が失効しました。"
+            db,
+            user,
+            "認証手段が削除され、既存のログインとAIエージェントとの接続が失効しました。",
         )
 
     def recover(
@@ -636,7 +638,7 @@ class MfaService:
             OutgoingEmail(
                 to=user.email,
                 subject="Syncnesto: 追加認証の再登録",
-                text=f"本人確認後に追加認証の再登録が許可されました。既存のログイン・Codex接続は失効します。30分以内にパスワードを確認して再登録してください。\n{link}\n心当たりがない場合は運営者へご連絡ください。",
+                text=f"本人確認後に追加認証の再登録が許可されました。既存のログインとAIエージェントとの接続は失効します。30分以内にパスワードを確認して再登録してください。\n{link}\n心当たりがない場合は運営者へご連絡ください。",
                 html="",
                 idempotency_key=str(item.id),
             )
