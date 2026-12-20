@@ -103,3 +103,36 @@ class HomeRequirementWorkRead(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class HomeQaTodoSummary(BaseModel):
+    """本人のToDo・Q&Aの件数。期限なしのToDoは件数にだけ含める（Q-07）。"""
+
+    todo_open: int
+    todo_due: int
+    qa_awaiting_answer: int
+    qa_awaiting_confirmation: int
+
+
+class HomeQaTodoItem(BaseModel):
+    """今日やることに混ぜるToDoとQ&A。"""
+
+    kind: Literal["todo", "qa"]
+    id: int
+    project_id: int
+    project_name: str
+    project_code: str
+    code: str | None
+    title: str
+    status: str
+    due_date: date | None
+    is_overdue: bool
+
+
+class HomeQaTodoRead(BaseModel):
+    """今日の基準日、件数、件数を制限した今日やること。"""
+
+    today: date
+    timezone: str
+    summary: HomeQaTodoSummary
+    items: list[HomeQaTodoItem]

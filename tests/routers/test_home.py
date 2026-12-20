@@ -4,8 +4,11 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from app.models.qa import QaItem
 from app.models.rbac import Permission, Role, RolePermission
 from app.models.task import Task
+from app.models.todo import Todo
+from app.models.user import UserType
 from app.repositories.rbac import RbacRepository
 from app.services.home import home_today
 from tests.helpers.auth import authorize_as
@@ -252,3 +255,108 @@ def test_many_tasks_and_projects_are_bounded_without_per_project_queries(
     small_count, large_count = measure(1), measure(10)
     assert small_count == large_count
     assert large_count <= 6
+
+
+def test_qa_todo_section_follows_today_rules(client, db, home_context):
+    """ToDoは担当・未完了・今日以前、Q&Aは回答待ちの回答者か確認待ちの質問者（Q-07）。"""
+    ctx = home_context
+    user, other = ctx["user"], ctx["other"]
+    project_a, project_b, outside = ctx["projects"]
+    yesterday, tomorrow = TODAY - timedelta(days=1), TODAY + timedelta(days=1)
+
+    def todo(title, *, project=project_a, assignee=user, due=None, **extra):
+        row = Todo(
+            project_id=project.id, title=title, assignee_id=assignee.id, due_date=due
+        )
+        for key, value in extra.items():
+            setattr(row, key, value)
+        db.add(row)
+        return row
+
+    todo("期限超過", due=yesterday)
+    todo("今日", project=project_b, due=TODAY)
+    todo("期限なし")
+    todo("明日", due=tomorrow)
+    todo("完了済み", due=yesterday, is_done=True)
+    todo("他人の担当", assignee=other, due=yesterday)
+    todo("削除済み", due=yesterday, deleted_at=datetime.now(UTC))
+    todo("未所属案件", project=outside, due=yesterday)
+    codes = iter(range(1, 100))
+
+    def qa(title, status, *, project=project_a, asker=None, answerer=None, **extra):
+        row = QaItem(
+            project_id=project.id,
+            qa_code=f"QA-{next(codes)}",
+            title=title,
+            question="",
+            status=status,
+            visibility=extra.pop("visibility", "internal"),
+            asker_id=(asker or other).id,
+            answerer_id=answerer.id if answerer else None,
+            **extra,
+        )
+        db.add(row)
+        return row
+
+    qa("回答する", "awaiting_answer", answerer=user, due_date=TODAY)
+    qa("確認する", "awaiting_confirmation", asker=user)
+    qa("回答済みで相手の確認待ち", "awaiting_confirmation", answerer=user)
+    qa("解決済み", "resolved", answerer=user)
+    qa("未所属案件", "awaiting_answer", project=outside, answerer=user)
+    db.commit()
+
+    response = client.get("/home/qa-todo")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["today"] == TODAY.isoformat()
+    assert body["summary"] == {
+        "todo_open": 4,
+        "todo_due": 2,
+        "qa_awaiting_answer": 1,
+        "qa_awaiting_confirmation": 1,
+    }
+    assert [
+        (row["kind"], row["title"], row["is_overdue"]) for row in body["items"]
+    ] == [
+        ("todo", "期限超過", True),
+        ("todo", "今日", False),
+        ("qa", "回答する", False),
+        ("qa", "確認する", False),
+    ]
+    assert body["items"][1]["project_name"] == "案件B"
+    assert body["items"][2]["code"] == "QA-1"
+    assert len(client.get("/home/qa-todo", params={"limit": 1}).json()["items"]) == 1
+
+    # ゲスト種別のユーザーにはToDoと社内限定のQ&Aを返さない（Q-03）。
+    qa("顧客公開", "awaiting_answer", answerer=user, visibility="customer")
+    user.user_type = UserType.GUEST
+    db.commit()
+    body = client.get("/home/qa-todo").json()
+    assert body["summary"]["todo_open"] == 0 and body["summary"]["todo_due"] == 0
+    assert body["summary"]["qa_awaiting_answer"] == 1
+    assert [row["title"] for row in body["items"]] == ["顧客公開"]
+
+
+def test_qa_todo_section_needs_feature_read_permission(client, db, home_context):
+    """ToDo・Q&Aの閲覧権限がないロールの案件は件数にも含めない。"""
+    ctx = home_context
+    db.add(
+        Todo(
+            project_id=ctx["projects"][0].id,
+            title="権限確認",
+            assignee_id=ctx["user"].id,
+            due_date=TODAY,
+        )
+    )
+    db.commit()
+    assert client.get("/home/qa-todo").json()["summary"]["todo_open"] == 1
+    role = Role(key="home_without_todo", name="ToDoなし", scope="project")
+    db.add(role)
+    db.flush()
+    permission = db.query(Permission).filter(Permission.code == "project:read").one()
+    db.add(RolePermission(role_id=role.id, permission_id=permission.id))
+    for member in ctx["members"]:
+        member.role_id = role.id
+    db.commit()
+    body = client.get("/home/qa-todo").json()
+    assert body["summary"]["todo_open"] == 0 and body["items"] == []

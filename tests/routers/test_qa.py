@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.models.notification import Notification
 from app.models.qa import QaChangeLog, QaItem, QaItemLink
-from app.models.requirement import RequirementOpenIssue
+from app.models.requirement import Requirement, RequirementOpenIssue
 from app.models.task import Task
 from app.models.user import UserType
 from app.services.qa import QaService
@@ -284,6 +284,34 @@ def test_links_reverse_lookup_and_cross_project_ids(
     assert [row["id"] for row in reverse["items"]] == [item["id"]]
     assert reverse["unresolved_count"] == 1
 
+    # 「質問する」：関連付けた状態で登録し、別案件の対象なら何も登録しない。
+    client = as_("asker")
+    asked = create(
+        client, base, title="設計からの質問", link={"kind": "task", "id": str(task.id)}
+    )
+    links = client.get(base + f"/qa-items/{asked['id']}/links").json()["items"]
+    assert [link["target"]["id"] for link in links] == [str(task.id)]
+    before = db.scalar(select(QaItem.id).order_by(QaItem.id.desc()).limit(1))
+    response = client.post(
+        base + "/qa-items",
+        json={"title": "x", "link": {"kind": "task", "id": str(foreign_task.id)}},
+    )
+    assert response.status_code == 400
+    assert db.scalar(select(QaItem.id).order_by(QaItem.id.desc()).limit(1)) == before
+    reverse = client.get(
+        base + "/qa-links", params={"target_kind": "task", "target_id": str(task.id)}
+    ).json()
+    assert reverse["unresolved_count"] == 2
+    withdrawn = client.post(
+        base + f"/qa-items/{asked['id']}/withdraw",
+        json={"version": asked["version"], "reason": "重複"},
+    )
+    assert withdrawn.status_code == 200, withdrawn.text
+    reverse = client.get(
+        base + "/qa-links", params={"target_kind": "task", "target_id": str(task.id)}
+    ).json()
+    assert reverse["unresolved_count"] == 1
+
     foreign_item = QaItem(
         project_id=other_project.id, qa_code="QA-1", title="別案件の質問"
     )
@@ -397,6 +425,79 @@ def test_task_creation_is_atomic(qa, db, client, monkeypatch):
         select(QaChangeLog.id).where(QaChangeLog.action == "task_created")
     ).all()
     assert len(logs) == 1
+
+
+def test_requirement_and_todo_from_qa_are_linked_both_ways(
+    qa, db, monkeypatch, create_test_requirement_document
+):
+    """要件への反映とToDo化（AC-15）：双方から辿れ、要件への反映は失敗時に残らない。"""
+    project, users, base, as_ = qa
+    document = create_test_requirement_document(project=project)
+    client = as_("asker")
+    plain = create(client, base, title="紐付けなし")
+    response = client.post(
+        base + f"/qa-items/{plain['id']}/promote-to-requirement",
+        json={"version": plain["version"]},
+    )
+    assert response.status_code == 400
+    item = create(
+        client,
+        base,
+        title="帳票の出力形式",
+        question="PDFとExcelのどちらか",
+        requirement_document_id=document.id,
+    )
+    url = base + f"/qa-items/{item['id']}/promote-to-requirement"
+    assert as_("viewer").post(url, json={"version": item["version"]}).status_code == 403
+    # 関係者でないメンバーは反映できない。
+    assert as_("other").post(url, json={"version": item["version"]}).status_code == 403
+
+    client = as_("asker")
+    response = client.post(url, json={"version": item["version"]})
+    assert response.status_code == 201, response.text
+    body = response.json()
+    requirement = db.get(Requirement, body["requirement_id"])
+    assert requirement.document_id == document.id
+    assert requirement.title == "帳票の出力形式"
+    assert requirement.source == item["qa_code"]
+    assert "PDFとExcelのどちらか" in (requirement.description or "")
+    links = client.get(base + f"/qa-items/{item['id']}/links").json()["items"]
+    assert [(link["relation_type"], link["target"]["kind"]) for link in links] == [
+        ("requirement_created", "requirement")
+    ]
+    reverse = client.get(
+        base + "/qa-links",
+        params={"target_kind": "requirement", "target_id": str(requirement.id)},
+    ).json()
+    assert [row["id"] for row in reverse["items"]] == [item["id"]]
+    # 版が古ければ競合する。
+    assert client.post(url, json={"version": item["version"] - 1}).status_code == 409
+
+    original = QaService._log
+
+    def fail(self, db, item, user, action, **kwargs):
+        if action == "requirement_created":
+            raise RuntimeError("injected")
+        return original(self, db, item, user, action, **kwargs)
+
+    monkeypatch.setattr(QaService, "_log", fail)
+    before = db.scalar(select(Requirement.id).order_by(Requirement.id.desc()).limit(1))
+    with pytest.raises(RuntimeError):
+        client.post(url, json={"version": item["version"], "title": "失敗する要件"})
+    db.rollback()
+    after = db.scalar(select(Requirement.id).order_by(Requirement.id.desc()).limit(1))
+    assert after == before
+    monkeypatch.setattr(QaService, "_log", original)
+
+    # ToDo化したToDoは、Q&A側から関連先で絞り込んで辿れる。
+    todo = client.post(base + f"/qa-items/{item['id']}/todos", json={})
+    assert todo.status_code == 201, todo.text
+    todos = client.get(
+        base + "/todos",
+        params={"target_kind": "qa_item", "target_id": str(item["id"])},
+    ).json()["items"]
+    assert [row["id"] for row in todos] == [todo.json()["id"]]
+    assert todos[0]["links"][0]["relation_type"] == "from_qa"
 
 
 def test_categories_summary_and_filters(qa):

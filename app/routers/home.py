@@ -10,6 +10,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.home import (
     HomeProjectsRead,
+    HomeQaTodoRead,
     HomeRequirementWorkRead,
     HomeTasksRead,
     HomeTimezone,
@@ -53,3 +54,14 @@ def read_home_projects(
 ) -> HomeProjectsRead:
     """参加案件の総数と権限のあるタスク集計を返す。"""
     return service.projects(db, current_user, timezone, limit)
+
+
+@router.get("/qa-todo", response_model=HomeQaTodoRead)
+def read_home_qa_todo(
+    timezone: Annotated[HomeTimezone, Query(max_length=64)] = "Asia/Tokyo",
+    limit: int = Query(default=8, ge=1, le=10),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> HomeQaTodoRead:
+    """参加案件内の本人のToDo・Q&Aの件数と今日やることを返す。"""
+    return service.qa_todo(db, current_user, timezone, limit)

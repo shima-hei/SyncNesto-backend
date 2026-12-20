@@ -14,6 +14,7 @@ from app.repositories.home_requirement_work import (
 )
 from app.schemas.home import (
     HomeProjectsRead,
+    HomeQaTodoRead,
     HomeRequirementWorkItem,
     HomeRequirementWorkRead,
     HomeTasksRead,
@@ -68,6 +69,25 @@ class HomeService:
         )
         return HomeProjectsRead.model_validate(
             dict(today=today, timezone=timezone, total=total, items=items)
+        )
+
+    def qa_todo(
+        self, db: Session, user: User, timezone: str, limit: int
+    ) -> HomeQaTodoRead:
+        """本人のToDo・Q&Aを返す。タスクのセクションとは取得失敗を分ける。
+
+        ゲスト種別のユーザーにはToDoと社内限定のQ&Aを返さない（Q-03）。
+        """
+        today = home_today(timezone)
+        guest = user.user_type == UserType.GUEST
+        summary, items = self.repository.qa_todo(
+            db, user.id, today, limit, customer_only=guest
+        )
+        if guest:
+            summary = dict(summary, todo_open=0, todo_due=0)
+            items = [item for item in items if item["kind"] != "todo"]
+        return HomeQaTodoRead.model_validate(
+            dict(today=today, timezone=timezone, summary=summary, items=items)
         )
 
     def requirement_work(

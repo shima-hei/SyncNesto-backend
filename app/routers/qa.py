@@ -27,6 +27,8 @@ from app.schemas.qa import (
     QaLinkList,
     QaListScope,
     QaReopen,
+    QaRequirementCreate,
+    QaRequirementCreated,
     QaReturn,
     QaReverseLinkList,
     QaSort,
@@ -364,6 +366,22 @@ def create_task_from_qa(
 ):
     """タスク化。task:createも必要。"""
     return service.create_task(db, user, project_id, qa_id, data)
+
+
+@router.post(
+    "/qa-items/{qa_id}/promote-to-requirement",
+    response_model=QaRequirementCreated,
+    status_code=201,
+)
+def create_requirement_from_qa(
+    project_id: int,
+    qa_id: int,
+    data: QaRequirementCreate,
+    user: User = Depends(require_project_permission("qa:update")),
+    db: Session = Depends(get_db),
+):
+    """要件への反映。requirement:createも必要。"""
+    return service.create_requirement(db, user, project_id, qa_id, data)
 
 
 @router.post("/qa-items/{qa_id}/todos", response_model=TodoRead, status_code=201)

@@ -13,7 +13,7 @@ QaVisibility = Literal["internal", "customer"]
 QaCommentAudience = Literal["internal", "customer"]
 QaListScope = Literal["all", "assigned_to_me", "asked_by_me"]
 QaSort = Literal["code", "-code", "due_date", "-due_date", "updated_at", "-updated_at"]
-QaRelationType = Literal["related", "task_created"]
+QaRelationType = Literal["related", "task_created", "requirement_created"]
 # プロジェクト自体・添付は関連付けの対象にしない。
 QaLinkKind = Literal[
     "specification",
@@ -93,6 +93,8 @@ class QaItemCreate(BaseModel):
     requirement_document_id: int | None = None
     blocks_approval: bool = False
     impact_scope: str | None = Field(default=None, max_length=2000)
+    # 設計画面などの「質問する」から、その項目を関連付けた状態で登録する（QA-005）。
+    link: "QaLinkCreate | None" = None
 
     _title = field_validator("title")(_strip_required)
 
@@ -329,6 +331,32 @@ class QaTodoCreate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=255)
     assignee_id: int | None = None
     due_date: date | None = None
+
+
+class QaRequirementCreate(BaseModel):
+    """要件へ反映する。未決事項の「要件へ昇格」と同じ入力。省略時はQ&Aの件名と質問・回答を使う。"""
+
+    version: int
+    requirement_type: str = "functional"
+    section_id: int | None = None
+    category: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = None
+    rationale: str | None = None
+    acceptance_criteria: str | None = None
+    priority: str = "must"
+    status: str = "draft"
+    source: str | None = None
+    owner_id: int | None = None
+
+
+class QaRequirementCreated(BaseModel):
+    """作成した要件と更新後のQ&A。"""
+
+    requirement_id: int
+    requirement_code: str
+    document_id: int
+    item: QaItemRead
 
 
 class QaTaskCreated(BaseModel):

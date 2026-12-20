@@ -119,6 +119,7 @@ QA_REQUIREMENT_FORBIDDEN = (
     "要件定義書との紐付けは要件を編集できる社内メンバーだけが設定できます"
 )
 QA_REQUIREMENT_DOCUMENT_NOT_FOUND = "要件定義書が見つかりません"
+QA_REQUIREMENT_DOCUMENT_REQUIRED = "要件へ反映するには要件定義書を紐付けてください"
 QA_BLOCKS_APPROVAL_REQUIRES_DOCUMENT = (
     "承認前に解決が必要にするには要件定義書を選んでください"
 )

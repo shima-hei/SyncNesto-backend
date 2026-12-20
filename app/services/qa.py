@@ -36,6 +36,8 @@ from app.schemas.qa import (
     QaLinkList,
     QaLinkRead,
     QaReopen,
+    QaRequirementCreate,
+    QaRequirementCreated,
     QaRequirementDocumentRead,
     QaReturn,
     QaReverseLinkList,
@@ -46,6 +48,7 @@ from app.schemas.qa import (
     QaUserRead,
     QaWithdraw,
 )
+from app.schemas.requirement import RequirementCreate
 from app.schemas.smart_link import SmartLinkRead, SmartLinkReference
 from app.schemas.task import TaskCreate
 from app.schemas.todo import TodoRead
@@ -268,6 +271,13 @@ class QaService:
             raise ForbiddenError(error_messages.QA_VISIBILITY_FORBIDDEN)
         self._validate_answerer(db, project_id, answerer_id, visibility)
         self._validate_category(db, project_id, category_id)
+        reference = None
+        if data.link is not None and not is_guest(user):
+            reference = self._reference(
+                project_id, data.link.kind, data.link.id, data.link.container_id
+            )
+            if not self._readable(db, user, [reference]):
+                raise BadRequestError(error_messages.QA_LINK_TARGET_INVALID)
         requirement = {
             field: getattr(data, field)
             for field in REQUIREMENT_FIELDS
@@ -310,6 +320,24 @@ class QaService:
             "created",
             new_value={"qa_code": item.qa_code, "title": item.title},
         )
+        if reference is not None:
+            db.add(
+                QaItemLink(
+                    project_id=project_id,
+                    qa_item_id=item.id,
+                    target_kind=reference.kind,
+                    target_id=reference.id,
+                    container_id=reference.container_id,
+                    created_by=user.id,
+                )
+            )
+            self._log(
+                db,
+                item,
+                user,
+                "link_added",
+                new_value={"kind": reference.kind, "id": reference.id},
+            )
         self._notify_assigned(db, item, user, previous=None)
         self.audit.record(
             db,
@@ -781,6 +809,74 @@ class QaService:
         self._log(db, item, user, "todo_created", new_value={"todo_id": todo.id})
         db.commit()
         return todo_service.presenter.todo(db, todo)
+
+    def create_requirement(
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        qa_id: int,
+        data: QaRequirementCreate,
+    ) -> QaRequirementCreated:
+        """要件定義書に紐付いたQ&Aから要件を作り、同じtransactionで関連付ける。"""
+        from app.services.requirement_item import RequirementService
+
+        self._require_permission(db, user, project_id, "requirement:create")
+        if is_guest(user):
+            raise ForbiddenError()
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, user, item, data.version)
+        self._require_involved(db, user, item)
+        if item.requirement_document_id is None:
+            raise BadRequestError(error_messages.QA_REQUIREMENT_DOCUMENT_REQUIRED)
+        requirement = RequirementService().create_requirement(
+            db,
+            project_id=project_id,
+            requirement_in=RequirementCreate(
+                document_id=item.requirement_document_id,
+                section_id=data.section_id,
+                requirement_type=data.requirement_type,
+                category=data.category,
+                title=data.title or item.title,
+                description=data.description or _task_description(item),
+                rationale=data.rationale,
+                acceptance_criteria=data.acceptance_criteria,
+                priority=data.priority,
+                status=data.status,
+                source=data.source or item.qa_code,
+                owner_id=data.owner_id,
+            ),
+            actor_id=user.id,
+            commit=False,
+        )
+        db.add(
+            QaItemLink(
+                project_id=project_id,
+                qa_item_id=item.id,
+                target_kind="requirement",
+                target_id=str(requirement.id),
+                container_id=requirement.document_id,
+                relation_type="requirement_created",
+                created_by=user.id,
+            )
+        )
+        self._log(
+            db,
+            item,
+            user,
+            "requirement_created",
+            new_value={
+                "requirement_id": requirement.id,
+                "requirement_code": requirement.requirement_code,
+            },
+        )
+        db.commit()
+        return QaRequirementCreated(
+            requirement_id=requirement.id,
+            requirement_code=requirement.requirement_code,
+            document_id=requirement.document_id,
+            item=self.presenter.item(db, item, guest=False),
+        )
 
     # ---- 共通 ----
 
