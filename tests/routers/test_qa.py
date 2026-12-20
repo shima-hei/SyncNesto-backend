@@ -301,6 +301,12 @@ def test_links_reverse_lookup_and_cross_project_ids(
 def test_comments_mentions_and_audience(qa, db):
     """メンションを通知し、社内向けではゲスト種別をメンションできない。"""
     _, users, base, as_ = qa
+    # メンション候補はQ&Aを閲覧できるメンバーから選ぶ。
+    candidates = as_("admin").get(
+        base + "/member-users", params={"mention_permission": "qa:read", "limit": 30}
+    )
+    assert candidates.status_code == 200, candidates.text
+    assert users["viewer"].id in {row["id"] for row in candidates.json()["items"]}
     client = as_("asker")
     item = create(client, base)
     url = base + f"/qa-items/{item['id']}/comments"
@@ -349,6 +355,12 @@ def test_comments_mentions_and_audience(qa, db):
 def test_task_creation_is_atomic(qa, db, client, monkeypatch):
     """タスク化は起票と関連付けを同時に確定し、失敗時はどちらも残さない。"""
     project, users, base, as_ = qa
+    # メンション候補はQ&Aを閲覧できるメンバーから選ぶ。
+    candidates = as_("admin").get(
+        base + "/member-users", params={"mention_permission": "qa:read", "limit": 30}
+    )
+    assert candidates.status_code == 200, candidates.text
+    assert users["viewer"].id in {row["id"] for row in candidates.json()["items"]}
     item = create(as_("asker"), base, answerer_id=users["answerer"].id)
     client = as_("asker")
     created = client.post(

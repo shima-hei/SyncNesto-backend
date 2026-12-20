@@ -4,7 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-MentionPermission = Literal["requirement:read", "task:read", "test_plan:read"]
+MentionPermission = Literal[
+    "requirement:read", "task:read", "test_plan:read", "qa:read"
+]
 
 
 class CommentMentionOccurrence(BaseModel):
