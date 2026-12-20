@@ -12,7 +12,6 @@ from app.repositories.requirement_child import (
 )
 from app.repositories.requirement_document import RequirementDocumentRepository
 from app.repositories.requirement_item import RequirementRepository
-from app.repositories.requirement_open_issue import RequirementOpenIssueRepository
 from app.repositories.requirement_section import RequirementSectionRepository
 from app.repositories.requirement_target_comment import (
     RequirementTargetCommentRepository,
@@ -25,7 +24,6 @@ __all__ = [
     "RequirementDetailRepository",
     "RequirementDocumentRepository",
     "RequirementLinkRepository",
-    "RequirementOpenIssueRepository",
     "RequirementRelationRepository",
     "RequirementRepository",
     "RequirementReviewRepository",

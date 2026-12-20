@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from app.models.requirement import (
         Requirement,
         RequirementDocument,
-        RequirementOpenIssue,
         RequirementSection,
         RequirementTargetComment,
     )
@@ -594,41 +593,6 @@ def create_test_requirement_section(
         return section
 
     return _create_test_requirement_section
-
-
-@pytest.fixture
-def create_test_requirement_open_issue(
-    db: Session,
-) -> Callable[..., "RequirementOpenIssue"]:
-    """テスト用未決事項をDBへ直接作成するfixture。
-
-    Args:
-        db: テスト用DBセッション。
-
-    Returns:
-        任意のdocument/issue_code/titleで未決事項を作成する関数。
-    """
-    from app.models.requirement import RequirementDocument, RequirementOpenIssue
-
-    def _create_test_requirement_open_issue(
-        *,
-        document: RequirementDocument,
-        issue_code: str | None = None,
-        title: str = "Open Issue",
-        status: str = "open",
-    ) -> RequirementOpenIssue:
-        issue = RequirementOpenIssue(
-            document_id=document.id,
-            issue_code=issue_code or f"ISSUE-{uuid4().hex[:8].upper()}",
-            title=title,
-            status=status,
-        )
-        db.add(issue)
-        db.commit()
-        db.refresh(issue)
-        return issue
-
-    return _create_test_requirement_open_issue
 
 
 @pytest.fixture

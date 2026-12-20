@@ -22,7 +22,7 @@ from tests.routers.test_comment_mentions import (
 )
 
 
-@pytest.fixture(params=["task", "requirement", "open_issue"])
+@pytest.fixture(params=["task", "requirement"])
 def assignment_context(
     request,
     client,
@@ -48,10 +48,9 @@ def assignment_context(
     else:
         document = create_test_requirement_document(project=project)
         data["document_id"] = document.id
-        url = f"{base}/{'requirements' if kind == 'requirement' else 'open-issues'}"
-        field = "owner_id" if kind == "requirement" else "assignee_id"
-        if kind == "requirement":
-            data["requirement_type"] = "functional"
+        url = f"{base}/requirements"
+        field = "owner_id"
+        data["requirement_type"] = "functional"
     return dict(
         actor=actor,
         first=first,

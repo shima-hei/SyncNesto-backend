@@ -62,6 +62,7 @@ class RequirementWorkflowRecipient(BaseModel):
     name: str
 
 
+# open_issueは廃止前の記録（正式承認時の判定）を読むために残す（OI-003）。
 ApprovalBlockerKind = Literal["correction", "open_issue", "qa_item"]
 
 
@@ -273,10 +274,7 @@ class RequirementReviewManagementRead(BaseModel):
     correction_total: int
     open_correction_count: int
     resolved_correction_count: int
-    open_issue_count: int
-    resolved_issue_count: int
-    blocking_issue_count: int
-    # Q&Aを閲覧できない利用者・ゲスト種別にはNone。
+    # 未決事項はQ&Aで数える（OI-003）。Q&Aを閲覧できない利用者・ゲスト種別にはNone。
     open_qa_count: int | None = None
     blocking_qa_count: int | None = None
     resolved_qa_count: int | None = None

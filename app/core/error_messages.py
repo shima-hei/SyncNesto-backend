@@ -84,13 +84,6 @@ REQUIREMENT_APPROVAL_ALREADY_DECIDED = "Requirement approval already decided"
 REQUIREMENT_SECTION_NOT_FOUND = "Requirement section not found"
 REQUIREMENT_CODE_ALREADY_EXISTS = "Requirement code already exists"
 REQUIREMENT_NOT_FOUND = "Requirement not found"
-REQUIREMENT_OPEN_ISSUE_CODE_ALREADY_EXISTS = (
-    "Requirement open issue code already exists"
-)
-REQUIREMENT_OPEN_ISSUE_NOT_FOUND = "Requirement open issue not found"
-REQUIREMENT_OPEN_ISSUE_MIGRATED = (
-    "この未決事項はQ&Aへ移行済みのため変更できません。移行先のQ&Aを編集してください"
-)
 REQUIREMENT_COMMENT_TARGET_NOT_FOUND = "Requirement comment target not found"
 REQUIREMENT_TARGET_COMMENT_NOT_FOUND = "Requirement target comment not found"
 UNSUPPORTED_REQUIREMENT_EXPORT_FORMAT = "Unsupported requirement export format"

@@ -623,9 +623,6 @@ class RequirementWorkflowService:
                     work, project_id, document_id, readable, resolved, page, page_size
                 )
             )
-            open_issues, resolved_issues, blocking_issues = (
-                self.repository.management_issue_counts(work, document_id)
-            )
             open_qa, blocking_qa, resolved_qa = (
                 QaRepository().document_counts(work, project_id, document_id)
                 if actor.user_type == UserType.INTERNAL and permits("qa:read")
@@ -647,9 +644,6 @@ class RequirementWorkflowService:
                 correction_total=total,
                 open_correction_count=open_corrections,
                 resolved_correction_count=resolved_corrections,
-                open_issue_count=open_issues,
-                resolved_issue_count=resolved_issues,
-                blocking_issue_count=blocking_issues,
                 open_qa_count=open_qa,
                 blocking_qa_count=blocking_qa,
                 resolved_qa_count=resolved_qa,

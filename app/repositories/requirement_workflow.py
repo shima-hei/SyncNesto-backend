@@ -10,14 +10,12 @@ from sqlalchemy.orm import Session
 from app.models.artifact_release import ArtifactRelease, ArtifactReleaseNode
 from app.models.project import Project, ProjectMember
 from app.models.qa import QA_OPEN_STATUSES, QaItem
-from app.models.requirement import RequirementOpenIssue
 from app.models.requirement_workflow import (
     RequirementReviewThread,
     RequirementWorkflowParticipant,
     RequirementWorkflowRequest,
 )
 from app.models.user import User, UserType
-from app.repositories.requirement_open_issue import unmigrated_open_issue
 
 GUEST_DUE_ZONE = ZoneInfo("Asia/Tokyo")
 
@@ -158,7 +156,6 @@ class RequirementWorkflowRepository:
         """現在未解決で、正式承認までの対応が必要なものを取得する。"""
         request = RequirementWorkflowRequest
         thread = RequirementReviewThread
-        issue = RequirementOpenIssue
         corrections = db.execute(
             select(thread.id, thread.body, thread.version)
             .join(request, request.id == thread.request_id)
@@ -172,18 +169,7 @@ class RequirementWorkflowRepository:
             )
             .order_by(thread.id)
         )
-        issues = db.execute(
-            select(issue.id, issue.title, issue.version)
-            .where(
-                issue.document_id == document_id,
-                issue.deleted_at.is_(None),
-                unmigrated_open_issue(),
-                issue.blocks_approval.is_(True),
-                issue.status != "resolved",
-            )
-            .order_by(issue.id)
-        )
-        # Q&Aの未決事項の役割（OI-001）。解決済み・取り下げは止めない。
+        # 未決事項はQ&Aで扱う（OI-001〜003）。解決済み・取り下げは止めない。
         qa_items = db.execute(
             select(QaItem.id, QaItem.qa_code, QaItem.title, QaItem.version)
             .where(
@@ -200,7 +186,6 @@ class RequirementWorkflowRepository:
                 ("correction", str(row.id), row.body.splitlines()[0][:160], row.version)
                 for row in corrections
             ),
-            *(("open_issue", str(row.id), row.title, row.version) for row in issues),
             *(
                 ("qa_item", str(row.id), f"{row.qa_code} {row.title}", row.version)
                 for row in qa_items
@@ -295,22 +280,6 @@ class RequirementWorkflowRepository:
             .limit(page_size)
         ).mappings()
         return list(result), total, counts
-
-    def management_issue_counts(self, db: Session, document_id: int):
-        """対象文書の未決事項を状態別に集計する。"""
-        issue = RequirementOpenIssue
-        unresolved = issue.status != "resolved"
-        return db.execute(
-            select(
-                func.count().filter(unresolved),
-                func.count().filter(~unresolved),
-                func.count().filter(unresolved, issue.blocks_approval.is_(True)),
-            ).where(
-                issue.document_id == document_id,
-                issue.deleted_at.is_(None),
-                unmigrated_open_issue(),
-            )
-        ).one()
 
     @staticmethod
     def scoped_nodes(row: RequirementWorkflowRequest):

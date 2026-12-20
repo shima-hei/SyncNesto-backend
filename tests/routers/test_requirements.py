@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models.project import Project, ProjectMember
+from app.models.qa import QaItem
 from app.models.requirement import (
     Requirement,
     RequirementApproval,
@@ -20,7 +21,6 @@ from app.models.requirement import (
     RequirementDetail,
     RequirementDocument,
     RequirementLink,
-    RequirementOpenIssue,
     RequirementRelation,
     RequirementReview,
     RequirementRevision,
@@ -335,11 +335,13 @@ def test_export_requirement_document_returns_formats_and_records_change_log(
                 requirement_type="functional",
                 title="未分類要件",
             ),
-            RequirementOpenIssue(
-                document_id=document.id,
-                issue_code="ISSUE-001",
+            # 未決事項の章は要件定義書に紐付いたQ&Aから作る（OI-003）。
+            QaItem(
+                project_id=project.id,
+                requirement_document_id=document.id,
+                qa_code="QA-1",
                 title="SSO範囲が未確定",
-                status="open",
+                visibility="customer",
             ),
         ]
     )
@@ -389,7 +391,7 @@ def test_export_requirement_document_returns_formats_and_records_change_log(
     assert "REQ-002 ログインできる" in content
     assert "未分類要件" in content
     assert "REQ-999 未分類要件" in content
-    assert "ISSUE-001 SSO範囲が未確定" in content
+    assert "QA-1 SSO範囲が未確定" in content
     assert "レビューコメント" in content
     assert content.index("業務要件") < content.index("機能要件")
 
@@ -784,305 +786,6 @@ def test_delete_requirement_section_soft_deletes(
     assert section.deleted_at is not None
 
 
-def test_create_open_issue_allows_member_and_records_change_log(
-    client: TestClient,
-    create_test_user: Callable[..., User],
-    create_test_project: Callable[..., Project],
-    assign_project_role: Callable[..., ProjectMember],
-    create_test_requirement_document: Callable[..., RequirementDocument],
-    db: Session,
-) -> None:
-    """memberが未決事項を作成でき、変更履歴が記録されることを確認する。"""
-    user = create_test_user(email="member@example.com")
-    project = create_test_project(name="Project")
-    document = create_test_requirement_document(project=project)
-    assign_project_role(user=user, project=project, role_key="member")
-    authorize_as(client, user)
-
-    response = client.post(
-        f"/projects/{project.id}/open-issues",
-        json={
-            "document_id": document.id,
-            "issue_code": "ISSUE-001",
-            "title": "ログイン要件の範囲が未確定",
-            "description": "SSOを含めるか確認する。",
-            "impact_scope": "認証機能",
-            "assignee_id": user.id,
-            "due_date": "2026-06-30",
-        },
-    )
-
-    assert response.status_code == 201
-    assert response.json()["document_id"] == document.id
-    assert response.json()["issue_code"] == "ISSUE-001"
-    assert response.json()["status"] == "open"
-    assert response.json()["created_by"] == user.id
-
-    change_log = db.query(RequirementChangeLog).one()
-    assert change_log.document_id == document.id
-    assert change_log.target_type == "open_issue"
-    assert change_log.action == "created"
-    assert change_log.changed_by == user.id
-    assert change_log.new_value is not None
-    assert change_log.new_value["issue_code"] == "ISSUE-001"
-
-
-def test_create_open_issue_rejects_duplicate_issue_code(
-    client: TestClient,
-    create_test_user: Callable[..., User],
-    create_test_project: Callable[..., Project],
-    assign_project_role: Callable[..., ProjectMember],
-    create_test_requirement_document: Callable[..., RequirementDocument],
-    create_test_requirement_open_issue: Callable[..., RequirementOpenIssue],
-) -> None:
-    """重複issue_codeでの未決事項作成を409で拒否する。"""
-    user = create_test_user(email="member@example.com")
-    project = create_test_project(name="Project")
-    document = create_test_requirement_document(project=project)
-    create_test_requirement_open_issue(document=document, issue_code="ISSUE-DUP")
-    assign_project_role(user=user, project=project, role_key="member")
-    authorize_as(client, user)
-
-    response = client.post(
-        f"/projects/{project.id}/open-issues",
-        json={
-            "document_id": document.id,
-            "issue_code": "ISSUE-DUP",
-            "title": "Duplicate",
-        },
-    )
-
-    assert response.status_code == 409
-    assert response.json() == {
-        "message": "Requirement open issue code already exists",
-        "code": "DUPLICATE_RESOURCE",
-    }
-
-
-def test_create_open_issue_auto_numbers_issue_code_per_document(
-    client: TestClient,
-    create_test_user: Callable[..., User],
-    create_test_project: Callable[..., Project],
-    assign_project_role: Callable[..., ProjectMember],
-    create_test_requirement_document: Callable[..., RequirementDocument],
-) -> None:
-    """issue_code省略時に要件定義書単位で自動採番されることを確認する。"""
-    user = create_test_user(email="issue-auto@example.com")
-    project = create_test_project(name="Project")
-    document = create_test_requirement_document(project=project)
-    other_document = create_test_requirement_document(project=project)
-    assign_project_role(user=user, project=project, role_key="member")
-    authorize_as(client, user)
-
-    first_response = client.post(
-        f"/projects/{project.id}/open-issues",
-        json={
-            "document_id": document.id,
-            "title": "First issue",
-        },
-    )
-    second_response = client.post(
-        f"/projects/{project.id}/open-issues",
-        json={
-            "document_id": document.id,
-            "title": "Second issue",
-        },
-    )
-    other_response = client.post(
-        f"/projects/{project.id}/open-issues",
-        json={
-            "document_id": other_document.id,
-            "title": "Other document issue",
-        },
-    )
-
-    assert first_response.status_code == 201
-    assert second_response.status_code == 201
-    assert other_response.status_code == 201
-    assert first_response.json()["issue_code"] == "ISSUE-001"
-    assert second_response.json()["issue_code"] == "ISSUE-002"
-    assert other_response.json()["issue_code"] == "ISSUE-001"
-
-
-def test_list_open_issues_filters_by_document_status_assignee_and_dates(
-    client: TestClient,
-    create_test_user: Callable[..., User],
-    create_test_project: Callable[..., Project],
-    assign_project_role: Callable[..., ProjectMember],
-    create_test_requirement_document: Callable[..., RequirementDocument],
-    db: Session,
-) -> None:
-    """未決事項一覧が複数条件で絞り込みできることを確認する。"""
-    user = create_test_user(email="viewer@example.com")
-    assignee = create_test_user(email="assignee@example.com")
-    project = create_test_project(name="Project")
-    document = create_test_requirement_document(project=project)
-    other_document = create_test_requirement_document(project=project)
-    assign_project_role(user=user, project=project, role_key="viewer")
-    related_requirement = Requirement(
-        document_id=document.id,
-        requirement_code="REQ-RELATED",
-        requirement_type="functional",
-        title="Related",
-    )
-    other_related_requirement = Requirement(
-        document_id=document.id,
-        requirement_code="REQ-OTHER-RELATED",
-        requirement_type="functional",
-        title="Other Related",
-    )
-    db.add_all([related_requirement, other_related_requirement])
-    db.flush()
-    db.add_all(
-        [
-            RequirementOpenIssue(
-                document_id=document.id,
-                issue_code="ISSUE-A",
-                title="A",
-                status="open",
-                assignee_id=assignee.id,
-                due_date=datetime(2026, 6, 20, tzinfo=UTC).date(),
-                related_requirement_id=related_requirement.id,
-            ),
-            RequirementOpenIssue(
-                document_id=document.id,
-                issue_code="ISSUE-B",
-                title="B",
-                status="closed",
-                assignee_id=assignee.id,
-                due_date=datetime(2026, 6, 25, tzinfo=UTC).date(),
-                related_requirement_id=related_requirement.id,
-            ),
-            RequirementOpenIssue(
-                document_id=other_document.id,
-                issue_code="ISSUE-C",
-                title="C",
-                status="open",
-                assignee_id=assignee.id,
-                due_date=datetime(2026, 6, 20, tzinfo=UTC).date(),
-                related_requirement_id=related_requirement.id,
-            ),
-            RequirementOpenIssue(
-                document_id=document.id,
-                issue_code="ISSUE-D",
-                title="D",
-                status="open",
-                assignee_id=assignee.id,
-                due_date=datetime(2026, 7, 1, tzinfo=UTC).date(),
-                related_requirement_id=other_related_requirement.id,
-            ),
-        ]
-    )
-    db.commit()
-    authorize_as(client, user)
-
-    response = client.get(
-        f"/projects/{project.id}/open-issues"
-        f"?document_id={document.id}&status=open&assignee_id={assignee.id}"
-        "&due_date_from=2026-06-01&due_date_to=2026-06-30"
-        f"&related_requirement_id={related_requirement.id}"
-    )
-
-    assert response.status_code == 200
-    assert response.json()["total"] == 1
-    assert response.json()["items"][0]["issue_code"] == "ISSUE-A"
-
-
-def test_update_open_issue_rejects_stale_version(
-    client: TestClient,
-    create_test_user: Callable[..., User],
-    create_test_project: Callable[..., Project],
-    assign_project_role: Callable[..., ProjectMember],
-    create_test_requirement_document: Callable[..., RequirementDocument],
-    create_test_requirement_open_issue: Callable[..., RequirementOpenIssue],
-    db: Session,
-) -> None:
-    """古いversionでの未決事項更新を409で拒否し、最新情報を返す。"""
-    user = create_test_user(email="manager@example.com")
-    project = create_test_project(name="Project")
-    document = create_test_requirement_document(project=project)
-    issue = create_test_requirement_open_issue(document=document, title="Current")
-    issue.title = "Latest"
-    issue.version = 2
-    db.commit()
-    db.refresh(issue)
-    assign_project_role(user=user, project=project, role_key="manager")
-    authorize_as(client, user)
-
-    response = client.patch(
-        f"/projects/{project.id}/open-issues/{issue.id}",
-        json={"title": "Stale", "version": 1},
-    )
-
-    assert response.status_code == 409
-    assert response.json()["code"] == "VERSION_CONFLICT"
-    assert response.json()["current"]["id"] == issue.id
-    assert response.json()["current"]["title"] == "Latest"
-    assert response.json()["current"]["version"] == 2
-
-
-def test_promote_open_issue_to_requirement(
-    client: TestClient,
-    create_test_user: Callable[..., User],
-    create_test_project: Callable[..., Project],
-    assign_project_role: Callable[..., ProjectMember],
-    create_test_requirement_document: Callable[..., RequirementDocument],
-    create_test_requirement_section: Callable[..., RequirementSection],
-    create_test_requirement_open_issue: Callable[..., RequirementOpenIssue],
-    db: Session,
-) -> None:
-    """未決事項を要件へ昇格できることを確認する。"""
-    user = create_test_user(email="member@example.com")
-    project = create_test_project(name="Project")
-    document = create_test_requirement_document(project=project)
-    section = create_test_requirement_section(document=document)
-    issue = create_test_requirement_open_issue(
-        document=document,
-        issue_code="ISSUE-001",
-        title="SSO対応範囲",
-    )
-    issue.description = "SSOを初期リリースに含めるか未決。"
-    issue.assignee_id = user.id
-    db.commit()
-    db.refresh(issue)
-    assign_project_role(user=user, project=project, role_key="member")
-    authorize_as(client, user)
-
-    response = client.post(
-        f"/projects/{project.id}/open-issues/{issue.id}/promote-to-requirement",
-        json={
-            "version": issue.version,
-            "requirement_type": "functional",
-            "section_id": section.id,
-            "priority": "must",
-            "resolution": "初期リリースに含める。",
-            "reason": "方針決定",
-        },
-    )
-
-    assert response.status_code == 201
-    assert response.json()["document_id"] == document.id
-    assert response.json()["section_id"] == section.id
-    assert response.json()["requirement_code"] == "REQ-001"
-    assert response.json()["title"] == "SSO対応範囲"
-    assert response.json()["owner_id"] == user.id
-
-    db.refresh(issue)
-    assert issue.status == "resolved"
-    assert issue.related_requirement_id == response.json()["id"]
-    assert issue.resolution == "初期リリースに含める。"
-
-    promoted_log = (
-        db.query(RequirementChangeLog)
-        .filter(RequirementChangeLog.action == "promoted_to_requirement")
-        .one()
-    )
-    assert promoted_log.target_type == "open_issue"
-    assert promoted_log.target_id == issue.id
-    assert promoted_log.new_value is not None
-    assert promoted_log.new_value["requirement_code"] == "REQ-001"
-
-
 def test_list_requirement_change_logs_allows_viewer(
     client: TestClient,
     create_test_user: Callable[..., User],
@@ -1434,62 +1137,6 @@ def test_requirement_update_change_log_uses_updated_fields_snapshot(
         },
     }
     assert log["reason"] == "優先度見直し"
-
-
-def test_open_issue_update_change_log_uses_updated_fields_snapshot(
-    client: TestClient,
-    create_test_user: Callable[..., User],
-    create_test_project: Callable[..., Project],
-    assign_project_role: Callable[..., ProjectMember],
-    create_test_requirement_document: Callable[..., RequirementDocument],
-    create_test_requirement_open_issue: Callable[..., RequirementOpenIssue],
-) -> None:
-    """未決事項更新履歴が差分スナップショット形式で1件だけ作られる。"""
-    user = create_test_user(email="issue-log-manager@example.com")
-    project = create_test_project(name="Issue Log Project")
-    document = create_test_requirement_document(project=project)
-    issue = create_test_requirement_open_issue(
-        document=document,
-        title="Before",
-        status="open",
-    )
-    assign_project_role(user=user, project=project, role_key="manager")
-    authorize_as(client, user)
-
-    response = client.patch(
-        f"/projects/{project.id}/open-issues/{issue.id}",
-        json={
-            "version": issue.version,
-            "title": "After",
-            "status": "resolved",
-            "reason": "解決済み",
-        },
-    )
-    assert response.status_code == 200
-
-    logs_response = client.get(f"/projects/{project.id}/change-logs")
-
-    assert logs_response.status_code == 200
-    body = logs_response.json()
-    assert body["total"] == 1
-    log = body["items"][0]
-    assert log["target_type"] == "requirement_open_issue"
-    assert log["action"] == "updated"
-    assert log["field_name"] is None
-    assert log["old_value"] == {
-        "snapshot": {
-            "status": "open",
-            "title": "Before",
-        }
-    }
-    assert log["new_value"] == {
-        "updated_fields": ["status", "title"],
-        "snapshot": {
-            "status": "resolved",
-            "title": "After",
-        },
-    }
-    assert log["reason"] == "解決済み"
 
 
 def test_request_and_approve_requirement_approval_records_change_logs(

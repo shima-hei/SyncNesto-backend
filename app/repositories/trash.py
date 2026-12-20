@@ -358,7 +358,7 @@ class TrashRepository:
         allowed = {
             ("tasks", "parent_task_id"),
             ("requirements", "section_id"),
-            ("requirement_open_issues", "related_requirement_id"),
+            ("qa_items", "legacy_document_id"),
             ("qa_items", "requirement_document_id"),
         }
         result = []
