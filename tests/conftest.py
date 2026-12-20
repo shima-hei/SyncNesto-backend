@@ -94,6 +94,71 @@ def pytest_sessionstart() -> None:
         load_dotenv(PROJECT_ROOT / ".env.test", override=True)
     # 既存の業務テストは認可を検証する。MFA強制はtest_mfaで明示して検証する。
     os.environ["MFA_REQUIRED"] = "false"
+    reuse_route_dependency_analysis()
+
+
+def reuse_route_dependency_analysis() -> None:
+    """各テストで作るアプリの、エンドポイント引数の解析結果をプロセス内で再利用する。
+
+    FastAPIはアプリごとに全ルートの引数を初回要求時に解析する。テストは毎回
+    create_app()で新しいアプリを作るため、約730ルートの同じ解析で1ケース約1秒を使う。
+    解析はpath・endpoint・依存の定義だけで決まるため、同じ組合せの結果だけを再利用する。
+    アプリ・ルート・設定・依存の上書きは従来どおりケースごとに作り直す。
+    同時実行数の制限を持つ依存は共有状態を持つため再利用しない。
+    """
+    from fastapi import routing
+    from pydantic_core import PydanticUndefined as Undefined
+
+    name = "_build_dependant_with_parameterless_dependencies"
+    original = getattr(routing, name, None)
+    if original is None or getattr(original, "_verification_cached", False):
+        return
+    cache: dict = {}
+
+    def cached(*, path, call, dependencies):
+        if any(getattr(item, "max_concurrency", None) for item in dependencies):
+            return original(path=path, call=call, dependencies=dependencies)
+        key = (
+            path,
+            call,
+            tuple(
+                (
+                    type(item),
+                    item.dependency,
+                    item.use_cache,
+                    item.scope,
+                    tuple(getattr(item, "scopes", None) or ()),
+                )
+                for item in dependencies
+            ),
+        )
+        if key not in cache:
+            cache[key] = original(path=path, call=call, dependencies=dependencies)
+        return cache[key]
+
+    cached._verification_cached = True  # type: ignore[attr-defined]
+    setattr(routing, name, cached)
+
+    original_field = getattr(routing, "create_model_field")
+    fields: dict = {}
+
+    def cached_field(
+        name, type_, default=Undefined, field_info=None, alias=None, mode="validation"
+    ):
+        # レスポンス型もアプリごとに同じ定義から作り直される。型情報の指定が
+        # ない呼び出しだけを、型・名前・既定値・別名・用途が一致する場合に再利用する。
+        try:
+            key = (name, type_, default, alias, mode) if field_info is None else None
+            hash(key)
+        except TypeError:
+            key = None
+        if key is None:
+            return original_field(name, type_, default, field_info, alias, mode)
+        if key not in fields:
+            fields[key] = original_field(name, type_, default, field_info, alias, mode)
+        return fields[key]
+
+    setattr(routing, "create_model_field", cached_field)
 
 
 @pytest.fixture(scope="session")
@@ -114,6 +179,33 @@ def test_database() -> Generator[None, None, None]:
         yield
     finally:
         stop_test_database()
+
+
+@pytest.fixture(scope="session")
+def production_password_hash() -> Generator[object, None, None]:
+    """本番設定のハッシュ器を保持し、テスト中は計算量だけ下げた同方式に替える。
+
+    Argon2idの照合はハッシュ文字列内の設定で行うため、本番設定のハッシュも照合できる。
+    本番設定そのものは tests/core/test_security.py で推奨値との一致を検証する。
+    """
+    from pwdlib import PasswordHash
+    from pwdlib.hashers.argon2 import Argon2Hasher
+
+    import app.core.security as security
+
+    production = security.password_hash
+    security.password_hash = PasswordHash(
+        (Argon2Hasher(time_cost=1, memory_cost=1024, parallelism=1),)
+    )
+    try:
+        yield production
+    finally:
+        security.password_hash = production
+
+
+@pytest.fixture(autouse=True)
+def fast_password_hashing(production_password_hash: object) -> None:
+    """全ケースで計算量を下げたArgon2idを使う。"""
 
 
 @pytest.fixture
@@ -166,12 +258,35 @@ def clean_database(request: pytest.FixtureRequest) -> None:
     from app.db.base import Base
     from app.db.session import engine
 
+    quote = engine.dialect.identifier_preparer.quote
+    names = [quote(table.name) for table in reversed(Base.metadata.sorted_tables)]
     with engine.begin() as connection:
-        tables = ", ".join(
-            connection.dialect.identifier_preparer.quote(table.name)
-            for table in reversed(Base.metadata.sorted_tables)
+        # 少量データの全表TRUNCATEは表ごとにファイルを作り直すため約90msかかる。
+        # 外部キーと不変性triggerを止めたDELETEと採番の初期化で同じ状態へ戻す。
+        # 権限がない接続では従来のTRUNCATEへ戻る。
+        superuser = connection.execute(
+            text("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+        ).scalar()
+        if not superuser:
+            connection.execute(
+                text(f"TRUNCATE TABLE {', '.join(names)} RESTART IDENTITY CASCADE")
+            )
+            return
+        connection.execute(text("SET LOCAL session_replication_role = replica"))
+        connection.execute(text("; ".join(f"DELETE FROM {name}" for name in names)))
+        # RESTART IDENTITYと同じく、業務テーブルの列が所有する採番だけを戻す。
+        connection.execute(
+            text(
+                "SELECT setval(s.oid, q.seqstart, false) FROM pg_class s "
+                "JOIN pg_sequence q ON q.seqrelid = s.oid "
+                "JOIN pg_depend d ON d.objid = s.oid "
+                "AND d.classid = 'pg_class'::regclass AND d.deptype IN ('a', 'i') "
+                "JOIN pg_class t ON t.oid = d.refobjid "
+                "WHERE s.relkind = 'S' AND t.relname = ANY(:tables) "
+                "AND t.relnamespace = 'public'::regnamespace"
+            ),
+            {"tables": [table.name for table in Base.metadata.sorted_tables]},
         )
-        connection.execute(text(f"TRUNCATE TABLE {tables} RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture(scope="session")
