@@ -178,6 +178,58 @@ class TestDesignRepository:
         result["layout"] = layout.data if layout else {}
         return result
 
+    def expected_selections(
+        self, db: Session, design_id: int
+    ) -> list[TestPatternExpectedValue]:
+        """設計書の選択だけを通常取得と同じ順序で返す。"""
+        model = TestPatternExpectedValue
+        return list(
+            db.scalars(
+                select(model)
+                .where(model.design_id == design_id)
+                .order_by(model.position, model.id)
+            )
+        )
+
+    def selection_tables(
+        self, db: Session, design_id: int, patterns: set[UUID], expected: set[UUID]
+    ) -> tuple[dict[UUID, UUID | None], dict[UUID, UUID | None]]:
+        """同じ設計書に現存する組み合わせと期待値の所属表を返す。"""
+        active = select(PatternTable.id).where(
+            PatternTable.design_id == design_id, PatternTable.deleted_at.is_(None)
+        )
+
+        def tables(
+            model: type[TestPattern] | type[ExpectedValue], ids: set[UUID]
+        ) -> dict[UUID, UUID | None]:
+            return {
+                key: table
+                for key, table in db.execute(
+                    select(model.id, model.table_id).where(
+                        model.design_id == design_id,
+                        model.deleted_at.is_(None),
+                        model.id.in_(ids),
+                        model.table_id.is_(None) | model.table_id.in_(active),
+                    )
+                )
+            }
+
+        return tables(TestPattern, patterns), tables(ExpectedValue, expected)
+
+    def apply_expected_selections(
+        self, db: Session, design_id: int, changes: SelectionChanges
+    ) -> None:
+        """解除を先に反映し、同じ組み合わせの再選択を許容する。"""
+        model = TestPatternExpectedValue
+        if changes.remove:
+            db.execute(
+                delete(model).where(
+                    model.design_id == design_id, model.id.in_(changes.remove)
+                )
+            )
+        db.add_all(model(design_id=design_id, **values) for values in changes.insert)
+        db.flush()
+
     def replace_graph(
         self,
         db: Session,

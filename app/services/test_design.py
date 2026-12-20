@@ -24,6 +24,8 @@ from app.repositories.test_collaboration import TestCollaborationRepository
 from app.repositories.test_design import SelectionChanges, TestDesignRepository
 from app.schemas.test_design import (
     EntityInput,
+    ExpectedSelectionPatch,
+    ExpectedSelectionResult,
     TestCaseRead,
     TestCaseUpdate,
     TestDesignBulkRename,
@@ -166,41 +168,47 @@ class TestDesignService:
                 current=self.read(db, design).model_dump(mode="json"),
             )
 
+    def _lock_for_edit(
+        self, db: Session, project_id: int, design_id: int, user: User
+    ) -> TestDesign:
+        """待機中の権限変更を考慮し、設計書ロック後にも権限を確認する。"""
+        authorization = AuthorizationService()
+        if db.info.get("demo_id") is not None:
+            lock_active_demo(db)
+        design = self.get(db, project_id, design_id, lock=True)
+        session = db.info["auth_session"]
+        db.refresh(session)
+        db.refresh(user)
+        now = datetime.now(timezone.utc)
+        with read_cache(db):
+            if (
+                session.revoked_at is not None
+                or session.user_id != user.id
+                or min(session.expires_at, session.absolute_expires_at) <= now
+                or not user.is_active
+                or user.deleted_at is not None
+                or user.password_change_required
+                or not all(
+                    authorization.has_project_permission(
+                        db,
+                        user=user,
+                        project_id=project_id,
+                        permission_code=code,
+                    )
+                    for code in ("test_plan:read", "test_plan:update")
+                )
+            ):
+                raise ForbiddenError()
+        return design
+
     def bulk_rename(
         self, db: Session, project_id: int, data: TestDesignBulkRename, user: User
     ) -> TestDesignBulkRenameResult:
         """1行ずつロック・権限・版を確認し、確定後にだけ次へ進む。"""
         result = TestDesignBulkRenameResult(project_id=project_id, saved=[])
-        authorization = AuthorizationService()
         for change in data.changes:
             try:
-                if db.info.get("demo_id") is not None:
-                    lock_active_demo(db)
-                design = self.get(db, project_id, change.id, lock=True)
-                # ロック待ち中の変更も考慮し、権限の照会結果は行をまたいで使わない。
-                session = db.info["auth_session"]
-                db.refresh(session)
-                db.refresh(user)
-                now = datetime.now(timezone.utc)
-                with read_cache(db):
-                    if (
-                        session.revoked_at is not None
-                        or session.user_id != user.id
-                        or min(session.expires_at, session.absolute_expires_at) <= now
-                        or not user.is_active
-                        or user.deleted_at is not None
-                        or user.password_change_required
-                        or not all(
-                            authorization.has_project_permission(
-                                db,
-                                user=user,
-                                project_id=project_id,
-                                permission_code=code,
-                            )
-                            for code in ("test_plan:read", "test_plan:update")
-                        )
-                    ):
-                        raise ForbiddenError()
+                design = self._lock_for_edit(db, project_id, change.id, user)
                 raise_if_version_conflict(
                     current_version=design.version,
                     requested_version=change.version,
@@ -232,6 +240,70 @@ class TestDesignService:
                     else None,
                 )
                 break
+        return result
+
+    def patch_expected_selections(
+        self,
+        db: Session,
+        project_id: int,
+        design_id: int,
+        data: ExpectedSelectionPatch,
+        user: User,
+    ) -> ExpectedSelectionResult:
+        """期待値の選択・設計版・生成ケース・監査を一緒に確定する。"""
+        design = self._lock_for_edit(db, project_id, design_id, user)
+        self.check_version(db, design, data.version)
+        current = self.repository.expected_selections(db, design.id)
+        removed = set(data.remove_ids)
+        if not removed.issubset(row.id for row in current):
+            raise BadRequestError(error_messages.TEST_DESIGN_INVALID_ID)
+        if len(current) - len(removed) + len(data.add) > 10000:
+            raise BadRequestError(error_messages.TEST_DESIGN_SELECTION_LIMIT)
+        if data.add:
+            patterns, expected = self.repository.selection_tables(
+                db,
+                design.id,
+                {row.pattern_id for row in data.add},
+                {row.expected_value_id for row in data.add},
+            )
+            if any(
+                row.pattern_id not in patterns
+                or row.expected_value_id not in expected
+                or patterns[row.pattern_id] != expected[row.expected_value_id]
+                for row in data.add
+            ):
+                raise BadRequestError(error_messages.TEST_DESIGN_INVALID_ID)
+        try:
+            self.repository.apply_expected_selections(
+                db,
+                design.id,
+                SelectionChanges(
+                    remove=data.remove_ids,
+                    replace_all=False,
+                    insert=[row.model_dump() for row in data.add],
+                ),
+            )
+            design.version += 1
+            design.updated_by = user.id
+            db.flush()
+            self._sync_cases(db, self._locked_case_design(db, design))
+            self.audit(db, design, user.id, "updated", commit=False)
+            result = ExpectedSelectionResult.model_validate(
+                {
+                    "id": design.id,
+                    "project_id": project_id,
+                    "version": design.version,
+                    "updated_at": design.updated_at,
+                    "expected_selections": self.repository.expected_selections(
+                        db, design.id
+                    ),
+                }
+            )
+            db.commit()
+        except IntegrityError as exc:
+            raise_duplicate_after_rollback(
+                db, error_messages.TEST_DESIGN_INVALID_ID, exc
+            )
         return result
 
     def update(

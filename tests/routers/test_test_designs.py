@@ -525,6 +525,171 @@ def test_foreign_selection_id_rolls_back_entire_edit(client, design_context, fie
     assert client.get(other_url).json() == untouched
 
 
+def selection_for(data, index=0):
+    """先頭の組み合わせに対する期待値の選択を作る。"""
+    return {
+        "id": str(uuid4()),
+        "pattern_id": data["patterns"][0]["id"],
+        "expected_value_id": data["expected_values"][index]["id"],
+    }
+
+
+def test_patch_expected_selections_syncs_cases_and_audit(client, design_context, db):
+    """解除・再選択時も実行結果、確認済みの内容、未変更のケースを保持する。"""
+    _, url, design, user, project = design_context
+    data = graph(design)
+    data["expected_values"] = [{"id": str(uuid4()), "name": "成功"}]
+    old = client.put(url, json=data).json()
+    cases = client.get(url + "/cases").json()
+    case = next(c for c in cases if c["source"]["pattern"]["code"] == "P001")
+    other = next(c for c in cases if c["source"]["pattern"]["code"] == "P002")
+    response = client.patch(
+        url + f"/cases/{case['id']}",
+        json={"version": 1, "status": "passed", "actual_result": "成功", "notes": "済"},
+    )
+    assert response.status_code == 200
+    path = url + "/expected-selections"
+    row = selection_for(data)
+    patch = {"version": old["version"], "add": [row], "remove_ids": []}
+    response = client.patch(path, json=patch)
+    assert response.status_code == 200, response.text
+    saved = client.get(url).json()
+    assert response.json() == {
+        key: saved[key]
+        for key in ("id", "project_id", "version", "updated_at", "expected_selections")
+    }
+    assert saved == old | response.json()
+    assert saved["expected_selections"] == [row | {"position": 0}]
+    assert saved["version"] == old["version"] + 1
+    retry = client.patch(path, json=patch)
+    assert retry.status_code == 409 and retry.json()["current"] == saved
+    after = client.get(url + "/cases").json()
+    changed = next(c for c in after if c["id"] == case["id"])
+    assert changed["source"]["expected_value"]["name"] == "成功"
+    assert changed["stale"] and changed["acknowledged_source"] == case["source"]
+    assert changed["actual_result"] == "成功" and changed["notes"] == "済"
+    assert other in after
+    undo = {"version": saved["version"], "add": [], "remove_ids": [row["id"]]}
+    assert client.patch(path, json=undo).json()["expected_selections"] == []
+    current = client.get(url + "/cases").json()
+    restored = next(c for c in current if c["id"] == case["id"])
+    assert not restored["stale"] and restored["source"] == case["source"]
+    assert restored["status"] == "passed" and other in current
+    assert (
+        db.scalar(
+            text(
+                "SELECT count(*) FROM audit_logs "
+                "WHERE event_type='test_design.updated' "
+                "AND project_id=:p AND actor_user_id=:u AND resource_id=:id"
+            ),
+            {"p": project.id, "u": user.id, "id": design["id"]},
+        )
+        == 3
+    )
+
+
+def test_patch_expected_selection_rejects_foreign_rows(client, design_context):
+    """別表・別設計・不明な解除ID・ID衝突でも先に解除した行を失わない。"""
+    root, url, design, _, _ = design_context
+    other = client.post(root, json={"name": "別設計"}).json()
+
+    def seed(target):
+        data = graph(target)
+        first, second = str(uuid4()), str(uuid4())
+        data["pattern_tables"] = [
+            {"id": first, "name": "甲"},
+            {"id": second, "name": "乙"},
+        ]
+        data["links"] = []
+        data["patterns"][1]["position"] = 1
+        for row in data["patterns"] + data["factors"]:
+            row["table_id"] = first
+        data["expected_values"] = [
+            {"id": str(uuid4()), "name": "甲", "table_id": first},
+            {"id": str(uuid4()), "name": "乙", "table_id": second, "position": 1},
+        ]
+        data["expected_selections"] = [selection_for(data)]
+        response = client.put(f"{root}/{target['id']}", json=data)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    saved, foreign = seed(design), seed(other)
+    selection = saved["expected_selections"][0]
+    external = foreign["expected_selections"][0]
+    endpoint = url + "/expected-selections"
+    valid = {
+        "version": saved["version"],
+        "add": [selection_for(saved)],
+        "remove_ids": [selection["id"]],
+    }
+    for changes, status in [
+        ({"add": [selection_for(saved, 1)]}, 400),
+        ({"add": [selection_for(foreign)]}, 400),
+        ({"remove_ids": [external["id"]]}, 400),
+        ({"add": [selection_for(saved) | {"id": external["id"]}]}, 409),
+        ({"remove_ids": []}, 409),
+        ({"add": [selection]}, 422),
+        ({"add": [selection_for(saved), selection_for(saved)]}, 422),
+        ({"add": [], "remove_ids": []}, 422),
+        ({"description": "対象外"}, 422),
+    ]:
+        rejected = client.patch(endpoint, json=valid | changes)
+        assert rejected.status_code == status, rejected.text
+        assert client.get(url).json() == saved
+    assert client.get(f"{root}/{other['id']}").json() == foreign
+    assert client.patch(endpoint, json=valid).status_code == 200
+
+
+def test_patch_expected_selection_scope(
+    client, design_context, create_test_user, create_test_project, assign_project_role
+):
+    """所属案件の差し替えと閲覧者による解除を拒否する。"""
+    _, url, design, user, project = design_context
+    other = create_test_project(project_code="OTHER", name="別")
+    assign_project_role(user=user, project=other, role_key="project_admin")
+    data = graph(design)
+    data["expected_values"] = [{"id": str(uuid4()), "name": "合格"}]
+    saved = client.put(url, json=data).json()
+    patch = {
+        "version": saved["version"],
+        "add": [selection_for(data)],
+        "remove_ids": [],
+    }
+    wrong = f"/projects/{other.id}/test-designs/{design['id']}/expected-selections"
+    assert client.patch(wrong, json=patch).status_code == 404
+    viewer = create_test_user(email="view-only@example.com")
+    assign_project_role(user=viewer, project=project, role_key="viewer")
+    authorize_as(client, viewer)
+    assert client.patch(url + "/expected-selections", json=patch).status_code == 403
+    assert client.get(url).json() == saved
+
+
+def test_patch_expected_selection_and_full_save_share_lock(client, design_context):
+    """同じ版で全体保存と差分保存が競合しても両方は確定させない。"""
+    _, url, design, _, _ = design_context
+    data = graph(design)
+    data["expected_values"] = [{"id": str(uuid4()), "name": "成功"}]
+    saved = client.put(url, json=data).json()
+    patch = {
+        "version": saved["version"],
+        "add": [selection_for(data)],
+        "remove_ids": [],
+    }
+    data.update(version=saved["version"], name="別の編集")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        partial = pool.submit(client.patch, url + "/expected-selections", json=patch)
+        whole = pool.submit(client.put, url, json=data)
+    responses = [partial.result(), whole.result()]
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    latest = client.get(url).json()
+    assert latest["version"] == saved["version"] + 1
+    assert bool(latest["expected_selections"]) == (partial.result().status_code == 200)
+    assert (latest["name"] == data["name"]) == (whole.result().status_code == 200)
+    assert (
+        next(r for r in responses if r.status_code == 409).json()["current"] == latest
+    )
+
+
 def test_expected_value_roundtrip_and_impact(client, design_context):
     """共有パターンの期待値変更が利用ケース全件に伝播する。"""
     _, url, design, _, _ = design_context

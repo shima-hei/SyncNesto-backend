@@ -10,6 +10,8 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.test_design import (
     CaseGenerateRequest,
+    ExpectedSelectionPatch,
+    ExpectedSelectionResult,
     TestCaseRead,
     TestCaseUpdate,
     TestDesignBulkRename,
@@ -82,6 +84,22 @@ def update_test_design(
 ) -> TestDesignRead:
     """表編集を原子的に保存する。"""
     return service.update(db, project_id, design_id, data, user.id)
+
+
+@router.patch(
+    "/{design_id}/expected-selections",
+    response_model=ExpectedSelectionResult,
+    dependencies=[Depends(require_project_permission("test_plan:read"))],
+)
+def patch_expected_selections(
+    project_id: int,
+    design_id: int,
+    data: ExpectedSelectionPatch,
+    user: User = Depends(require_project_permission("test_plan:update")),
+    db: Session = Depends(get_db),
+) -> ExpectedSelectionResult:
+    """設計書の版を照合し、期待値の選択だけを保存する。"""
+    return service.patch_expected_selections(db, project_id, design_id, data, user)
 
 
 @router.delete("/{design_id}", status_code=204)

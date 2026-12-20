@@ -87,6 +87,39 @@ class TestPatternExpectedValueInput(EntityInput):
     expected_value_id: UUID
 
 
+class ExpectedSelectionPatch(BaseModel):
+    """期待値の選択の追加と解除だけを一括で確定する。"""
+
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+    add: list[TestPatternExpectedValueInput] = Field(max_length=10000)
+    remove_ids: list[UUID] = Field(max_length=10000)
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> "ExpectedSelectionPatch":
+        """曖昧な差分や永続化できない表示順を受け付けない。"""
+        ids = [row.id for row in self.add] + self.remove_ids
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError("変更する選択IDを重複なく指定してください")
+        if len({(r.pattern_id, r.expected_value_id) for r in self.add}) != len(
+            self.add
+        ):
+            raise ValueError("選択する期待値が重複しています")
+        if any(row.position > 2147483647 for row in self.add):
+            raise ValueError("表示順が大きすぎます")
+        return self
+
+
+class ExpectedSelectionResult(BaseModel):
+    """確定した設計書の版と、取得順に並べた選択行。"""
+
+    id: int
+    project_id: int
+    version: int
+    updated_at: datetime
+    expected_selections: list[TestPatternExpectedValueInput]
+
+
 class TestItemPatternInput(EntityInput):
     """多対多の紐付け。"""
 

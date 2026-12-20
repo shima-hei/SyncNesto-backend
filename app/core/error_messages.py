@@ -131,6 +131,7 @@ TEST_DESIGN_LINK_IMMUTABLE = (
     "既存の紐付け先は変更できません。新しい紐付けを作成してください"
 )
 TEST_DESIGN_INVALID_ID = "設計内のIDまたは関連が競合しています"
+TEST_DESIGN_SELECTION_LIMIT = "期待値の選択は設計書全体で10,000件までです"
 TEST_DESIGN_SOURCE_INACTIVE = "生成元が削除または無効化されているため更新できません"
 
 COMMENT_MENTION_INVALID = "メンションの位置または表示名が本文と一致しません。"
