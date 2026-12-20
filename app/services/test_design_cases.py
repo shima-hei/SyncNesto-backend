@@ -2,28 +2,29 @@
 
 import hashlib
 import json
+from collections.abc import Iterable
+from uuid import UUID
 
 from app.models.test_design import TestCase
-from app.schemas.test_design import TestCaseRead, TestDesignRead
+from app.schemas.test_design import (
+    TestCaseRead,
+    TestDesignRead,
+    TestItemInput,
+    TestPatternInput,
+)
+
+CaseTarget = tuple[str, TestItemInput, TestPatternInput | None]
 
 
-def case_sources(
-    design: TestDesignRead, *, only_key: str | None = None
-) -> dict[str, dict]:
-    """有効な組合せを判定し、指定があれば対象ケースだけを展開する。"""
+def case_targets(design: TestDesignRead) -> list[CaseTarget]:
+    """有効なケースを、生成順と旧リンクの識別子を保って列挙する。"""
     items = {row.id: row for row in design.items}
     patterns = {row.id: row for row in design.patterns}
-    levels = {row.id: row for row in design.levels}
-    values = {(row.pattern_id, row.factor_id): row.level_id for row in design.values}
-    result = {}
-    expected = {row.id: row for row in design.expected_values}
-    selections = {}
-    for row in design.expected_selections:
-        selections.setdefault(row.pattern_id, []).append(
-            expected[row.expected_value_id]
-        )
-    tables = {row.id: row for row in design.pattern_tables}
-    targets = []
+    by_table: dict[UUID, list[TestPatternInput]] = {}
+    for pattern in design.patterns:
+        if pattern.table_id is not None and pattern.enabled:
+            by_table.setdefault(pattern.table_id, []).append(pattern)
+    targets: list[CaseTarget] = []
     legacy_items = {link.item_id for link in design.links}
     for item in design.items:
         if item.is_spacer:
@@ -31,8 +32,7 @@ def case_sources(
         if item.pattern_table_id:
             targets.extend(
                 (f"{item.id}:{p.id}", item, p)
-                for p in design.patterns
-                if p.table_id == item.pattern_table_id and p.enabled
+                for p in by_table.get(item.pattern_table_id, [])
             )
         elif item.id not in legacy_items:
             targets.append((str(item.id), item, None))
@@ -43,9 +43,34 @@ def case_sources(
         and not items[link.item_id].pattern_table_id
         and patterns[link.pattern_id].enabled
     )
+    return targets
+
+
+def case_sources(
+    design: TestDesignRead, *, only_key: str | None = None
+) -> dict[str, dict]:
+    """有効な組合せを判定し、指定があれば対象ケースだけを展開する。"""
+    targets = case_targets(design)
+    if only_key is not None:
+        targets = [target for target in targets if target[0] == only_key]
+    return target_sources(design, targets)
+
+
+def target_sources(
+    design: TestDesignRead, targets: Iterable[CaseTarget]
+) -> dict[str, dict]:
+    """指定したケースの内容を、設計書の保存・実行・再確認で同じ形式にする。"""
+    levels = {row.id: row for row in design.levels}
+    values = {(row.pattern_id, row.factor_id): row.level_id for row in design.values}
+    result = {}
+    expected = {row.id: row for row in design.expected_values}
+    selections = {}
+    for row in design.expected_selections:
+        selections.setdefault(row.pattern_id, []).append(
+            expected[row.expected_value_id]
+        )
+    tables = {row.id: row for row in design.pattern_tables}
     for key, item, pattern in targets:
-        if only_key is not None and key != only_key:
-            continue
         item_snapshot = item.model_dump(mode="json", exclude={"position", "is_spacer"})
         # 追加前のスナップショットと互換にし、空の新列だけで影響ありにしない。
         if not item.target_feature:

@@ -47,9 +47,11 @@ from app.services.conflict import (
 from app.services.test_design_cases import (
     case_key,
     case_sources,
+    case_targets,
     present_case,
     source_hash,
     source_without_item_code,
+    target_sources,
 )
 
 
@@ -257,6 +259,8 @@ class TestDesignService:
         removed = set(data.remove_ids)
         if not removed.issubset(row.id for row in current):
             raise BadRequestError(error_messages.TEST_DESIGN_INVALID_ID)
+        changed_patterns = {row.pattern_id for row in current if row.id in removed}
+        changed_patterns.update(row.pattern_id for row in data.add)
         if len(current) - len(removed) + len(data.add) > 10000:
             raise BadRequestError(error_messages.TEST_DESIGN_SELECTION_LIMIT)
         if data.add:
@@ -286,7 +290,7 @@ class TestDesignService:
             design.version += 1
             design.updated_by = user.id
             db.flush()
-            self._sync_cases(db, self._locked_case_design(db, design))
+            self._sync_selection_cases(db, design, changed_patterns)
             self.audit(db, design, user.id, "updated", commit=False)
             result = ExpectedSelectionResult.model_validate(
                 {
@@ -363,17 +367,57 @@ class TestDesignService:
         self.audit(db, design, actor_id, "updated")
         return self.read(db, design)
 
+    def _sync_selection_cases(
+        self, db: Session, design: TestDesign, changed_patterns: set[UUID]
+    ) -> None:
+        """設計書のロック中に、選択が変わった組み合わせの全項目を同期する。"""
+        partial = TestDesignRead(
+            **TestDesignSummary.model_validate(design).model_dump(),
+            **self.repository.graph(
+                db, design.id, cases_only=True, value_patterns=changed_patterns
+            ),
+        )
+        targets = case_targets(partial)
+        if not targets:
+            return
+        existing = self.repository.case_ids(db, design.id)
+        if any(key not in existing for key, _, _ in targets):
+            # 旧データの未生成ケースには他の組み合わせの因子値と生成順も必要。
+            self._sync_cases(db, self._locked_case_design(db, design))
+            return
+        affected = [
+            target
+            for target in targets
+            if target[2] is not None and target[2].id in changed_patterns
+        ]
+        if affected:
+            sources = target_sources(partial, affected)
+            cases = self.repository.cases(
+                db, design.id, ids={existing[key] for key in sources}
+            )
+            self._apply_case_sources(db, design.id, sources, cases)
+
     def _sync_cases(self, db: Session, design: TestDesignRead) -> None:
         """保存した設計をケースへ反映し、実行情報と変更影響の基準は保持する。"""
         sources = case_sources(design)
         cases = self.repository.cases(db, design.id)
+        self._apply_case_sources(db, design.id, sources, cases)
+
+    def _apply_case_sources(
+        self,
+        db: Session,
+        design_id: int,
+        sources: dict[str, dict],
+        cases: list[TestCase],
+    ) -> None:
+        """実行結果と前回確認済みの内容を維持し、差があるケースだけを更新する。"""
         existing = {case_key(row): row for row in cases}
         for position, (key, source) in enumerate(sources.items()):
             row = existing.get(key)
             if row is None:
                 db.add(
                     TestCase(
-                        design_id=design.id,
+                        design_id=design_id,
                         source_key=key,
                         source=source,
                         acknowledged_source=source,

@@ -534,6 +534,73 @@ def selection_for(data, index=0):
     }
 
 
+def test_selection_moves_between_patterns_for_all_linked_items(client, design_context):
+    """同じ表を使う複数項目で、解除側・追加側の因子値と未変更列を維持する。"""
+    _, url, design, _, _ = design_context
+    data = graph(design)
+    table = str(uuid4())
+    data["pattern_tables"] = [{"id": table, "name": "試験条件"}]
+    data["links"] = []
+    for item in data["items"]:
+        item["pattern_table_id"] = table
+    data["patterns"].append({"id": str(uuid4()), "code": "P003"})
+    for row in data["patterns"] + data["factors"]:
+        row["table_id"] = table
+    data["values"].extend(
+        {**data["values"][0], "id": str(uuid4()), "pattern_id": pattern["id"]}
+        for pattern in data["patterns"][1:]
+    )
+    data["expected_values"] = [{"id": str(uuid4()), "table_id": table, "name": "成功"}]
+    old = selection_for(data)
+    data["expected_selections"] = [old]
+    saved = client.put(url, json=data).json()
+    before = {c["id"]: c for c in client.get(url + "/cases").json()}
+    assert len(before) == 6
+    new = {**selection_for(data), "pattern_id": data["patterns"][1]["id"]}
+    response = client.patch(
+        url + "/expected-selections",
+        json={"version": saved["version"], "add": [new], "remove_ids": [old["id"]]},
+    )
+    assert response.status_code == 200, response.text
+    after = client.get(url + "/cases").json()
+    assert {c["id"] for c in after} == before.keys()
+    for case in after:
+        original = before[case["id"]]
+        source = case["source"]
+        code = source["pattern"]["code"]
+        if code == "P003":
+            assert case == original
+        else:
+            assert case["version"] == original["version"] + 1
+            assert case["stale"] and case["acknowledged_source"] == original["source"]
+            assert ("expected_value" in source) == (code == "P002")
+            assert source["values"][0]["level"] == "管理者"
+
+
+def test_selection_regenerates_missing_unrelated_case(client, design_context, db):
+    """未生成の旧リンクが残る場合は非対象の水準も含めて復元する。"""
+    _, url, design, _, _ = design_context
+    data = graph(design)
+    data["expected_values"] = [{"id": str(uuid4()), "name": "成功"}]
+    saved = client.put(url, json=data).json()
+    db.execute(
+        text("DELETE FROM test_cases WHERE design_id=:d AND source_key=:k"),
+        {"d": design["id"], "k": data["links"][0]["id"]},
+    )
+    db.commit()
+    assert len(client.get(url + "/cases").json()) == 2
+    added = {**selection_for(data), "pattern_id": data["patterns"][1]["id"]}
+    response = client.patch(
+        url + "/expected-selections",
+        json={"version": saved["version"], "add": [added], "remove_ids": []},
+    )
+    assert response.status_code == 200, response.text
+    cases = client.get(url + "/cases").json()
+    assert len(cases) == 3
+    assert sum(c["stale"] for c in cases) == 1
+    assert sum(c["source"]["values"][0]["level"] == "管理者" for c in cases) == 2
+
+
 def test_patch_expected_selections_syncs_cases_and_audit(client, design_context, db):
     """解除・再選択時も実行結果、確認済みの内容、未変更のケースを保持する。"""
     _, url, design, user, project = design_context

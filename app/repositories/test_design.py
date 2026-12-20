@@ -124,25 +124,19 @@ class TestDesignRepository:
             query = query.with_for_update()
         return db.scalar(query)
 
-    def graph(self, db: Session, design_id: int, *, cases_only: bool = False) -> dict:
+    def graph(
+        self,
+        db: Session,
+        design_id: int,
+        *,
+        cases_only: bool = False,
+        value_patterns: set[UUID] | None = None,
+    ) -> dict:
         """設計全体、またはロック済みの設計のケース生成に必要な情報を取得する。"""
+        if value_patterns is not None and not cases_only:
+            raise ValueError("因子値の絞り込みはケース同期専用です")
 
-        def rows(model):
-            # 大量の選択行は表示・比較専用。所属条件を適用するORM列を指定し、
-            # 変更対象ではない10万件をSessionの管理下に置かない。
-            if model in (TestPatternValue, TestPatternExpectedValue):
-                fields = (
-                    (TestPatternValue.factor_id, TestPatternValue.level_id)
-                    if model is TestPatternValue
-                    else (TestPatternExpectedValue.expected_value_id,)
-                )
-                return list(
-                    db.execute(
-                        select(model.id, model.position, model.pattern_id, *fields)
-                        .where(model.design_id == design_id)
-                        .order_by(model.position, model.id)
-                    ).mappings()
-                )
+        def entities(model):
             return list(
                 db.scalars(
                     select(model)
@@ -158,11 +152,47 @@ class TestDesignRepository:
                 )
             )
 
+        def rows(model):
+            if model is TestPattern and value_patterns is not None:
+                # 全組合せの有効性と生成漏れを確認するが、各行の変更追跡は不要。
+                return list(
+                    db.execute(
+                        select(
+                            model.id,
+                            model.position,
+                            model.table_id,
+                            model.code,
+                            model.description,
+                            model.notes,
+                            model.enabled,
+                        )
+                        .where(model.design_id == design_id, model.deleted_at.is_(None))
+                        .order_by(model.position, model.id)
+                    ).mappings()
+                )
+            # 大量の選択行は表示・比較専用。所属条件を適用するORM列を指定し、
+            # 変更対象ではない10万件をSessionの管理下に置かない。
+            if model in (TestPatternValue, TestPatternExpectedValue):
+                fields = (
+                    (TestPatternValue.factor_id, TestPatternValue.level_id)
+                    if model is TestPatternValue
+                    else (TestPatternExpectedValue.expected_value_id,)
+                )
+                query = select(
+                    model.id, model.position, model.pattern_id, *fields
+                ).where(model.design_id == design_id)
+                if model is TestPatternValue and value_patterns is not None:
+                    query = query.where(model.pattern_id.in_(value_patterns))
+                return list(
+                    db.execute(query.order_by(model.position, model.id)).mappings()
+                )
+            return entities(model)
+
         result: dict = {}
         if cases_only:
-            items = rows(TestItem)
-            links = rows(TestItemPattern)
-            result.update(items=items, links=links, columns=rows(TestDesignColumn))
+            items = entities(TestItem)
+            links = entities(TestItemPattern)
+            result.update(items=items, links=links, columns=entities(TestDesignColumn))
             # 単独の項目だけなら未使用の表・因子・期待値はケースに含まれない。
             # 新形式の参照と旧形式のリンクのどちらかがあれば全関連を読み込む。
             if not links and not any(item.pattern_table_id for item in items):
@@ -329,15 +359,25 @@ class TestDesignRepository:
         else:
             layout.data = data["layout"]
 
-    def cases(self, db: Session, design_id: int) -> list[TestCase]:
-        """生成済みケースを取得する。"""
-        return list(
-            db.scalars(
-                select(TestCase)
-                .where(TestCase.design_id == design_id)
-                .order_by(TestCase.position, TestCase.id)
+    def case_ids(self, db: Session, design_id: int) -> dict[str, UUID]:
+        """生成済みのキーとIDだけを読み、他のケースの実行情報を展開しない。"""
+        return {
+            key or str(legacy_id): case_id
+            for case_id, key, legacy_id in db.execute(
+                select(
+                    TestCase.id, TestCase.source_key, TestCase.item_pattern_id
+                ).where(TestCase.design_id == design_id)
             )
-        )
+        }
+
+    def cases(
+        self, db: Session, design_id: int, *, ids: set[UUID] | None = None
+    ) -> list[TestCase]:
+        """生成済みケースを取得する。"""
+        query = select(TestCase).where(TestCase.design_id == design_id)
+        if ids is not None:
+            query = query.where(TestCase.id.in_(ids))
+        return list(db.scalars(query.order_by(TestCase.position, TestCase.id)))
 
     def executor_names(self, db: Session, user_ids: set[int]) -> dict[int, str]:
         """ケース一覧に表示する実行者名を一括取得する。"""

@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 from app.schemas.test_design import TestDesignRead as DesignRead
-from app.services.test_design_cases import case_sources
+from app.services.test_design_cases import case_sources, case_targets, target_sources
 
 
 def test_single_case_uses_the_same_source_as_the_full_list():
@@ -37,6 +37,11 @@ def test_single_case_uses_the_same_source_as_the_full_list():
     )
     all_sources = case_sources(design)
     assert set(all_sources) == {str(standalone), f"{item}:{active}"}
+    targets = case_targets(design)
+    assert [key for key, _, _ in targets] == [f"{item}:{active}", str(standalone)]
+    assert target_sources(design, targets[:1]) == {
+        f"{item}:{active}": all_sources[f"{item}:{active}"]
+    }
     for key, source in all_sources.items():
         assert case_sources(design, only_key=key) == {key: source}
     for missing in (str(spacer), f"{item}:{disabled}", str(uuid4())):
