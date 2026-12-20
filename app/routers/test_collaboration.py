@@ -1,5 +1,6 @@
 """テスト設計の要件関連、コメント、実行証跡API。"""
 
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, Query, Response, UploadFile
@@ -17,6 +18,7 @@ from app.schemas.test_collaboration import (
     RequirementCoverageRead,
     RequirementTestItemCreate,
     RequirementTestItemRead,
+    TestDesignCommentActivityRead,
     TestDesignCommentChangeRead,
     TestDesignCommentCreate,
     TestDesignCommentRead,
@@ -179,6 +181,24 @@ def delete_test_design_comment(
         can_moderate,
         delete=True,
     )
+
+
+@router.get(
+    "/test-designs/{design_id}/comment-activity",
+    response_model=list[TestDesignCommentActivityRead],
+)
+def list_test_design_comment_activity(
+    project_id: int,
+    design_id: int,
+    comment_ids: Annotated[
+        list[Annotated[int, Query(gt=0, le=2_147_483_647)]],
+        Query(min_length=1, max_length=50),
+    ],
+    _: User = Depends(require_project_permission("test_plan:read")),
+    db: Session = Depends(get_db),
+) -> list[TestDesignCommentActivityRead]:
+    """表示対象の設計コメントの編集・解決・再開・削除を新しい順に返す。"""
+    return service.comment_activity(db, project_id, design_id, set(comment_ids))
 
 
 @router.get(

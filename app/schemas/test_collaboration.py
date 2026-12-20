@@ -120,6 +120,21 @@ class TestDesignCommentChangeRead(BaseModel):
     created_at: datetime
 
 
+class TestDesignCommentActivityRead(BaseModel):
+    """設計コメントの投稿後の操作。長文と削除済み本文は一覧に含めない。"""
+
+    id: int
+    comment_id: int
+    current_comment_version: int
+    actor_name: str | None
+    action: str
+    created_at: datetime
+    previous_body: str | None
+    next_body: str | None
+    previous_resolved: bool | None
+    next_resolved: bool | None
+
+
 class TestExecutionRead(BaseModel):
     """一回のテスト実行履歴。"""
 

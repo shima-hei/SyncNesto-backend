@@ -330,6 +330,116 @@ def test_comment_anchor_reply_conflict_and_deleted_target(
     assert len(client.get(comment_url + f"/{comment['id']}/changes").json()) == 2
 
 
+def test_comment_activity_merges_changes_and_redacts_deleted_text(
+    client, context, create_test_user, assign_project_role
+):
+    """複数人・返信の変更を統合し、投稿の重複と削除本文の再掲を防ぐ。"""
+    author, project, url, _, _ = context
+    comments = url + "/comments"
+    first = client.post(
+        comments, json={"target_type": "design", "body": "修正前"}
+    ).json()
+    second = client.post(
+        comments,
+        json={
+            "target_type": "design",
+            "body": "返信前",
+            "parent_comment_id": first["id"],
+        },
+    ).json()
+    third = client.post(
+        comments, json={"target_type": "design", "body": "未変更"}
+    ).json()
+    ids = [first["id"], second["id"], third["id"], first["id"]]
+    first_url = f"{comments}/{first['id']}"
+    second_url = f"{comments}/{second['id']}"
+    assert (
+        client.patch(first_url, json={"version": 1, "body": "あ" * 160}).status_code
+        == 200
+    )
+    assert (
+        client.patch(second_url, json={"version": 1, "body": "返信後"}).status_code
+        == 200
+    )
+    member = create_test_user(email="activity-member@example.com", name="解決者")
+    assign_project_role(user=member, project=project, role_key="member")
+    authorize_as(client, member)
+    assert (
+        client.patch(first_url, json={"version": 2, "is_resolved": True}).status_code
+        == 200
+    )
+    assert (
+        client.patch(first_url, json={"version": 3, "is_resolved": False}).status_code
+        == 200
+    )
+    authorize_as(client, author)
+    assert client.delete(second_url, params={"version": 2}).status_code == 200
+    assert (
+        client.patch(first_url, json={"version": 4, "body": "長" * 161}).status_code
+        == 200
+    )
+    viewer = create_test_user(email="activity-reader@example.com")
+    assign_project_role(user=viewer, project=project, role_key="viewer")
+    authorize_as(client, viewer)
+    current = client.get(comments).json()
+    response = client.get(url + "/comment-activity", params={"comment_ids": ids})
+    assert response.status_code == 200, response.text
+    rows = response.json()
+    assert [row["action"] for row in rows] == [
+        "updated",
+        "deleted",
+        "reopened",
+        "resolved",
+        "updated",
+        "updated",
+    ]
+    assert [row["current_comment_version"] for row in rows] == [5, 3, 5, 5, 3, 5]
+    assert rows[2]["actor_name"] == rows[3]["actor_name"] == member.name
+    assert (rows[2]["previous_resolved"], rows[2]["next_resolved"]) == (True, False)
+    assert (rows[3]["previous_resolved"], rows[3]["next_resolved"]) == (False, True)
+    assert rows[-1]["previous_body"] == "修正前"
+    assert rows[-1]["next_body"] == "あ" * 160
+    assert all(
+        row["previous_body"] is None and row["next_body"] is None for row in rows[:-1]
+    )
+    assert "返信前" not in response.text and "返信後" not in response.text
+    assert client.get(comments).json() == current
+    detail = client.get(first_url + "/changes").json()
+    assert detail[-1]["id"] == rows[0]["id"]
+    assert detail[-1]["new_value"]["body"] == "長" * 161
+
+
+def test_comment_activity_rejects_foreign_ids_and_bounds_requests(
+    client, context, create_test_user, create_test_project, assign_project_role
+):
+    """同じ案件の別設計、別案件と未参加者を区別し、部分的に返さない。"""
+    author, project, url, _, _ = context
+    path = url + "/comment-activity"
+    root, design_id = url.rsplit("/", 1)
+    other = client.post(root, json={"name": "もう1冊"}).json()
+    body = {"target_type": "design", "body": "本文"}
+    local = client.post(url + "/comments", json=body).json()["id"]
+    foreign = client.post(f"{root}/{other['id']}/comments", json=body).json()["id"]
+    params = {"comment_ids": [local]}
+    for ids in ([], [0], [2**31], [local] * 51):
+        assert client.get(path, params={"comment_ids": ids}).status_code == 422
+    unchanged = client.get(path, params={"comment_ids": [local] * 50})
+    assert unchanged.status_code == 200 and unchanged.json() == []
+    assert client.get(path, params={"comment_ids": [local, foreign]}).status_code == 404
+    another = create_test_project(project_code="OTHERLOG", name="別案件")
+    assign_project_role(user=author, project=another, role_key="project_admin")
+    assert (
+        client.get(
+            f"/projects/{another.id}/test-designs/{design_id}/comment-activity",
+            params=params,
+        ).status_code
+        == 404
+    )
+    outsider = create_test_user(email="outside-activity@example.com")
+    authorize_as(client, outsider)
+    assert client.get(path, params=params).status_code == 403
+
+
 def test_execution_records_locked_design_version_and_keeps_snapshot(client, context):
     """ケース版や入力値を設計書版に流用せず、改訂後も当時の履歴を維持する。"""
     _, _, url, _, payload = context

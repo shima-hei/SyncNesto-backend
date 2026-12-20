@@ -116,6 +116,12 @@ PUTは`name`、`description`、`version`、`items`、`factors`、`levels`、`pat
 
 ## 要件追跡・設計コメント・実行証跡
 
+解決と再開の前後は操作記録の `previous_resolved` と `next_resolved` を参照する。記録がない時は操作名から直前の状態を推測しない。
+
+「すべて」の時系列には `GET /projects/{project_id}/test-designs/{design_id}/comment-activity?comment_ids=12&comment_ids=15` を使う。閲覧には `test_plan:read` が必要。表示中の変更があるコメントのIDを1〜50件指定し、同じIDの重複はまとめる。範囲外は422、他の設計書のIDや存在しないIDが混ざると全体が404になる。
+
+投稿と返信は従来のコメント一覧から表示する。このAPIは投稿後の操作だけを日時・操作IDの降順で返す。`current_comment_version` は取得時のコメントの版で、設計書の版や操作時点の版を表さない。未削除コメントの本文編集で前後が両方とも160文字以内の場合のみ `previous_body` と `next_body` を返す。長文や削除済みコメントの本文、メンション、画像は一覧に含めない。個別コメントの履歴取得と書き込みの契約は従来どおり。
+
 要件と項目は`RequirementTestItem`で多対多に結び付ける。要件IDは既存の整数主キー、項目IDは安定UUIDを利用し、表示用項目番号は関連キーにしない。要件から項目への取得は`GET /projects/{project_id}/requirements/{requirement_id}/test-items`、設計書から要件への取得は`GET /projects/{project_id}/test-designs/{design_id}/requirement-links`。追加・解除は後者の`POST {requirement_id, item_id}`および`DELETE /{link_id}`。要件一覧の関連件数は`GET /projects/{project_id}/requirement-test-coverage?document_id=N`で取得する。`has_tests`は有効なテスト項目が1件以上関連することだけを示し、要件の検証完了を意味しない。削除済み項目の関連は履歴として取得できるが件数には含めない。
 
 設計コメントは`/projects/{project_id}/test-designs/{design_id}/comments`で一覧・投稿し、`/{comment_id}`で更新・論理削除、`/{comment_id}/changes`で変更履歴を取得する。対象は`target_type`、`target_id`（設計書以外はUUID）、`field`で指定する。項目フィールドやパターン表、因子、水準、組み合わせ、期待値にアンカーできる。マトリクス選択セルは組み合わせUUIDと`level:<factor UUID>`または`expected:<expected value UUID>`で特定する。返信は`parent_comment_id`、更新・削除は`version`を指定する。レスポンスの`target_status`は`current` / `changed` / `missing`で、変更・削除後も投稿時`target_snapshot`と履歴を保持する。コメント解決、設計レビュー、ケースの設計変更確認、実行結果は別の状態である。
