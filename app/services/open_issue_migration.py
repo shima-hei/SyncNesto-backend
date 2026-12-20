@@ -60,6 +60,9 @@ class MigrationScope:
     tenant_id: int | None = None
     project_id: int | None = None
     document_id: int | None = None
+    # 削除済みの未決事項と、ごみ箱にある要件定義書の未決事項も、削除済みのQ&Aとして
+    # 移す。旧テーブルの廃止（OI-003）の前に、全行の対応を作るために使う。
+    include_deleted: bool = False
 
     def apply(self, statement: Select) -> Select:
         if self.tenant_id is not None:
@@ -119,8 +122,22 @@ class OpenIssueMigration:
         closed_blocking = [
             self._describe(document, project, issue)
             for issue, document, project in self._with_documents(db, issues)
-            if issue.status == "closed" and issue.blocks_approval
+            if issue.status == "closed"
+            and issue.blocks_approval
+            and issue.deleted_at is None
+            and document.deleted_at is None
         ]
+        # 削除済み・ごみ箱の文書の未決事項で、まだ移していないもの。旧テーブルの廃止
+        # （OI-003）の前に --include-deleted で移す必要がある。
+        everything = self._candidates(
+            db,
+            MigrationScope(
+                tenant_id=scope.tenant_id,
+                project_id=scope.project_id,
+                document_id=scope.document_id,
+                include_deleted=True,
+            ),
+        )
         return {
             "count": len(issues),
             "statuses": dict(statuses),
@@ -132,6 +149,9 @@ class OpenIssueMigration:
             # 移行後は取り下げとなり承認を止めなくなる。
             "closed_blocking_approval": closed_blocking,
             "documents": len({issue.document_id for issue in issues}),
+            "deleted_remaining": len(everything) - len(issues)
+            if not scope.include_deleted
+            else sum(1 for issue in issues if issue.deleted_at is not None),
         }
 
     # ---- 移行 ----
@@ -227,6 +247,8 @@ class OpenIssueMigration:
             updated_by=issue.updated_by,
             created_at=issue.created_at,
             updated_at=issue.updated_at,
+            # 削除済み（文書ごとごみ箱にあるものを含む）は削除済みのQ&Aにする。
+            deleted_at=issue.deleted_at or document.deleted_at,
         )
         db.add(item)
         db.flush()
@@ -301,10 +323,7 @@ class OpenIssueMigration:
         items = {
             item.legacy_open_issue_id: item
             for item in db.scalars(
-                select(QaItem).where(
-                    QaItem.legacy_open_issue_id.in_(list(issues)),
-                    QaItem.deleted_at.is_(None),
-                )
+                select(QaItem).where(QaItem.legacy_open_issue_id.in_(list(issues)))
             )
         }
         mismatches = []
@@ -542,9 +561,15 @@ class OpenIssueMigration:
             )
             .join(Project, Project.id == RequirementDocument.project_id)
             .where(
-                RequirementOpenIssue.deleted_at.is_(None),
-                RequirementDocument.deleted_at.is_(None),
                 unmigrated_open_issue(),
+                *(
+                    ()
+                    if scope.include_deleted
+                    else (
+                        RequirementOpenIssue.deleted_at.is_(None),
+                        RequirementDocument.deleted_at.is_(None),
+                    )
+                ),
             )
         ).order_by(
             RequirementDocument.project_id,

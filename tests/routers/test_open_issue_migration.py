@@ -126,9 +126,13 @@ def setup(
     }
 
 
-def run(project, command, **options):
+def run(project, command, include_deleted=False, **options):
     """管理スクリプトと同じく、組織を固定した別セッションで実行する。"""
-    scope = MigrationScope(tenant_id=project.tenant_id, project_id=project.id)
+    scope = MigrationScope(
+        tenant_id=project.tenant_id,
+        project_id=project.id,
+        include_deleted=include_deleted,
+    )
     with session_local() as work:
         work.info["tenant_id"] = project.tenant_id
         service = OpenIssueMigration()
@@ -170,6 +174,7 @@ def test_report_dry_run_apply_and_compatibility(setup, db):
 
     report = run(project, "report")
     assert report["count"] == 5
+    assert report["deleted_remaining"] == 1
     assert report["statuses"] == {
         "open": 2,
         "in_review": 1,
@@ -419,3 +424,33 @@ def test_rollback_restores_and_writes_back_changes(setup, db):
     # もう一度移行できる。
     again = run(project, "migrate", dry_run=False)
     assert [row["qa_code"] for row in again.rows][0] == "QA-7"
+
+
+def test_include_deleted_maps_every_row_as_deleted_qa(setup, db):
+    """旧テーブル廃止の前提：削除済みの未決事項も削除済みのQ&Aとして移し、全行に対応を作る。"""
+    project, base, client = setup["project"], setup["base"], setup["client"]
+    run(project, "migrate", dry_run=False)
+    assert run(project, "report")["deleted_remaining"] == 1
+    result = run(project, "migrate", include_deleted=True, dry_run=False)
+    assert result.summary()["count"] == 1
+    db.expire_all()
+    item = db.scalar(
+        select(QaItem).where(QaItem.legacy_open_issue_id == setup["deleted"]["id"])
+    )
+    assert item.deleted_at is not None
+    assert run(project, "report")["deleted_remaining"] == 0
+    unmapped = db.scalar(
+        select(func.count())
+        .select_from(RequirementOpenIssue)
+        .where(
+            ~select(QaItem.id)
+            .where(QaItem.legacy_open_issue_id == RequirementOpenIssue.id)
+            .exists()
+        )
+    )
+    assert unmapped == 0
+    # 削除済みのQ&Aは一覧・承認判定に出ない。
+    listed = client.get(
+        base + "/qa-items", params={"requirement_document_id": setup["document"].id}
+    ).json()
+    assert setup["deleted"]["title"] not in {row["title"] for row in listed["items"]}

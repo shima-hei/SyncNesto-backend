@@ -54,6 +54,7 @@ def run(args: argparse.Namespace) -> dict:
         tenant_id=args.tenant_id,
         project_id=args.project_id,
         document_id=args.document_id,
+        include_deleted=args.include_deleted,
     )
     service = OpenIssueMigration()
     with session_local() as db:
@@ -88,6 +89,11 @@ def main() -> None:
         "--force",
         action="store_true",
         help="rollbackで、移行後にQ&Aへ増えたコメントなどを捨てて戻す",
+    )
+    parser.add_argument(
+        "--include-deleted",
+        action="store_true",
+        help="削除済み・ごみ箱の文書の未決事項も削除済みのQ&Aとして移す（旧テーブル廃止の前提）",
     )
     parser.add_argument("--output", type=Path, help="照合表のJSONを保存する")
     args = parser.parse_args()
