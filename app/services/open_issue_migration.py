@@ -2,6 +2,7 @@
 
 移行は利用者の了承を得てから管理スクリプトで行う（Q-04）。この処理は次を守る。
 
+- 移行先のQ&Aは顧客公開にする（ゲストにも従来どおり見えるようにするため）。
 - 元の未決事項は書き換えない。承認・変更履歴・レビューコメント・関連付けが
   ``open_issue`` を対象にした過去の記録は、元の行を読み取り専用で残して参照させる。
 - Q&A側に ``legacy_open_issue_id`` を持たせ、移行済みの未決事項は一覧・件数・
@@ -46,6 +47,8 @@ OPEN_ISSUE_TO_QA_STATUS = {
     "closed": "withdrawn",
 }
 QA_TO_OPEN_ISSUE_STATUS = {qa: issue for issue, qa in OPEN_ISSUE_TO_QA_STATUS.items()}
+# 移行先Q&Aの公開範囲。未決事項は要件定義書を見られるゲストにも見えていたため。
+MIGRATED_VISIBILITY = "customer"
 WITHDRAWN_REASON = "未決事項のクローズから移行しました"
 MIGRATION_REASON = "未決事項から移行しました"
 
@@ -203,7 +206,8 @@ class OpenIssueMigration:
             title=issue.title,
             question=issue.description or "",
             status=status,
-            visibility="internal",
+            # 利用者の決定（2026-12-20）：ゲストにも従来どおり見えるよう顧客公開にする。
+            visibility=MIGRATED_VISIBILITY,
             asker_id=issue.created_by,
             answerer_id=answerer_id,
             due_date=issue.due_date,

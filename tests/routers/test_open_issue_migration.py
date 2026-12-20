@@ -14,6 +14,7 @@ from app.core.exceptions import BadRequestError
 from app.db.session import session_local
 from app.models.qa import QaComment, QaItem, QaItemLink
 from app.models.requirement import RequirementOpenIssue
+from app.models.user import UserType
 from app.services.open_issue_migration import MigrationScope, OpenIssueMigration
 from tests.helpers.auth import authorize_as
 from tests.routers.test_mcp import api_headers, connect, operate
@@ -46,6 +47,10 @@ def setup(
     assign_project_role(user=admin, project=project, role_key="project_admin")
     assign_project_role(user=member, project=project, role_key="member")
     assign_project_role(user=approver, project=project, role_key="project_admin")
+    guest = create_test_user(email="guest@example.com", name="顧客 一郎")
+    assign_project_role(user=guest, project=project, role_key="member")
+    guest.user_type = UserType.GUEST
+    db.commit()
     document = create_test_requirement_document(project=project)
     requirement = create_test_requirement(document=document, title="ログイン")
     authorize_as(client, admin)
@@ -112,7 +117,12 @@ def setup(
         "orphan": orphan,
         "deleted": deleted,
         "comment": comment.json(),
-        "users": {"admin": admin, "member": member, "approver": approver},
+        "users": {
+            "admin": admin,
+            "member": member,
+            "approver": approver,
+            "guest": guest,
+        },
     }
 
 
@@ -224,7 +234,7 @@ def test_report_dry_run_apply_and_compatibility(setup, db):
         "画面1",
         True,
         setup["document"].id,
-        "internal",
+        "customer",
     )
     closed = items[issues["closed"]["id"]]
     assert (closed.status, closed.answer, closed.withdrawn_reason) == (
@@ -292,6 +302,16 @@ def test_report_dry_run_apply_and_compatibility(setup, db):
     assert issues["open"]["issue_code"] not in markdown
     html = export(setup, "html")
     assert "QA-4 論点4" in html
+
+    # 移行先は顧客公開。ゲスト種別にも要件定義書の未決事項として見え、出力にも載る。
+    authorize_as(client, setup["users"]["guest"])
+    seen = client.get(
+        base + "/qa-items", params={"requirement_document_id": setup["document"].id}
+    ).json()
+    assert seen["total"] == 5
+    assert {row["legacy_open_issue_code"] for row in seen["items"]} == {None}
+    assert "### QA-1 論点1" in export(setup)
+    authorize_as(client, setup["users"]["admin"])
 
 
 def test_mcp_open_issue_reads_and_writes_migrated_qa(setup, db):
