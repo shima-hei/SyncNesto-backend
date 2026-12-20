@@ -7,6 +7,7 @@ from app.core.exceptions import NotFoundError
 from app.models.notification import Notification, NotificationType
 from app.models.notification import NotificationTargetType as Target
 from app.models.project import Project
+from app.models.qa import QaComment, QaItem
 from app.models.requirement import (
     Requirement,
     RequirementComment,
@@ -39,9 +40,15 @@ TARGET_PERMISSIONS = {
     Target.REQUIREMENT_COMMENT: "requirement:read",
     Target.REQUIREMENT_TARGET_COMMENT: "requirement:read",
     Target.TEST_DESIGN_COMMENT: "test_plan:read",
+    Target.QA_ITEM: "qa:read",
+    Target.QA_COMMENT: "qa:read",
 }
 Comment = (
-    RequirementComment | RequirementTargetComment | TaskComment | TestDesignComment
+    RequirementComment
+    | RequirementTargetComment
+    | TaskComment
+    | TestDesignComment
+    | QaComment
 )
 
 
@@ -157,6 +164,11 @@ class NotificationService:
                 "requirement_id": comment.requirement_id,
                 "document_id": requirement.document_id if requirement else None,
             }
+        elif isinstance(comment, QaComment):
+            kind = Target.QA_COMMENT
+            item = db.get(QaItem, comment.qa_item_id)
+            title = item.title if item else "Q&A"
+            context = {"qa_item_id": comment.qa_item_id}
         elif isinstance(comment, RequirementTargetComment):
             kind = Target.REQUIREMENT_TARGET_COMMENT
             document = db.get(RequirementDocument, comment.document_id)

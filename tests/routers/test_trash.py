@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.core.config import settings
 from app.models.document import DocumentAttachment, DocumentRevision, ProjectDocument
 from app.models.project import Project
+from app.models.qa import QaChangeLog, QaComment, QaItem, QaItemLink
 from app.models.requirement import Requirement
 from app.models.specification import Specification, SpecificationLink
 from app.models.task import Task
@@ -17,6 +18,7 @@ from app.models.test_design import TestDesign as DesignModel
 from app.models.test_design import TestEvidence as EvidenceModel
 from app.models.test_design import TestExecution as ExecutionModel
 from app.models.test_design import TestItem as ItemModel
+from app.models.todo import Todo, TodoLink
 from app.repositories.trash import RESOURCES
 from app.services.storage import StorageService
 from app.services.trash import TrashService
@@ -304,8 +306,32 @@ def test_purge_each_kind_retains_related_business_data(
                 specification_id=incoming.id, related_specification_id=specification.id
             )
         )
+    qa_item = QaItem(project_id=project.id, qa_code="QA-1", title="回収するQ&A")
+    todo = Todo(project_id=project.id, title="回収するToDo")
+    db.add_all([qa_item, todo])
+    db.flush()
+    db.add_all(
+        [
+            QaItemLink(
+                project_id=project.id,
+                qa_item_id=qa_item.id,
+                target_kind="task",
+                target_id=str(task.id),
+            ),
+            QaComment(qa_item_id=qa_item.id, body="回収するコメント"),
+            QaChangeLog(qa_item_id=qa_item.id, action="created"),
+            TodoLink(
+                project_id=project.id,
+                todo_id=todo.id,
+                target_kind="task",
+                target_id=str(task.id),
+            ),
+        ]
+    )
     db.commit()
     rows = {
+        "qa_item": qa_item,
+        "todo": todo,
         "requirement_document": reqdoc,
         "requirement_section": section,
         "requirement": requirement,
@@ -326,6 +352,13 @@ def test_purge_each_kind_retains_related_business_data(
     assert db.get(RESOURCES[kind].model, rid) is None
     assert db.get(Project, project.id) is not None
     assert db.get(Task, child.id) is not None
+    if kind == "qa_item":
+        assert db.get(Task, task.id) is not None
+        for model in (QaItemLink, QaComment, QaChangeLog):
+            assert not db.scalars(select(model)).all()
+    elif kind == "todo":
+        assert db.get(Task, task.id) is not None
+        assert not db.scalars(select(TodoLink)).all()
     if kind == "specification":
         assert incoming is not None
         assert db.get(Specification, incoming.id) is not None

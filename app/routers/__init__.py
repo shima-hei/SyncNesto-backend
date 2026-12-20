@@ -39,6 +39,7 @@ from app.routers import (
     project_objectives,
     project_schedule,
     projects,
+    qa,
     requirement_agreements,
     requirement_schedule,
     requirement_trace,
@@ -56,6 +57,7 @@ from app.routers import (
     test_collaboration,
     test_designs,
     test_issues,
+    todos,
     trash,
     users,
     verification_evidence,
@@ -121,6 +123,8 @@ def include_business_routers(api: APIRouter) -> None:
         test_designs.router,
         test_collaboration.router,
         test_issues.router,
+        qa.router,
+        todos.router,
     ):
         api.include_router(router, dependencies=[Depends(get_current_tenant)])
     api.include_router(users.router)

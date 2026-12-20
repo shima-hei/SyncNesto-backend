@@ -1,0 +1,935 @@
+"""Q&Aの登録・編集・状態遷移・関連・タスク化/ToDo化の業務ルール。"""
+
+from collections.abc import Iterable
+from datetime import UTC, date, datetime
+
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core import error_messages
+from app.core.exceptions import (
+    BadRequestError,
+    ConflictError,
+    DuplicateResourceError,
+    ForbiddenError,
+    NotFoundError,
+)
+from app.models.notification import NotificationTargetType, NotificationType
+from app.models.qa import QA_OPEN_STATUSES, QaCategory, QaChangeLog, QaItem, QaItemLink
+from app.models.todo import Todo, TodoLink
+from app.models.user import User, UserType
+from app.repositories.comment_mention import CommentMentionRepository
+from app.repositories.qa import QaListFilters, QaRepository
+from app.repositories.search import SearchRepository
+from app.schemas.qa import (
+    QaAccept,
+    QaAnswer,
+    QaCategoryRead,
+    QaItemCreate,
+    QaItemList,
+    QaItemRead,
+    QaItemUpdate,
+    QaLinkCreate,
+    QaLinkList,
+    QaLinkRead,
+    QaReopen,
+    QaReturn,
+    QaReverseLinkList,
+    QaSummary,
+    QaTaskCreate,
+    QaTaskCreated,
+    QaTodoCreate,
+    QaUserRead,
+    QaWithdraw,
+)
+from app.schemas.smart_link import SmartLinkRead, SmartLinkReference
+from app.schemas.task import TaskCreate
+from app.schemas.todo import TodoRead
+from app.services.audit_log import AuditLogService
+from app.services.authorization import AuthorizationService
+from app.services.conflict import raise_if_version_conflict
+from app.services.notification import NotificationService
+
+QUESTION_FIELDS = ("title", "question", "answerer_id", "due_date", "category_id")
+LOGGED_FIELDS = (*QUESTION_FIELDS, "visibility", "answer")
+# 顧客公開の質問で、ゲストへ見せてよい履歴の操作。
+GUEST_VISIBLE_ACTIONS = {
+    "created",
+    "status_changed",
+    "answered",
+    "accepted",
+    "returned",
+    "withdrawn",
+    "reopened",
+}
+GUEST_VISIBLE_FIELDS = {"title", "question", "answer", "due_date", "answerer_id"}
+
+
+def is_guest(user: User) -> bool:
+    """ゲスト種別のユーザーは、案件メンバーでも顧客公開の内容だけを扱う。"""
+    return user.user_type == UserType.GUEST
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+class QaPresenter:
+    """ユーザー・分類を一括で読み込み、行ごとの追加SQLを避ける。"""
+
+    def users(self, db: Session, ids: Iterable[int | None]) -> dict[int, QaUserRead]:
+        wanted = {identifier for identifier in ids if identifier is not None}
+        if not wanted:
+            return {}
+        return {
+            user.id: QaUserRead(id=user.id, name=user.name)
+            for user in db.scalars(select(User).where(User.id.in_(wanted)))
+        }
+
+    def items(self, db: Session, items: list[QaItem]) -> list[QaItemRead]:
+        users = self.users(
+            db,
+            (
+                identifier
+                for item in items
+                for identifier in (
+                    item.asker_id,
+                    item.answerer_id,
+                    item.answered_by,
+                    item.resolved_by,
+                )
+            ),
+        )
+        category_ids = {item.category_id for item in items if item.category_id}
+        categories = (
+            {
+                category.id: QaCategoryRead.model_validate(category)
+                for category in db.scalars(
+                    select(QaCategory).where(
+                        QaCategory.id.in_(category_ids),
+                        QaCategory.deleted_at.is_(None),
+                    )
+                )
+            }
+            if category_ids
+            else {}
+        )
+        today = date.today()
+        return [
+            QaItemRead(
+                id=item.id,
+                project_id=item.project_id,
+                qa_code=item.qa_code,
+                title=item.title,
+                question=item.question,
+                status=item.status,  # type: ignore[arg-type]
+                visibility=item.visibility,  # type: ignore[arg-type]
+                asker=users.get(item.asker_id or 0),
+                answerer=users.get(item.answerer_id or 0),
+                due_date=item.due_date,
+                is_overdue=item.due_date is not None
+                and item.due_date < today
+                and item.status in QA_OPEN_STATUSES,
+                category=categories.get(item.category_id or 0),
+                answer=item.answer,
+                answered_by=users.get(item.answered_by or 0),
+                answered_at=item.answered_at,
+                resolved_by=users.get(item.resolved_by or 0),
+                resolved_at=item.resolved_at,
+                withdrawn_reason=item.withdrawn_reason,
+                withdrawn_at=item.withdrawn_at,
+                requirement_document_id=item.requirement_document_id,
+                blocks_approval=item.blocks_approval,
+                impact_scope=item.impact_scope,
+                version=item.version,
+                created_at=item.created_at,
+                updated_at=item.updated_at,
+            )
+            for item in items
+        ]
+
+    def item(self, db: Session, item: QaItem) -> QaItemRead:
+        return self.items(db, [item])[0]
+
+
+class QaService:
+    """権限確認済みの案件内でQ&Aを扱う。対象ごとの関与はここで判定する。"""
+
+    def __init__(self) -> None:
+        self.repository = QaRepository()
+        self.presenter = QaPresenter()
+        self.authorization = AuthorizationService()
+        self.audit = AuditLogService()
+
+    # ---- 読み取り ----
+
+    def can_manage(self, db: Session, user: User, project_id: int) -> bool:
+        return self.authorization.has_project_permission(
+            db, user=user, project_id=project_id, permission_code="qa:manage"
+        )
+
+    def get_visible(
+        self, db: Session, user: User, project_id: int, qa_id: int, *, lock=False
+    ) -> QaItem:
+        """ゲスト種別には社内限定の質問を存在しないものとして扱う。"""
+        item = self.repository.get(db, project_id, qa_id, lock=lock)
+        if item is None or (is_guest(user) and item.visibility != "customer"):
+            raise NotFoundError(error_messages.QA_ITEM_NOT_FOUND)
+        return item
+
+    def list(
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        filters: QaListFilters,
+        *,
+        sort: str,
+        page: int,
+        page_size: int,
+    ) -> QaItemList:
+        filters = self._scope_filters(user, filters)
+        rows, total = self.repository.page(
+            db,
+            project_id,
+            filters,
+            sort=sort,
+            page=page,
+            page_size=page_size,
+            today=date.today(),
+        )
+        return QaItemList(
+            items=self.presenter.items(db, rows),
+            total=total,
+            page=page,
+            page_size=page_size,
+        )
+
+    def summary(
+        self, db: Session, user: User, project_id: int, filters: QaListFilters
+    ) -> QaSummary:
+        filters = self._scope_filters(user, filters)
+        return QaSummary(
+            **self.repository.summary(db, project_id, filters, date.today())
+        )
+
+    def read(self, db: Session, user: User, project_id: int, qa_id: int) -> QaItemRead:
+        return self.presenter.item(db, self.get_visible(db, user, project_id, qa_id))
+
+    def _scope_filters(self, user: User, filters: QaListFilters) -> QaListFilters:
+        if not is_guest(user):
+            return filters
+        return QaListFilters(**{**filters.__dict__, "customer_only": True})
+
+    # ---- 登録・編集・削除 ----
+
+    def create(
+        self, db: Session, user: User, project_id: int, data: QaItemCreate
+    ) -> QaItemRead:
+        """件名だけでも登録できる。ゲスト種別の質問は顧客公開に固定する。"""
+        visibility = data.visibility
+        answerer_id = data.answerer_id
+        category_id = data.category_id
+        if is_guest(user):
+            visibility, answerer_id, category_id = "customer", None, None
+        elif visibility != "internal" and not self.can_manage(db, user, project_id):
+            raise ForbiddenError(error_messages.QA_VISIBILITY_FORBIDDEN)
+        self._validate_answerer(db, project_id, answerer_id, visibility)
+        self._validate_category(db, project_id, category_id)
+        item = QaItem(
+            project_id=project_id,
+            qa_code=self.repository.next_code(db, project_id),
+            title=data.title,
+            question=data.question,
+            visibility=visibility,
+            asker_id=user.id,
+            answerer_id=answerer_id,
+            due_date=data.due_date,
+            category_id=category_id,
+            created_by=user.id,
+            updated_by=user.id,
+        )
+        db.add(item)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise DuplicateResourceError(error_messages.QA_CODE_ALREADY_EXISTS) from exc
+        self._log(
+            db,
+            item,
+            user,
+            "created",
+            new_value={"qa_code": item.qa_code, "title": item.title},
+        )
+        self._notify_assigned(db, item, user, previous=None)
+        self.audit.record(
+            db,
+            event_type="qa_item.created",
+            actor_user_id=user.id,
+            project_id=project_id,
+            resource_type="qa_item",
+            resource_id=item.id,
+            metadata={"qa_code": item.qa_code, "visibility": item.visibility},
+            commit=False,
+        )
+        db.commit()
+        return self.presenter.item(db, item)
+
+    def update(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaItemUpdate
+    ) -> QaItemRead:
+        """質問の項目は質問者、回答は確認待ちの回答者、公開範囲は管理者が変える。"""
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, data.version)
+        changes = {
+            field: getattr(data, field)
+            for field in data.model_fields_set
+            if field != "version" and getattr(item, field) != getattr(data, field)
+        }
+        if not changes:
+            return self.presenter.item(db, item)
+        manage = self.can_manage(db, user, project_id)
+        if not manage:
+            if set(changes) & set(QUESTION_FIELDS) and item.asker_id != user.id:
+                raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+            if "visibility" in changes or (
+                is_guest(user) and {"answerer_id", "category_id"} & set(changes)
+            ):
+                raise ForbiddenError(error_messages.QA_VISIBILITY_FORBIDDEN)
+            if "answer" in changes and item.answerer_id != user.id:
+                raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+        if "answer" in changes and item.status != "awaiting_confirmation":
+            raise ConflictError(error_messages.QA_TRANSITION_INVALID)
+        if "answer" in changes and not (changes["answer"] or "").strip():
+            raise BadRequestError(error_messages.QA_TRANSITION_INVALID)
+        visibility = changes.get("visibility", item.visibility)
+        answerer_id = changes.get("answerer_id", item.answerer_id)
+        if {"visibility", "answerer_id"} & set(changes):
+            self._validate_answerer(db, project_id, answerer_id, visibility)
+        if "category_id" in changes:
+            self._validate_category(db, project_id, changes["category_id"])
+        previous_answerer = item.answerer_id
+        previous_visibility = item.visibility
+        for field, value in changes.items():
+            self._log(
+                db,
+                item,
+                user,
+                "updated",
+                field_name=field,
+                old_value=_json(getattr(item, field)),
+                new_value=_json(value),
+            )
+            setattr(item, field, value)
+        item.version += 1
+        item.updated_by = user.id
+        db.flush()
+        if "answerer_id" in changes:
+            self._notify_assigned(db, item, user, previous=previous_answerer)
+        if "visibility" in changes:
+            self.audit.record(
+                db,
+                event_type="qa_item.visibility_changed",
+                actor_user_id=user.id,
+                project_id=project_id,
+                resource_type="qa_item",
+                resource_id=item.id,
+                metadata={
+                    "qa_code": item.qa_code,
+                    "from": previous_visibility,
+                    "to": item.visibility,
+                },
+                commit=False,
+            )
+        db.commit()
+        return self.presenter.item(db, item)
+
+    def delete(
+        self, db: Session, user: User, project_id: int, qa_id: int, version: int
+    ) -> None:
+        """qa:manageだけがごみ箱へ移せる。"""
+        if not self.can_manage(db, user, project_id):
+            raise ForbiddenError()
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, version)
+        item.deleted_at = now()
+        item.version += 1
+        item.updated_by = user.id
+        self._log(db, item, user, "deleted")
+        self.audit.record(
+            db,
+            event_type="qa_item.deleted",
+            actor_user_id=user.id,
+            project_id=project_id,
+            resource_type="qa_item",
+            resource_id=item.id,
+            metadata={"qa_code": item.qa_code},
+            commit=False,
+        )
+        db.commit()
+
+    # ---- 状態遷移（QA-002） ----
+
+    def answer(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaAnswer
+    ) -> QaItemRead:
+        """回答者本人、未割当なら社内メンバー、または管理者が回答する。"""
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, data.version)
+        self._require_status(item, "awaiting_answer")
+        manage = self.can_manage(db, user, project_id)
+        if item.answerer_id is None:
+            if is_guest(user):
+                raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+            self._log(
+                db,
+                item,
+                user,
+                "updated",
+                field_name="answerer_id",
+                old_value=None,
+                new_value=user.id,
+            )
+            item.answerer_id = user.id
+        elif item.answerer_id != user.id and not manage:
+            raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+        self._log(
+            db,
+            item,
+            user,
+            "answered",
+            field_name="answer",
+            old_value=item.answer,
+            new_value=data.answer,
+        )
+        item.answer = data.answer
+        item.answered_by = user.id
+        item.answered_at = now()
+        self._transition(db, item, user, "awaiting_confirmation")
+        self._notify(
+            db,
+            item,
+            user,
+            NotificationType.QA_ANSWERED,
+            {item.asker_id},
+        )
+        db.commit()
+        return self.presenter.item(db, item)
+
+    def accept(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaAccept
+    ) -> QaItemRead:
+        """質問者が了承する。管理者の代理解決は理由を必須にする。"""
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, data.version)
+        self._require_status(item, "awaiting_confirmation")
+        proxy = self._require_asker_or_manage(db, user, item)
+        reason = (data.reason or "").strip() or None
+        if proxy and reason is None:
+            raise BadRequestError(error_messages.QA_PROXY_REASON_REQUIRED)
+        item.resolved_by = user.id
+        item.resolved_at = now()
+        self._transition(db, item, user, "resolved", action="accepted", reason=reason)
+        self._notify(
+            db,
+            item,
+            user,
+            NotificationType.QA_RESOLVED,
+            {item.asker_id, item.answerer_id},
+        )
+        db.commit()
+        return self.presenter.item(db, item)
+
+    def return_to_answerer(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaReturn
+    ) -> QaItemRead:
+        """差し戻し・追加質問の内容は、質問の公開範囲に合わせたコメントで残す。"""
+        from app.services.qa_comment import QaCommentService
+
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, data.version)
+        self._require_status(item, "awaiting_confirmation")
+        self._require_asker_or_manage(db, user, item)
+        comment = QaCommentService().add(
+            db,
+            user,
+            item,
+            body=data.comment,
+            audience="customer" if item.visibility == "customer" else "internal",
+        )
+        self._transition(
+            db,
+            item,
+            user,
+            "awaiting_answer",
+            action="returned",
+            new_extra={"comment_id": comment.id},
+        )
+        self._notify(db, item, user, NotificationType.QA_RETURNED, {item.answerer_id})
+        db.commit()
+        return self.presenter.item(db, item)
+
+    def withdraw(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaWithdraw
+    ) -> QaItemRead:
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, data.version)
+        self._require_status(item, *QA_OPEN_STATUSES)
+        self._require_asker_or_manage(db, user, item)
+        item.withdrawn_by = user.id
+        item.withdrawn_at = now()
+        item.withdrawn_reason = data.reason
+        self._transition(
+            db, item, user, "withdrawn", action="withdrawn", reason=data.reason
+        )
+        db.commit()
+        return self.presenter.item(db, item)
+
+    def reopen(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaReopen
+    ) -> QaItemRead:
+        """解決済み・取り下げを回答待ちへ戻す。回答内容は残す。"""
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, data.version)
+        self._require_status(item, "resolved", "withdrawn")
+        self._require_asker_or_manage(db, user, item)
+        item.resolved_by = item.resolved_at = None
+        item.withdrawn_by = item.withdrawn_at = item.withdrawn_reason = None
+        self._transition(
+            db,
+            item,
+            user,
+            "awaiting_answer",
+            action="reopened",
+            reason=(data.reason or "").strip() or None,
+        )
+        db.commit()
+        return self.presenter.item(db, item)
+
+    # ---- 関連（QA-005） ----
+
+    def links(self, db: Session, user: User, project_id: int, qa_id: int) -> QaLinkList:
+        """閲覧者が閲覧できる対象だけを返す。ゲスト種別には返さない。"""
+        item = self.get_visible(db, user, project_id, qa_id)
+        if is_guest(user):
+            return QaLinkList(items=[])
+        links = self.repository.links(db, item.id)
+        resolved = self._resolve(db, user, project_id, links)
+        return QaLinkList(
+            items=[
+                QaLinkRead(
+                    id=link.id,
+                    relation_type=link.relation_type,  # type: ignore[arg-type]
+                    target=resolved[(link.target_kind, link.target_id)],
+                    created_at=link.created_at,
+                )
+                for link in links
+                if (link.target_kind, link.target_id) in resolved
+            ]
+        )
+
+    def add_link(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaLinkCreate
+    ) -> QaLinkList:
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._require_involved(db, user, item)
+        reference = self._reference(project_id, data.kind, data.id, data.container_id)
+        if not self._readable(db, user, [reference]):
+            raise BadRequestError(error_messages.QA_LINK_TARGET_INVALID)
+        link = QaItemLink(
+            project_id=project_id,
+            qa_item_id=item.id,
+            target_kind=reference.kind,
+            target_id=reference.id,
+            container_id=reference.container_id,
+            created_by=user.id,
+        )
+        db.add(link)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise DuplicateResourceError(error_messages.QA_LINK_EXISTS) from exc
+        self._log(
+            db,
+            item,
+            user,
+            "link_added",
+            new_value={"kind": link.target_kind, "id": link.target_id},
+        )
+        db.commit()
+        return self.links(db, user, project_id, qa_id)
+
+    def remove_link(
+        self, db: Session, user: User, project_id: int, qa_id: int, link_id: int
+    ) -> None:
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._require_involved(db, user, item)
+        link = db.scalar(
+            select(QaItemLink).where(
+                QaItemLink.id == link_id, QaItemLink.qa_item_id == item.id
+            )
+        )
+        if link is None:
+            raise NotFoundError(error_messages.QA_LINK_NOT_FOUND)
+        self._log(
+            db,
+            item,
+            user,
+            "link_removed",
+            old_value={"kind": link.target_kind, "id": link.target_id},
+        )
+        db.delete(link)
+        db.commit()
+
+    def reverse_links(
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        target_kind: str,
+        target_id: str,
+    ) -> QaReverseLinkList:
+        """対象から関連Q&Aと未解決件数を返す。ゲスト種別には返さない。"""
+        if is_guest(user):
+            return QaReverseLinkList(items=[], unresolved_count=0)
+        items = self.repository.reverse(
+            db, project_id, target_kind, target_id, customer_only=False
+        )
+        return QaReverseLinkList(
+            items=self.presenter.items(db, items),
+            unresolved_count=sum(item.status in QA_OPEN_STATUSES for item in items),
+        )
+
+    # ---- タスク化・ToDo化（QA-006） ----
+
+    def create_task(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaTaskCreate
+    ) -> QaTaskCreated:
+        """タスクの起票と関連付けを1つのtransactionで確定する。"""
+        from app.services.task import TaskService
+
+        self._require_permission(db, user, project_id, "task:create")
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        self._check_version(db, item, data.version)
+        self._require_involved(db, user, item)
+        assignee_id = data.assignee_id
+        if assignee_id is None and item.answerer_id is not None:
+            if self._internal_member(db, project_id, item.answerer_id, "task:read"):
+                assignee_id = item.answerer_id
+        elif assignee_id is not None and not self._internal_member(
+            db, project_id, assignee_id, "task:read"
+        ):
+            raise BadRequestError(error_messages.TODO_ASSIGNEE_INVALID)
+        task = TaskService().create_task(
+            db,
+            project_id=project_id,
+            task_in=TaskCreate(
+                title=data.title or item.title,
+                description=_task_description(item),
+                task_type=data.task_type,
+                assignee_id=assignee_id,
+                reporter_id=user.id,
+                due_date=data.due_date or item.due_date,
+            ),
+            actor_id=user.id,
+            commit=False,
+        )
+        db.add(
+            QaItemLink(
+                project_id=project_id,
+                qa_item_id=item.id,
+                target_kind="task",
+                target_id=str(task.id),
+                relation_type="task_created",
+                created_by=user.id,
+            )
+        )
+        self._log(
+            db,
+            item,
+            user,
+            "task_created",
+            new_value={"task_id": task.id, "task_code": task.task_code},
+        )
+        db.commit()
+        return QaTaskCreated(
+            task_id=task.id,
+            task_code=task.task_code,
+            item=self.presenter.item(db, item),
+        )
+
+    def create_todo(
+        self, db: Session, user: User, project_id: int, qa_id: int, data: QaTodoCreate
+    ) -> TodoRead:
+        """回答の催促などのため、Q&Aに関連付いたToDoを作る。"""
+        from app.services.todo import TodoService
+
+        self._require_permission(db, user, project_id, "todo:create")
+        if is_guest(user):
+            raise ForbiddenError()
+        item = self.get_visible(db, user, project_id, qa_id, lock=True)
+        todo_service = TodoService()
+        assignee_id = data.assignee_id or user.id
+        todo_service.validate_assignee(db, project_id, assignee_id)
+        todo = Todo(
+            project_id=project_id,
+            title=data.title or f"{item.qa_code} {item.title}"[:255],
+            assignee_id=assignee_id,
+            due_date=data.due_date,
+            created_by=user.id,
+            updated_by=user.id,
+        )
+        db.add(todo)
+        db.flush()
+        db.add(
+            TodoLink(
+                project_id=project_id,
+                todo_id=todo.id,
+                target_kind="qa_item",
+                target_id=str(item.id),
+                relation_type="from_qa",
+                created_by=user.id,
+            )
+        )
+        self._log(db, item, user, "todo_created", new_value={"todo_id": todo.id})
+        db.commit()
+        return todo_service.presenter.todo(db, todo)
+
+    # ---- 共通 ----
+
+    def _check_version(self, db: Session, item: QaItem, version: int) -> None:
+        raise_if_version_conflict(
+            current_version=item.version,
+            requested_version=version,
+            current=lambda: self.presenter.item(db, item).model_dump(mode="json"),
+        )
+
+    def _require_status(self, item: QaItem, *statuses: str) -> None:
+        if item.status not in statuses:
+            raise ConflictError(error_messages.QA_TRANSITION_INVALID)
+
+    def _require_asker_or_manage(self, db: Session, user: User, item: QaItem) -> bool:
+        """質問者本人ならFalse、管理者の代理ならTrueを返す。"""
+        if item.asker_id == user.id:
+            return False
+        if self.can_manage(db, user, item.project_id):
+            return True
+        raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+
+    def _require_involved(self, db: Session, user: User, item: QaItem) -> None:
+        if is_guest(user):
+            raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+        if user.id in {item.asker_id, item.answerer_id}:
+            return
+        if not self.can_manage(db, user, item.project_id):
+            raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+
+    def _require_permission(
+        self, db: Session, user: User, project_id: int, permission: str
+    ) -> None:
+        if not self.authorization.has_project_permission(
+            db, user=user, project_id=project_id, permission_code=permission
+        ):
+            raise ForbiddenError()
+
+    def _internal_member(
+        self, db: Session, project_id: int, user_id: int, permission: str
+    ) -> bool:
+        return (
+            CommentMentionRepository()
+            .eligible_users(db, project_id, permission)
+            .filter(User.id == user_id, User.user_type == UserType.INTERNAL)
+            .first()
+            is not None
+        )
+
+    def _validate_answerer(
+        self, db: Session, project_id: int, answerer_id: int | None, visibility: str
+    ) -> None:
+        """社内限定の質問ではゲスト種別を回答者にしない（Q-03）。"""
+        if answerer_id is None:
+            return
+        query = (
+            CommentMentionRepository()
+            .eligible_users(db, project_id, "qa:read")
+            .filter(User.id == answerer_id)
+        )
+        if visibility != "customer":
+            query = query.filter(User.user_type == UserType.INTERNAL)
+        if query.first() is None:
+            raise BadRequestError(error_messages.QA_ANSWERER_INVALID)
+
+    def _validate_category(
+        self, db: Session, project_id: int, category_id: int | None
+    ) -> None:
+        if category_id is not None and (
+            self.repository.get_category(db, project_id, category_id) is None
+        ):
+            raise BadRequestError(error_messages.QA_CATEGORY_NOT_FOUND)
+
+    def _transition(
+        self,
+        db: Session,
+        item: QaItem,
+        user: User,
+        status: str,
+        *,
+        action: str = "status_changed",
+        reason: str | None = None,
+        new_extra: dict | None = None,
+    ) -> None:
+        self._log(
+            db,
+            item,
+            user,
+            action,
+            field_name="status",
+            old_value=item.status,
+            new_value=status if new_extra is None else {"status": status, **new_extra},
+            reason=reason,
+        )
+        item.status = status
+        item.version += 1
+        item.updated_by = user.id
+        db.flush()
+
+    def _log(
+        self,
+        db: Session,
+        item: QaItem,
+        user: User,
+        action: str,
+        *,
+        field_name: str | None = None,
+        old_value=None,
+        new_value=None,
+        reason: str | None = None,
+    ) -> None:
+        guest_visible = action in GUEST_VISIBLE_ACTIONS or (
+            action == "updated" and field_name in GUEST_VISIBLE_FIELDS
+        )
+        db.add(
+            QaChangeLog(
+                qa_item_id=item.id,
+                action=action,
+                field_name=field_name,
+                old_value=old_value,
+                new_value=new_value,
+                reason=reason,
+                guest_visible=guest_visible,
+                changed_by=user.id,
+            )
+        )
+
+    def _notify(
+        self,
+        db: Session,
+        item: QaItem,
+        actor: User,
+        kind: NotificationType,
+        recipients: set[int | None],
+    ) -> None:
+        """社内限定の質問はゲスト種別へ通知しない。本人の操作は通知しない。"""
+        recipient_ids = {identifier for identifier in recipients if identifier}
+        if item.visibility != "customer" and recipient_ids:
+            recipient_ids = set(
+                db.scalars(
+                    select(User.id).where(
+                        User.id.in_(recipient_ids),
+                        User.user_type == UserType.INTERNAL,
+                    )
+                )
+            )
+        NotificationService().emit(
+            db,
+            recipient_ids=recipient_ids,
+            actor_id=actor.id,
+            project_id=item.project_id,
+            kind=kind,
+            target_type=NotificationTargetType.QA_ITEM,
+            target_id=item.id,
+            version=item.version,
+            target_title=f"{item.qa_code} {item.title}",
+            context={"qa_item_id": item.id},
+        )
+
+    def _notify_assigned(
+        self, db: Session, item: QaItem, actor: User, *, previous: int | None
+    ) -> None:
+        if item.answerer_id is None or item.answerer_id == previous:
+            return
+        self._notify(db, item, actor, NotificationType.ASSIGNED, {item.answerer_id})
+
+    def _reference(
+        self, project_id: int, kind: str, identifier: str, container_id: int | None
+    ) -> SmartLinkReference:
+        try:
+            return SmartLinkReference(
+                kind=kind,  # type: ignore[arg-type]
+                id=identifier,
+                project_id=project_id,
+                container_id=container_id,
+            )
+        except ValidationError as exc:
+            raise BadRequestError(error_messages.QA_LINK_TARGET_INVALID) from exc
+
+    def _readable(
+        self, db: Session, user: User, references: list[SmartLinkReference]
+    ) -> dict[tuple[str, str], SmartLinkRead]:
+        """スマートリンクと同じ照合（組織・所属・閲覧権限・削除）で解決する。"""
+        if not references:
+            return {}
+        rows = SearchRepository().resolve_links(
+            db,
+            tenant_id=db.info["tenant_id"],
+            user_id=user.id,
+            references=references,
+            preview=False,
+        )
+        return {
+            (row["kind"], str(row["id"])): SmartLinkRead.model_validate(row)
+            for row in rows
+        }
+
+    def _resolve(
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        links: list[QaItemLink] | list[TodoLink],
+    ) -> dict[tuple[str, str], SmartLinkRead]:
+        references = []
+        for link in links:
+            if link.target_kind == "qa_item":
+                continue
+            try:
+                references.append(
+                    SmartLinkReference(
+                        kind=link.target_kind,  # type: ignore[arg-type]
+                        id=link.target_id,
+                        project_id=project_id,
+                        container_id=link.container_id,
+                    )
+                )
+            except ValidationError:
+                continue
+        return self._readable(db, user, references)
+
+
+def _json(value):
+    """変更履歴のJSONに入れられる値へ変換する。"""
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
+def _task_description(item: QaItem) -> str:
+    """タスクの説明へQ&Aの質問と回答を引き継ぐ。"""
+    parts = [f"{item.qa_code} {item.title}", "", "■ 質問", item.question or "（なし）"]
+    if item.answer:
+        parts += ["", "■ 回答", item.answer]
+    return "\n".join(parts)

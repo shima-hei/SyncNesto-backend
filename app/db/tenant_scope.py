@@ -164,6 +164,13 @@ OWNERS = {
     "test_executions": [("case_id", "test_cases", "id")],
     "test_evidence": [("execution_id", "test_executions", "id")],
     "test_design_comment_changes": [("comment_id", "test_design_comments", "id")],
+    "qa_categories": [("project_id", "projects", "id")],
+    "qa_items": [("project_id", "projects", "id")],
+    "qa_item_links": [("qa_item_id", "qa_items", "id")],
+    "qa_comments": [("qa_item_id", "qa_items", "id")],
+    "qa_change_logs": [("qa_item_id", "qa_items", "id")],
+    "todos": [("project_id", "projects", "id")],
+    "todo_links": [("todo_id", "todos", "id")],
 }
 for name in (
     "requirement_sections",
@@ -204,6 +211,7 @@ MENTION_OWNERS = {
     "requirement_target_comment_id": "requirement_target_comments",
     "task_comment_id": "task_comments",
     "test_design_comment_id": "test_design_comments",
+    "qa_comment_id": "qa_comments",
 }
 
 

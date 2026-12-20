@@ -25,11 +25,13 @@ from app.db.tenant_scope import MENTION_OWNERS, OWNERS
 from app.models.demo import DemoSession
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project
+from app.models.qa import QaItem
 from app.models.requirement import Requirement, RequirementDocument, RequirementSection
 from app.models.specification import Specification
 from app.models.task import Task
 from app.models.tenant import Tenant
 from app.models.test_design import TestDesign
+from app.models.todo import Todo
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,9 @@ RESOURCES = {
         parent=ProjectDocument,
         parent_key="document_id",
     ),
+    # Q&Aの削除は qa:manage、ToDoの削除は todo:update で行う。
+    "qa_item": TrashResource(QaItem, "title", "qa", operation="manage"),
+    "todo": TrashResource(Todo, "title", "todo", operation="update"),
 }
 
 

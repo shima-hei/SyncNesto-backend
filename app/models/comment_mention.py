@@ -14,6 +14,7 @@ COMMENT_FOREIGN_KEYS = {
     "requirement_target_comments": "requirement_target_comment_id",
     "task_comments": "task_comment_id",
     "test_design_comments": "test_design_comment_id",
+    "qa_comments": "qa_comment_id",
 }
 
 
@@ -24,7 +25,7 @@ class CommentMention(Base):
     __table_args__ = (
         CheckConstraint(
             "num_nonnulls(requirement_comment_id, requirement_target_comment_id, "
-            "task_comment_id, test_design_comment_id) = 1",
+            "task_comment_id, test_design_comment_id, qa_comment_id) = 1",
             name="ck_comment_mentions_one_parent",
         ),
         *(
@@ -46,6 +47,9 @@ class CommentMention(Base):
     )
     test_design_comment_id: Mapped[int | None] = mapped_column(
         ForeignKey("test_design_comments.id", ondelete="CASCADE")
+    )
+    qa_comment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("qa_comments.id", ondelete="CASCADE")
     )
     occurrences: Mapped[list[dict]] = mapped_column(
         JSONB, comment=db_comment("出現位置", "UTF-16開始位置・終了位置・表示名")

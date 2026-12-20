@@ -697,6 +697,11 @@ def openapi_paths(app) -> dict:
         ),
         ("POST", "/projects/{pb}/members", {"user_id": 1, "role_key": "project_admin"}),
         ("POST", "/notifications/{notification}/read", None),
+        ("GET", "/projects/{pb}/qa-items", None),
+        ("POST", "/projects/{pb}/qa-items", {"title": "intrusion"}),
+        ("GET", "/projects/{pb}/qa-categories", None),
+        ("GET", "/projects/{pb}/todos", None),
+        ("POST", "/projects/{pb}/todos", {"title": "intrusion"}),
     ],
 )
 def test_cross_tenant_id_operations(client, db, tenant_context, method, path, body):

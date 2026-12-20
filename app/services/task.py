@@ -291,6 +291,7 @@ class TaskService:
         project_id: int,
         task_in: TaskCreate,
         actor_id: int | None,
+        commit: bool = True,
     ) -> Task:
         """タスクを作成する。
 
@@ -299,6 +300,7 @@ class TaskService:
             project_id: 作成先プロジェクトID。
             task_in: タスク作成リクエスト。
             actor_id: 操作ユーザーID。
+            commit: Falseの場合は呼び出し元のtransactionで関連と同時に確定する。
 
         Returns:
             作成されたタスク。
@@ -379,6 +381,7 @@ class TaskService:
                 action=TaskChangeLogAction.CREATED,
                 new_value={"task_code": task.task_code, "title": task.title},
                 changed_by=actor_id,
+                commit=commit,
             )
             self._record_audit(
                 db,
@@ -387,6 +390,7 @@ class TaskService:
                 project_id=project_id,
                 resource_id=task.id,
                 metadata={"task_code": task.task_code},
+                commit=commit,
             )
             if task_in.requirement_id is not None:
                 self.create_requirement_task_relation(
