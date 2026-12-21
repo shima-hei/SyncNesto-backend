@@ -6,22 +6,27 @@ from typing import Self
 from pydantic import BaseModel, PositiveInt, model_validator
 
 
-class DraftUpsert(BaseModel):
-    """下書き作成・更新リクエストschema。"""
+class DraftFields(BaseModel):
+    """保存対象と入力内容。"""
 
     resource_type: str
     resource_id: int | None = None
     project_id: int | None = None
     schema_version: int = 1
     content: dict
+
+
+class DraftUpsert(DraftFields):
+    """下書き作成・更新リクエストschema。"""
+
     version: int | None = None
 
 
-class ConditionalDraftWrite(DraftUpsert):
+class ConditionalDraftWrite(DraftFields):
     """初回作成時は両方null、更新時は取得した下書きのIDと版を必須とする。"""
 
-    draft_id: PositiveInt | None
     version: PositiveInt | None
+    draft_id: PositiveInt | None
 
     @model_validator(mode="after")
     def validate_base(self) -> Self:

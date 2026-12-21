@@ -10,7 +10,7 @@ from app.core.exceptions import ForbiddenError, NotFoundError, VersionConflictEr
 from app.models.draft import Draft
 from app.models.user import User
 from app.repositories.draft import DraftRepository
-from app.schemas.draft import ConditionalDraftWrite, DraftRead, DraftUpsert
+from app.schemas.draft import ConditionalDraftWrite, DraftFields, DraftRead, DraftUpsert
 from app.services.authorization import AuthorizationService
 
 DRAFT_TTL_DAYS = 30
@@ -104,7 +104,7 @@ class DraftService:
         return draft
 
     def _new_draft(
-        self, db: Session, user: User, scope_key: str, draft_in: DraftUpsert
+        self, db: Session, user: User, scope_key: str, draft_in: DraftFields
     ) -> Draft:
         return Draft(
             tenant_id=db.info["tenant_id"],
@@ -118,7 +118,7 @@ class DraftService:
             expires_at=datetime.now(UTC) + timedelta(days=DRAFT_TTL_DAYS),
         )
 
-    def _apply(self, draft: Draft, draft_in: DraftUpsert) -> None:
+    def _apply(self, draft: Draft, draft_in: DraftFields) -> None:
         draft.resource_type = draft_in.resource_type
         draft.resource_id = draft_in.resource_id
         draft.project_id = draft_in.project_id
