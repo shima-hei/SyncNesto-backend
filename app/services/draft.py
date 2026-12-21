@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
@@ -9,7 +10,7 @@ from app.core.exceptions import ForbiddenError, NotFoundError, VersionConflictEr
 from app.models.draft import Draft
 from app.models.user import User
 from app.repositories.draft import DraftRepository
-from app.schemas.draft import DraftUpsert
+from app.schemas.draft import ConditionalDraftWrite, DraftRead, DraftUpsert
 from app.services.authorization import AuthorizationService
 
 DRAFT_TTL_DAYS = 30
@@ -91,35 +92,112 @@ class DraftService:
             owner_user_id=current_user.id,
             scope_key=scope_key,
         )
-        expires_at = datetime.now(UTC) + timedelta(days=DRAFT_TTL_DAYS)
         if draft is None:
             return self.repository.create(
-                db,
-                draft=Draft(
-                    tenant_id=db.info["tenant_id"],
-                    owner_user_id=current_user.id,
-                    scope_key=scope_key,
-                    resource_type=draft_in.resource_type,
-                    resource_id=draft_in.resource_id,
-                    project_id=draft_in.project_id,
-                    schema_version=draft_in.schema_version,
-                    content=draft_in.content,
-                    expires_at=expires_at,
-                ),
+                db, draft=self._new_draft(db, current_user, scope_key, draft_in)
             )
         if draft_in.version is not None and draft.version != draft_in.version:
             raise VersionConflictError(current=self._build_current(draft))
+        self._apply(draft, draft_in)
+        db.commit()
+        db.refresh(draft)
+        return draft
 
+    def _new_draft(
+        self, db: Session, user: User, scope_key: str, draft_in: DraftUpsert
+    ) -> Draft:
+        return Draft(
+            tenant_id=db.info["tenant_id"],
+            owner_user_id=user.id,
+            scope_key=scope_key,
+            resource_type=draft_in.resource_type,
+            resource_id=draft_in.resource_id,
+            project_id=draft_in.project_id,
+            schema_version=draft_in.schema_version,
+            content=draft_in.content,
+            expires_at=datetime.now(UTC) + timedelta(days=DRAFT_TTL_DAYS),
+        )
+
+    def _apply(self, draft: Draft, draft_in: DraftUpsert) -> None:
         draft.resource_type = draft_in.resource_type
         draft.resource_id = draft_in.resource_id
         draft.project_id = draft_in.project_id
         draft.schema_version = draft_in.schema_version
         draft.content = draft_in.content
-        draft.expires_at = expires_at
+        draft.expires_at = datetime.now(UTC) + timedelta(days=DRAFT_TTL_DAYS)
         draft.version += 1
+
+    def _commit_snapshot(self, db: Session, draft: Draft) -> DraftRead:
+        # ロック解放後に読み直すと、次の書き手が保存した版を返してしまう。
+        db.flush()
+        result = DraftRead.model_validate(draft)
         db.commit()
-        db.refresh(draft)
+        return result
+
+    def _lock_current(
+        self, db: Session, user: User, draft_id: int, version: int
+    ) -> Draft:
+        draft = self.repository.lock_owned(db, owner_user_id=user.id, draft_id=draft_id)
+        if draft is None:
+            # 削除後の同名再作成や別の所有者の内容を開示しない。
+            raise VersionConflictError(current={})
+        self._ensure_project_readable(
+            db, current_user=user, project_id=draft.project_id
+        )
+        if draft.version != version:
+            raise VersionConflictError(current={})
         return draft
+
+    def save_if_current(
+        self,
+        db: Session,
+        *,
+        current_user: User,
+        scope_key: str,
+        draft_in: ConditionalDraftWrite,
+    ) -> DraftRead:
+        """作成は一意制約、更新は取得済みの同じ対象・版だけに限定する。"""
+        if draft_in.draft_id is None:
+            self._ensure_project_readable(
+                db, current_user=current_user, project_id=draft_in.project_id
+            )
+            try:
+                draft = self._new_draft(db, current_user, scope_key, draft_in)
+                db.add(draft)
+                return self._commit_snapshot(db, draft)
+            except IntegrityError as error:
+                db.rollback()
+                constraint = getattr(
+                    getattr(error.orig, "diag", None), "constraint_name", None
+                )
+                if (
+                    getattr(error.orig, "pgcode", None) == "23505"
+                    and constraint == "uq_drafts_owner_scope"
+                ):
+                    raise VersionConflictError(current={}) from None
+                raise
+
+        assert draft_in.version is not None
+        draft = self._lock_current(
+            db, current_user, draft_in.draft_id, draft_in.version
+        )
+        if (
+            draft.scope_key != scope_key
+            or draft.project_id != draft_in.project_id
+            or draft.resource_type != draft_in.resource_type
+            or draft.resource_id != draft_in.resource_id
+            or draft.schema_version != draft_in.schema_version
+        ):
+            raise VersionConflictError(current={})
+        self._apply(draft, draft_in)
+        return self._commit_snapshot(db, draft)
+
+    def delete_if_current(
+        self, db: Session, *, current_user: User, draft_id: int, version: int
+    ) -> None:
+        """表示した下書きが更新されていない場合だけ破棄する。"""
+        draft = self._lock_current(db, current_user, draft_id, version)
+        self.repository.delete(db, draft=draft)
 
     def delete_draft(self, db: Session, *, current_user: User, draft_id: int) -> None:
         """所有者本人の下書きを削除する。"""

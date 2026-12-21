@@ -152,6 +152,88 @@ def test_upsert_draft_requires_project_read_permission(
     assert denied_response.status_code == 403
 
 
+def test_conditional_write_rejects_replacement_and_stale_delete(
+    client, create_test_user
+):
+    """先着した版と、削除後に同じ名前・版で作り直した別IDを保護する。"""
+    authorize_as(client, create_test_user())
+    url = "/drafts/conditional/requirements:items:create:1"
+    new = {
+        "resource_type": "requirement",
+        "content": {"title": "初版"},
+        "draft_id": None,
+        "version": None,
+    }
+    response = client.put(url, json=new)
+    assert response.status_code == 200
+    first = response.json()
+    draft_id = first["id"]
+    delete = f"/drafts/conditional/by-id/{draft_id}"
+    change = dict(new, draft_id=draft_id, version=1, content={"title": "別端末の変更"})
+    for invalid in (
+        dict(change, version=None),
+        dict(change, draft_id=None),
+        dict(change, version=0),
+        {"resource_type": "requirement", "content": {}},
+    ):
+        assert client.put(url, json=invalid).status_code == 422
+    assert client.delete(delete).status_code == 422
+    assert client.put(url, json=dict(new, content={"title": "遅延"})).status_code == 409
+    assert client.get(f"/drafts/{draft_id}").json() == first
+    assert client.put(url + "x", json=change).status_code == 409
+    assert client.put(url, json=dict(change, resource_id=10)).status_code == 409
+    updated = client.put(url, json=change)
+    assert updated.status_code == 200
+    assert updated.json()["version"] == 2
+    assert updated.json()["content"] == change["content"]
+    assert client.put(url, json=change).status_code == 409
+    assert client.delete(delete + "?version=1").status_code == 409
+    assert client.get(f"/drafts/{draft_id}").json() == updated.json()
+    assert client.delete(delete + "?version=2").status_code == 204
+    assert client.put(url, json=change).status_code == 409
+    replacement = client.put(url, json=new).json()
+    assert replacement["id"] != draft_id and replacement["version"] == 1
+    assert client.put(url, json=change).status_code == 409
+    assert client.delete(delete + "?version=1").status_code == 409
+    assert client.get("/drafts").json()["items"] == [replacement]
+
+
+def test_conditional_draft_checks_owner_and_original_project(
+    client, db, create_test_user, create_test_project, assign_project_role
+):
+    """所有者の変更やリクエストの案件省略では元の閲覧権限を代替できない。"""
+    owner = create_test_user(email="owner-draft@example.com")
+    other = create_test_user(email="other-draft@example.com")
+    project = create_test_project()
+    link = assign_project_role(user=owner, project=project, role_key="viewer")
+    url = "/drafts/conditional/scope"
+    new = {
+        "resource_type": "requirement",
+        "project_id": project.id,
+        "content": {"title": "非公開"},
+        "draft_id": None,
+        "version": None,
+    }
+    authorize_as(client, owner)
+    first = client.put(url, json=new).json()
+    remove = f"/drafts/conditional/by-id/{first['id']}?version=1"
+    change = dict(new, draft_id=first["id"], version=1, project_id=None, content={})
+    assert client.put(url, json=change).status_code == 409
+    authorize_as(client, other)
+    assert client.put(url, json=new).status_code == 403
+    for response in (client.put(url, json=change), client.delete(remove)):
+        assert response.status_code == 409
+        assert response.json()["current"] == {}
+    db.delete(link)
+    db.commit()
+    authorize_as(client, owner)
+    assert client.put(url, json=change).status_code == 403
+    assert client.delete(remove).status_code == 403
+    db.expire_all()
+    stored = db.get(Draft, first["id"])
+    assert stored.version == 1 and stored.content == first["content"]
+
+
 def test_delete_expired_drafts_deletes_only_expired_rows(
     create_test_user: Callable[..., User],
     db: Session,

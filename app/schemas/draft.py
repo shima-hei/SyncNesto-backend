@@ -1,8 +1,9 @@
 """下書き保存API schemaを定義するモジュール。"""
 
 from datetime import datetime
+from typing import Self
 
-from pydantic import BaseModel
+from pydantic import BaseModel, PositiveInt, model_validator
 
 
 class DraftUpsert(BaseModel):
@@ -14,6 +15,19 @@ class DraftUpsert(BaseModel):
     schema_version: int = 1
     content: dict
     version: int | None = None
+
+
+class ConditionalDraftWrite(DraftUpsert):
+    """初回作成時は両方null、更新時は取得した下書きのIDと版を必須とする。"""
+
+    draft_id: PositiveInt | None
+    version: PositiveInt | None
+
+    @model_validator(mode="after")
+    def validate_base(self) -> Self:
+        if (self.draft_id is None) != (self.version is None):
+            raise ValueError("下書きIDと版は両方指定するか、両方nullにしてください。")
+        return self
 
 
 class DraftRead(BaseModel):

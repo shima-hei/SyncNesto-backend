@@ -719,6 +719,31 @@ def test_cross_tenant_id_operations(client, db, tenant_context, method, path, bo
     assert ctx["pb"].deleted_at is None
 
 
+def test_conditional_draft_is_scoped_to_selected_tenant(client, tenant_context):
+    """同一利用者・同一スコープでも他組織の下書きを更新・破棄しない。"""
+    url = "/drafts/conditional/requirements:documents:create:1"
+    new = {
+        "resource_type": "requirement_document",
+        "content": {"title": "A"},
+        "draft_id": None,
+        "version": None,
+    }
+    first = client.put(url, json=new).json()
+    client.headers["X-Tenant-ID"] = str(tenant_context["b"].id)
+    second = client.put(url, json=dict(new, content={"title": "B"})).json()
+    assert first["id"] != second["id"]
+    wrong = dict(new, draft_id=first["id"], version=1)
+    for response in (
+        client.put(url, json=wrong),
+        client.delete(f"/drafts/conditional/by-id/{first['id']}?version=1"),
+    ):
+        assert response.status_code == 409
+        assert response.json()["current"] == {}
+    assert client.get("/drafts").json()["items"] == [second]
+    client.headers["X-Tenant-ID"] = str(tenant_context["a"].id)
+    assert client.get("/drafts").json()["items"] == [first]
+
+
 def test_lists_home_notifications_and_selection(client, tenant_context):
     """一覧・検索・集計・一括既読を現在組織だけに限定する。"""
     ctx = tenant_context
