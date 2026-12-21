@@ -6,6 +6,7 @@
 """
 
 from datetime import date
+from typing import Any
 
 import pytest
 from sqlalchemy import func, select
@@ -15,7 +16,11 @@ from app.db.session import session_local
 from app.models.qa import QaComment, QaItem, QaItemLink
 from app.models.requirement import RequirementOpenIssue
 from app.models.user import UserType
-from app.services.open_issue_migration import MigrationScope, OpenIssueMigration
+from app.services.open_issue_migration import (
+    MigrationResult,
+    MigrationScope,
+    OpenIssueMigration,
+)
 from tests.helpers.auth import authorize_as
 from tests.routers.test_mcp import api_headers, connect, operate
 
@@ -126,18 +131,27 @@ def setup(
     }
 
 
-def run(project, command, include_deleted=False, **options):
-    """管理スクリプトと同じく、組織を固定した別セッションで実行する。"""
-    scope = MigrationScope(
+def _scope(project, include_deleted: bool) -> MigrationScope:
+    return MigrationScope(
         tenant_id=project.tenant_id,
         project_id=project.id,
         include_deleted=include_deleted,
     )
+
+
+def migration_report(project, include_deleted=False) -> dict[str, Any]:
+    """管理スクリプトと同じく、組織を固定した別セッションで事前報告を作る。"""
+    with session_local() as work:
+        work.info["tenant_id"] = project.tenant_id
+        return OpenIssueMigration().report(work, _scope(project, include_deleted))
+
+
+def run(project, command, include_deleted=False, **options) -> MigrationResult:
+    """管理スクリプトと同じく、組織を固定した別セッションで移行・ロールバックする。"""
+    scope = _scope(project, include_deleted)
     with session_local() as work:
         work.info["tenant_id"] = project.tenant_id
         service = OpenIssueMigration()
-        if command == "report":
-            return service.report(work, scope)
         if command == "migrate":
             return service.migrate(work, scope, actor_id=None, **options)
         return service.rollback(work, scope, actor_id=None, **options)
@@ -172,7 +186,7 @@ def test_report_dry_run_apply_and_compatibility(setup, db):
     project, base, client = setup["project"], setup["base"], setup["client"]
     issues = setup["issues"]
 
-    report = run(project, "report")
+    report = migration_report(project)
     assert report["count"] == 5
     assert report["deleted_remaining"] == 1
     assert report["statuses"] == {
@@ -430,7 +444,7 @@ def test_include_deleted_maps_every_row_as_deleted_qa(setup, db):
     """旧テーブル廃止の前提：削除済みの未決事項も削除済みのQ&Aとして移し、全行に対応を作る。"""
     project, base, client = setup["project"], setup["base"], setup["client"]
     run(project, "migrate", dry_run=False)
-    assert run(project, "report")["deleted_remaining"] == 1
+    assert migration_report(project)["deleted_remaining"] == 1
     result = run(project, "migrate", include_deleted=True, dry_run=False)
     assert result.summary()["count"] == 1
     db.expire_all()
@@ -438,7 +452,7 @@ def test_include_deleted_maps_every_row_as_deleted_qa(setup, db):
         select(QaItem).where(QaItem.legacy_open_issue_id == setup["deleted"]["id"])
     )
     assert item.deleted_at is not None
-    assert run(project, "report")["deleted_remaining"] == 0
+    assert migration_report(project)["deleted_remaining"] == 0
     unmapped = db.scalar(
         select(func.count())
         .select_from(RequirementOpenIssue)
