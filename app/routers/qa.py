@@ -84,6 +84,7 @@ def list_filters(
     visibility: QaVisibility | None,
     overdue: bool | None,
     requirement_document_id: int | None = None,
+    blocks_approval: bool | None = None,
 ) -> QaListFilters:
     """表示範囲（自分への質問・自分の質問）を回答者・質問者の条件にする。"""
     if scope == "assigned_to_me":
@@ -98,8 +99,9 @@ def list_filters(
         asker_id=asker_id,
         visibility=visibility,
         overdue=overdue,
-        # ゲスト種別には要件定義書との紐付けを見せないため条件にも使わない。
+        # ゲスト種別には要件定義書との紐付けと承認前の扱いを見せず、条件にも使わない。
         requirement_document_id=None if is_guest(user) else requirement_document_id,
+        blocks_approval=None if is_guest(user) else blocks_approval,
     )
 
 
@@ -115,6 +117,7 @@ def list_qa_items(
     visibility: QaVisibility | None = None,
     overdue: bool | None = None,
     requirement_document_id: int | None = None,
+    blocks_approval: bool | None = None,
     sort: QaSort = "-code",
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
@@ -133,6 +136,7 @@ def list_qa_items(
         visibility,
         overdue,
         requirement_document_id,
+        blocks_approval,
     )
     return service.list(
         db, user, project_id, filters, sort=sort, page=page, page_size=page_size
@@ -149,6 +153,7 @@ def summarize_qa_items(
     scope: QaListScope = "all",
     visibility: QaVisibility | None = None,
     requirement_document_id: int | None = None,
+    blocks_approval: bool | None = None,
     user: User = Depends(require_project_permission("qa:read")),
     db: Session = Depends(get_db),
 ):
@@ -164,6 +169,7 @@ def summarize_qa_items(
         visibility,
         None,
         requirement_document_id,
+        blocks_approval,
     )
     return service.summary(db, user, project_id, filters)
 
@@ -181,6 +187,7 @@ def export_qa_items(
     visibility: QaVisibility | None = None,
     overdue: bool | None = None,
     requirement_document_id: int | None = None,
+    blocks_approval: bool | None = None,
     sort: QaSort = "-code",
     user: User = Depends(require_project_permission("qa:read")),
     db: Session = Depends(get_db),
@@ -197,6 +204,7 @@ def export_qa_items(
         visibility,
         overdue,
         requirement_document_id,
+        blocks_approval,
     )
     return export_response(
         exporter.export(

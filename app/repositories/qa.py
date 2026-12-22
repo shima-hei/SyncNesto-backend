@@ -32,6 +32,7 @@ class QaListFilters:
     overdue: bool | None = None
     customer_only: bool = False
     requirement_document_id: int | None = None
+    blocks_approval: bool | None = None
 
 
 class QaRepository:
@@ -99,6 +100,10 @@ class QaRepository:
         if filters.requirement_document_id is not None:
             statement = statement.where(
                 QaItem.requirement_document_id == filters.requirement_document_id
+            )
+        if filters.blocks_approval is not None:
+            statement = statement.where(
+                QaItem.blocks_approval.is_(filters.blocks_approval)
             )
         if filters.overdue is not None:
             overdue = (
