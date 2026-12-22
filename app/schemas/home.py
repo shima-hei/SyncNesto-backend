@@ -20,6 +20,21 @@ def validate_timezone(value: str) -> str:
 HomeTimezone = Annotated[str, AfterValidator(validate_timezone)]
 
 
+class HomeDueDay(BaseModel):
+    """1日分の期限の件数。"""
+
+    date: date
+    count: int
+
+
+class HomeDueCounts(BaseModel):
+    """期限別の件数。3つの区分の合計は、HOMEに出す対象の全件数と一致する。"""
+
+    overdue: int
+    days: list[HomeDueDay]
+    later_or_none: int
+
+
 class HomeTaskRead(BaseModel):
     """HOMEに必要なタスク識別情報だけを返す。"""
 
@@ -50,6 +65,7 @@ class HomeTasksRead(BaseModel):
     today: date
     timezone: str
     summary: HomeTaskSummary
+    due_counts: HomeDueCounts
     items: list[HomeTaskRead]
 
 
@@ -99,6 +115,9 @@ class HomeRequirementWorkItem(BaseModel):
 class HomeRequirementWorkRead(BaseModel):
     """現在の権限で操作できる依頼のページ。"""
 
+    today: date
+    timezone: str
+    due_counts: HomeDueCounts
     items: list[HomeRequirementWorkItem]
     total: int
     page: int
@@ -106,7 +125,11 @@ class HomeRequirementWorkRead(BaseModel):
 
 
 class HomeQaTodoSummary(BaseModel):
-    """本人のToDo・Q&Aの件数。期限なしのToDoは件数にだけ含める（Q-07）。"""
+    """本人のToDo・Q&Aの件数。種類の絞り込みによらず両方を返す。
+
+    todo_dueは一覧に出す範囲（今日からtodo_within_days日後まで）の件数。
+    期限なしのToDoはtodo_openにだけ含める（Q-07）。
+    """
 
     todo_open: int
     todo_due: int
@@ -127,6 +150,11 @@ class HomeQaTodoItem(BaseModel):
     status: str
     due_date: date | None
     is_overdue: bool
+    # Q&Aで本人の対応を待つ相手。回答待ちは質問者、確認待ちは回答者。
+    waiting_user_name: str | None
+    # ToDoを一覧から完了にするための版と、更新できるか。Q&Aはnullとfalse。
+    version: int | None
+    can_update: bool
 
 
 class HomeQaTodoRead(BaseModel):
@@ -135,4 +163,5 @@ class HomeQaTodoRead(BaseModel):
     today: date
     timezone: str
     summary: HomeQaTodoSummary
+    due_counts: HomeDueCounts
     items: list[HomeQaTodoItem]
