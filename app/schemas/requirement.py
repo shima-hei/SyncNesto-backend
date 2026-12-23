@@ -319,6 +319,9 @@ class RequirementOpenIssueRead(RequirementOpenIssueBase):
     updated_by: int | None = None
     created_at: datetime
     updated_at: datetime
+    # Q&Aへ移行済みの場合だけ持つ（OI-002）。移行済みの未決事項は読み取り専用。
+    migrated_qa_id: int | None = None
+    migrated_qa_code: str | None = None
 
     model_config = {"from_attributes": True}
 

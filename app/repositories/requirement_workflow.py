@@ -17,6 +17,7 @@ from app.models.requirement_workflow import (
     RequirementWorkflowRequest,
 )
 from app.models.user import User, UserType
+from app.repositories.requirement_open_issue import unmigrated_open_issue
 
 GUEST_DUE_ZONE = ZoneInfo("Asia/Tokyo")
 
@@ -176,6 +177,7 @@ class RequirementWorkflowRepository:
             .where(
                 issue.document_id == document_id,
                 issue.deleted_at.is_(None),
+                unmigrated_open_issue(),
                 issue.blocks_approval.is_(True),
                 issue.status != "resolved",
             )
@@ -303,7 +305,11 @@ class RequirementWorkflowRepository:
                 func.count().filter(unresolved),
                 func.count().filter(~unresolved),
                 func.count().filter(unresolved, issue.blocks_approval.is_(True)),
-            ).where(issue.document_id == document_id, issue.deleted_at.is_(None))
+            ).where(
+                issue.document_id == document_id,
+                issue.deleted_at.is_(None),
+                unmigrated_open_issue(),
+            )
         ).one()
 
     @staticmethod

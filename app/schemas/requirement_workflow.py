@@ -279,6 +279,7 @@ class RequirementReviewManagementRead(BaseModel):
     # Q&Aを閲覧できない利用者・ゲスト種別にはNone。
     open_qa_count: int | None = None
     blocking_qa_count: int | None = None
+    resolved_qa_count: int | None = None
 
 
 class RequirementBaselineChange(BaseModel):

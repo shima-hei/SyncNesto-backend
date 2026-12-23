@@ -144,7 +144,9 @@ def read_open_issue(
         project_id=project_id,
         issue_id=issue_id,
     )
-    return build_requirement_open_issue_response(issue)
+    return build_requirement_open_issue_response(
+        issue, shared.open_issue_service.migrated_qa_item(db, issue)
+    )
 
 
 @router.patch(
