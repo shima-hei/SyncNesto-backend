@@ -620,6 +620,14 @@ def test_requirement_role_blocks_formal_approval(
     )
     assert response.status_code == 403
 
+    # 承認を止める質問には社内限定も含むため、ゲスト種別は管理者でも確認画面を開けない。
+    manager = create_test_user(email="guest-manager@example.com", name="社外管理者")
+    assign_project_role(user=manager, project=project, role_key="project_admin")
+    manager.user_type = UserType.GUEST
+    db.commit()
+    authorize_as(client, manager)
+    assert client.post(preview_url, json=payload).status_code == 403
+
     # 要件定義書を外すと承認前解決も外れる。
     client = as_("admin")
     url = base + f"/qa-items/{plain['id']}"
