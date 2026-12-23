@@ -297,6 +297,9 @@ class QaImportService:
     ) -> list[tuple[QaImportRow, QaItemCreate | None]]:
         if is_guest(user):
             raise ForbiddenError(error_messages.QA_IMPORT_GUEST_FORBIDDEN)
+        if "\x00" in content:
+            # UTF-16などのCSVを別の文字コードで読むと混ざり、DBにも保存できない。
+            raise BadRequestError(error_messages.QA_IMPORT_INVALID)
         reader = csv.reader(io.StringIO(content.removeprefix("\ufeff"), newline=""))
         try:
             header = next(reader, None)

@@ -287,6 +287,7 @@ def test_import_boundaries(qa):
     for content, message in (
         ("質問内容\n本文", "1行目に「件名」の列が必要です"),
         ("件名\n\n", "取り込む行がありません"),
+        ("件\0名\0\n質\0問\0", "CSVを読み取れませんでした"),
         ("件名\n" + "質問\n" * 1001, "一度に取り込めるのは1,000行までです"),
     ):
         response = client.post(

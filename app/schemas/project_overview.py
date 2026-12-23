@@ -1,8 +1,8 @@
 """プロジェクト概要の集約表示用schema。"""
 
-from datetime import datetime
+from datetime import date, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class RequirementOverview(BaseModel):
@@ -32,6 +32,17 @@ class IssueOverview(BaseModel):
     open: int
 
 
+class QaOverview(BaseModel):
+    """閲覧できるQ&Aの件数。ゲスト種別は顧客公開だけを数える。"""
+
+    total: int
+    unresolved: int
+    overdue: int
+    blocks_approval: int | None = Field(
+        description="未解決で「承認前に解決」が付く件数。ゲスト種別にはnull"
+    )
+
+
 class OverviewAttention(BaseModel):
     kind: str
     code: str
@@ -40,6 +51,30 @@ class OverviewAttention(BaseModel):
     target_id: str
     document_id: int | None = None
     design_id: int | None = None
+
+
+class OverviewAttentionItem(OverviewAttention):
+    """種類ごとの明細の1行。"""
+
+    owner_name: str | None = Field(
+        default=None,
+        description="担当者。Q&Aは回答待ちなら回答者、確認待ちなら質問者",
+    )
+    due_date: date | None = None
+
+
+class OverviewAttentionGroup(BaseModel):
+    """止まっていることの1種類。"""
+
+    kind: str
+    total: int = Field(description="条件に合う全件数")
+    oldest_due_date: date | None = Field(
+        default=None, description="条件に合う全件のうち一番早い期限"
+    )
+    items: list[OverviewAttentionItem] = Field(
+        max_length=3,
+        description="最大3件。先に並ぶ種類にも当たる項目は含めない",
+    )
 
 
 class ProjectActivity(BaseModel):
@@ -59,7 +94,10 @@ class ProjectOverviewRead(BaseModel):
     tasks: TaskOverview | None = None
     tests: TestOverview | None = None
     issues: IssueOverview | None = None
+    qa: QaOverview | None = None
+    today: date = Field(description="期限の判定に使った暦日")
     attention: list[OverviewAttention]
+    attention_groups: list[OverviewAttentionGroup]
     activities: list[ProjectActivity]
 
 

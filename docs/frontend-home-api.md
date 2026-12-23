@@ -28,6 +28,10 @@ Cookie認証の本人向けGET。宛先や担当ユーザーIDを受け取らな
 
 各行は `id, project_id, project_name, project_code, task_code, title, status, priority, start_date, due_date`。業務状態や通知既読を変更しない。
 
+### 期限別の件数 `due_counts`
+
+`/home/tasks`・`/home/qa-todo`・`/home/requirement-work` は共通で `due_counts: {overdue, days: [{date, count}], later_or_none}` を返す。`days` は今日から7日後までの8日分で、件数がない日も0で返す。3つの合計は、そのAPIがHOMEに出す対象の全件数と一致する（`limit` と `kind` に影響されない）。DBで最大10行に集計し、対象の行は読み込まない。
+
 ## GET /home/projects
 
 返却: `{today, timezone, total, items}`。未削除の参加案件をID順、上限付きで返す。案件のstatusは既存値を維持し、所属が有効なら完了案件も参加案件に含める。
@@ -41,6 +45,20 @@ Cookie認証の本人向けGET。宛先や担当ユーザーIDを受け取らな
 - `next_due_date`: 案件全体の未完了タスクで、today以降の最小期限。期限超過・完了・中止・削除済みは含めない。
 
 タスクがない案件は0件・期限NULLを返す。ここでの「次の期限」はTaskのみで、要件やテスト等の期限は統合しない。
+
+## GET /home/qa-todo
+
+返却: `{today, timezone, summary: {todo_open, todo_due, qa_awaiting_answer, qa_awaiting_confirmation}, due_counts, items}`。自分が担当の未完了ToDoと、自分の対応を待つQ&A（回答待ちの回答者、確認待ちの質問者）を期限順（NULLは最後）に返す。
+
+- `todo_within_days`: 0〜7、既定0（今日まで）。ToDoを何日後の期限まで含めるか。`todo_due` と `due_counts` も同じ範囲で数える。期限なしのToDoは `todo_open` だけに含む。
+- `kind`: `todo` / `qa`。`items` だけを絞り、`summary` と `due_counts` は両方の種類を数える。
+- `waiting_user_name`: Q&Aで本人の対応を待つ相手の名前。回答待ちは質問者、確認待ちは回答者。ToDoはNULL。
+- `version`・`can_update`: ToDoを `PATCH /projects/{id}/todos/{todo_id}` で完了にするための版と、その案件での更新権限。Q&AはNULLとfalse。更新時の権限は更新APIが改めて判定する。
+- ゲスト種別にはToDoと社内限定のQ&Aを、件数にも含めない。
+
+## GET /home/requirement-work
+
+返却: `{today, timezone, due_counts, items, total, page, page_size}`。社内種別の本人のレビュー依頼・正式承認・修正依頼を期限順（NULLは最後）に返す。修正依頼には期限がない。
 
 ## GET /projects の追加条件
 

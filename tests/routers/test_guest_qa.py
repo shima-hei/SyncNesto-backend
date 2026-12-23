@@ -420,3 +420,42 @@ def test_guest_boundaries_and_visibility_change(guest_qa, db):
         )
     )
     assert closed["status"] == "withdrawn"
+
+
+def test_history_recorded_while_internal_stays_hidden_from_guests(guest_qa):
+    """社内限定の間の値や理由は、顧客公開に変えたあともゲストの履歴に出さない。"""
+    project, _, parts, as_ = guest_qa
+    url = f"/projects/{project.id}/qa-items"
+    client = as_("admin")
+
+    def patch(item, **data):
+        body = {"version": item["version"], **data}
+        return ok(client.patch(f"{url}/{item['id']}", json=body))
+
+    item = ok(client.post(url, json={"title": "社内の題名"}), 201)
+    item = patch(item, question="社内の下書き")
+    item = ok(
+        client.post(
+            f"{url}/{item['id']}/withdraw",
+            json={"version": item["version"], "reason": "社内の理由"},
+        )
+    )
+    item = ok(
+        client.post(f"{url}/{item['id']}/reopen", json={"version": item["version"]})
+    )
+    # 公開と同時に変えた項目も、変更前の値は社内限定の間のもの。
+    item = patch(item, visibility="customer", title="公開の題名", question="公開の質問")
+    item = patch(item, title="公開後の題名")
+    # 社内限定へ戻すのと同時に変えた値も見せない。
+    item = patch(item, title="再び社内の題名", visibility="internal")
+    item = patch(item, visibility="customer", title="最後の題名")
+
+    shown = ok(as_("guest").get(shared(parts["guest"], f"/{item['id']}/change-logs")))
+    assert [
+        (log["field_name"], log["old_value"], log["new_value"], log["reason"])
+        for log in shown["items"]
+    ] == [("title", "公開の題名", "公開後の題名", None)]
+    # 社内の履歴にはすべて残る。
+    everything = ok(as_("admin").get(f"{url}/{item['id']}/change-logs"))["items"]
+    assert any(log["old_value"] == "社内の下書き" for log in everything)
+    assert any(log["reason"] == "社内の理由" for log in everything)

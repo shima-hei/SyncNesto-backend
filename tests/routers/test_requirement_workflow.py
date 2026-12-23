@@ -247,12 +247,16 @@ def test_home_review_assignments_span_projects_and_respect_membership(
     second = client.post(second_url, json=second_data).json()
 
     path = "/home/requirement-work"
-    assert client.get(path).json()["total"] == 0
+    empty = client.get(path).json()
+    assert empty["total"] == 0 and len(empty["due_counts"]["days"]) == 8
     authorize_as(client, reviewer)
     page = client.get(path, params={"page_size": 1})
     assert page.status_code == 200, page.text
     assert page.headers["cache-control"] == "private, no-store"
     assert page.json()["total"] == 2
+    counts = page.json()["due_counts"]
+    days = sum(day["count"] for day in counts["days"])
+    assert counts["overdue"] + days + counts["later_or_none"] == 2
     assert page.json()["items"][0]["id"] == second["id"]
     assert page.json()["items"][0]["project_name"] == project.name
     other = client.get(path, params={"page_size": 1, "page": 2})

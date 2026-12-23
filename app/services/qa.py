@@ -423,7 +423,15 @@ class QaService:
         previous_blocks = item.blocks_approval
         previous_answerer = item.answerer_id
         previous_visibility = item.visibility
-        for field, value in changes.items():
+        # 公開への変更は最後、社内限定への変更は最初に記録する。
+        # 同時に変えた項目の、社内限定の間の値も履歴で見せない。
+        ordered = sorted(
+            changes.items(),
+            key=lambda change: (
+                (change[0] == "visibility") == (visibility == "customer")
+            ),
+        )
+        for field, value in ordered:
             self._log(
                 db,
                 item,
@@ -1042,8 +1050,10 @@ class QaService:
         new_value=None,
         reason: str | None = None,
     ) -> None:
-        guest_visible = action in GUEST_VISIBLE_ACTIONS or (
-            action == "updated" and field_name in GUEST_VISIBLE_FIELDS
+        # 社内限定の間の記録は、あとで顧客公開に変えてもゲストへ見せない。
+        guest_visible = item.visibility == "customer" and (
+            action in GUEST_VISIBLE_ACTIONS
+            or (action == "updated" and field_name in GUEST_VISIBLE_FIELDS)
         )
         db.add(
             QaChangeLog(
