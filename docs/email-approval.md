@@ -12,6 +12,7 @@
 - `POST /tenants/{tenant_id}/welcome-email`: 同じ運営権限と `{owner_email}`。有効な組織・Ownerの登録メール完全一致を要求する。初回設定待ちなら新しい初回パスワード・7日の期限を発行し、古いパスワード・セッション・確認リンクを失効する。設定済みのIdentityには案内だけを送る。初回設定待ちの共有Identityへの再発行はそのIdentityの全組織に適用される。
 - 発行・再送は既存のメール送信回数制限を使い、SMTPの設定や例外本文・平文パスワードを公開しない。送信失敗は監査へ記録する。公開前にメールの送信元、送信方式、実際のFrontend originを設定する。
 - `e39b52d8c013` を適用してから対応Backend/Frontendを公開する。既存Userは設定済みとして保持する。現在の運営者用 `/users` と組織内登録も新規Identityだけ初回設定を要求する。
+- `POST /tenants/current/users`: 現在組織のOwner/Admin。新規Identityと所属を作り、登録したメールへ本人用の初回設定リンク（7日間有効、`/reset-password`）を送る。201 `{member,email_delivery}` を返し、パスワードやリンクは返さない。`email_delivery` は `sent`／`failed`／`skipped`（体験デモ）。`failed` でも登録は残るため、`/tenants/current/members/{user_id}/password-reset` で送り直す。
 
 ## 本人確認API
 
@@ -36,7 +37,7 @@
 - リンクは設定済み `FRONTEND_PUBLIC_URL` の固定originから作る。HTTP Hostやユーザー入力URLは使用しない。本番はHTTPS、ローカルだけlocalhost/127.0.0.1のHTTPを許可する。
 - 生トークンはURL fragmentで渡す。ブラウザが読み取った後にURLから削除し、コンポーネントメモリにだけ保持する。query、Cookie、永続ストレージ、QueryClient、監査ログへ格納しない。
 - リンクGETやinspectだけでは変更しない。本人のボタン操作によるPOSTで確定するので、メールのリンクスキャナーで消費しない。
-- 有効期限は標準30分。送信受付成功・未使用・未失効・当時のメール/PWに一致する要求だけ有効。現在のログイン情報が変われば旧リンクも無効になる。
+- 有効期限は標準30分。組織内登録の初回設定リンクだけは7日間。送信受付成功・未使用・未失効・当時のメール/PWに一致する要求だけ有効。現在のログイン情報が変われば旧リンクも無効になる。
 - User行を先にロックし、同じIdentityの申請・確認を直列化する。最終変更、リンク消費、他の確認要求の失効、全セッション失効、旧ログインロック解除は同一DBトランザクション。新しいログインは本人が行い、自動ログインしない。
 - 新PWは12〜128文字、画面で確認入力も求める。完了通知にPWや確認リンクを含めない。
 - 忘れたPWはアカウント有無によらず同じ202を応答し、登録照会と送信はFastAPI BackgroundTasksで応答後に行う。アドレス/IPはHMAC化して送信申請を2回/分・5回/分に制限する。制限超過は429 `RATE_LIMITED` とRetry-After。完了APIは公開APIの既存IP制限でも保護する。

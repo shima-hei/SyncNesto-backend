@@ -199,7 +199,7 @@ Cookieに入るJWTには、ユーザー識別子 `sub` とDBセッションID `s
 
 公開の新規登録・組織作成は提供しません。運営者が申し込みを確認した後に `/tenants/issuance` で組織と初期Ownerを発行します。新規Identityの初回パスワードはランダム生成・7日間有効で、登録メールへ案内します。既存IdentityをOwnerに指定した場合は共有パスワード・氏名・System Roleを変更しません。
 
-ログイン結果の `password_change_required=true` は `/initial-password` へ誘導します。`GET /auth/me` にも `password_change_required` と `initial_password_expires_at` を追加します。既存ユーザーのmigration値はfalse/nullで、初回設定を要求しません。運営・組織管理者による新規登録にも初回設定を適用します。
+ログイン結果の `password_change_required=true` は `/initial-password` へ誘導します。`GET /auth/me` にも `password_change_required` と `initial_password_expires_at` を追加します。既存ユーザーのmigration値はfalse/nullで、初回設定を要求しません。運営・組織管理者による新規登録にも初回設定を適用します。組織管理者による登録では、管理者へ初回パスワードを返さず、本人のメールへ7日間有効な設定リンク（`/reset-password`）を送ります。
 
 初回設定前に利用できる認証済みAPIは本人状態の参照・初回設定・ログアウトです。業務・組織・運営・プロフィール変更APIは `403 PASSWORD_CHANGE_REQUIRED`。FrontendのServer GuardとAPI clientの両方で設定画面へ誘導し、Backendの共通認証Dependencyが最終的に拒否します。
 

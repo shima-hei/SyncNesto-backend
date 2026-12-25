@@ -877,9 +877,7 @@ def test_new_identity_exact_add_and_operator_separation(client, db, tenant_conte
         json={"email": "new@example.com", "display_name": "New"},
     )
     assert created.status_code == 201, created.text
-    password = created.json()["initial_password"]
-    assert len(password) >= 32
-    assert "initial_password" not in client.get("/tenants/current/members").text
+    assert set(created.json()) == {"member", "email_delivery"}
     assert (
         client.post(
             "/tenants/current/users",
