@@ -1,8 +1,10 @@
 """テスト設計の関連、議論、実行証跡のDBアクセス。"""
 
+from datetime import datetime
+from typing import NamedTuple
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.models.requirement import Requirement, RequirementDocument
@@ -17,6 +19,21 @@ from app.models.test_design import (
     TestItem,
 )
 from app.models.user import User
+
+
+class CommentActivityRow(NamedTuple):
+    """操作履歴がないコメントも所属照合に使用する。"""
+
+    comment_id: int
+    version: int
+    change_id: int | None
+    action: str | None
+    created_at: datetime | None
+    actor_name: str | None
+    previous_body: str | None
+    next_body: str | None
+    previous_resolved: bool | None
+    next_resolved: bool | None
 
 
 class TestCollaborationRepository:
@@ -159,11 +176,59 @@ class TestCollaborationRepository:
             )
         )
 
+    def comment_activity(
+        self, db: Session, design_id: int, comment_ids: set[int], preview_limit: int
+    ) -> list[CommentActivityRow]:
+        """投稿済み本文・添付・メンションを含めず、表示用の差分だけを読む。"""
+        comment = TestDesignComment
+        change = TestDesignCommentChange
+        edited = (comment.deleted_at.is_(None)) & (change.action == "updated")
+        # 上限を超えた場合に両方の本文を省略できるよう、判定用に1文字多く読む。
+        query = (
+            select(
+                comment.id,
+                comment.version,
+                change.id,
+                change.action,
+                change.created_at,
+                User.name,
+                case(
+                    (
+                        edited,
+                        func.left(change.old_value["body"].astext, preview_limit + 1),
+                    )
+                ),
+                case(
+                    (
+                        edited,
+                        func.left(change.new_value["body"].astext, preview_limit + 1),
+                    )
+                ),
+                change.old_value["is_resolved"].as_boolean(),
+                change.new_value["is_resolved"].as_boolean(),
+            )
+            .select_from(comment)
+            .outerjoin(
+                change, (change.comment_id == comment.id) & (change.action != "created")
+            )
+            .outerjoin(User, User.id == change.actor_id)
+            .where(comment.design_id == design_id, comment.id.in_(comment_ids))
+            .order_by(change.created_at.desc(), change.id.desc())
+        )
+        return [CommentActivityRow(*row) for row in db.execute(query)]
+
     def user_names(self, db: Session, user_ids: set[int]) -> dict[int, str]:
         """投稿者・実行者の表示名を一括取得する。"""
+        return {
+            user_id: user.name
+            for user_id, user in self.users_by_ids(db, user_ids).items()
+        }
+
+    def users_by_ids(self, db: Session, user_ids: set[int]) -> dict[int, User]:
+        """実行者などの表示情報を一括取得する。"""
         return (
             {
-                row.id: row.name
+                row.id: row
                 for row in db.scalars(select(User).where(User.id.in_(user_ids)))
             }
             if user_ids
@@ -178,14 +243,35 @@ class TestCollaborationRepository:
             )
         )
 
-    def executions(self, db: Session, case_id: UUID) -> list[TestExecution]:
-        """新しい順に実行履歴を取得する。"""
+    def latest_run_number(self, db: Session, case_id: UUID) -> int:
+        """結果の保存時は対象ケースの最終実行番号だけを取得する。"""
+        return (
+            db.scalar(
+                select(func.max(TestExecution.run_number)).where(
+                    TestExecution.case_id == case_id
+                )
+            )
+            or 0
+        )
+
+    def executions_with_counts(
+        self, db: Session, case_id: UUID
+    ) -> list[tuple[TestExecution, int]]:
+        """新しい順に実行履歴と各実行の有効な証跡件数を一度に取得する。"""
+        evidence_count = (
+            select(func.count(TestEvidence.id))
+            .where(
+                TestEvidence.execution_id == TestExecution.id,
+                TestEvidence.deleted_at.is_(None),
+            )
+            .scalar_subquery()
+        )
         return list(
-            db.scalars(
-                select(TestExecution)
+            db.execute(
+                select(TestExecution, evidence_count)
                 .where(TestExecution.case_id == case_id)
                 .order_by(TestExecution.run_number.desc())
-            )
+            ).tuples()
         )
 
     def execution(

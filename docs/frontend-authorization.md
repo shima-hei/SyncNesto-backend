@@ -134,7 +134,7 @@ Web向け業務APIは既存URLと `/v1` 付きURLを受け付けます。両方�
 
 本番はIP単位にログイン10回/分、その他240回/分を制限し、超過は `429 RATE_LIMITED` と `Retry-After` を返します。BFFがVercelの `x-vercel-forwarded-for` から検証したIPだけを `X-Syncnesto-Client-IP` で転送します。このヘッダーもブラウザの入力を上書きし、バックエンドは共有キーの確認後に使用します。Server Guardの呼び出しは接続元IPを使います。既存のアカウント単位の失敗回数・ロックも維持します。
 
-カウンターはPostgreSQLの `request_limits` に保存し、複数worker・Vercel instance・再起動をまたいで共有します。DBの時刻で1分の時間枠を決め、原子的なupsertで同時要求の超過を防ぎます。IPは `SECRET_KEY` によるHMACにして保存します。全体6000回/分の上限でIPを増やす要求による行数の増加も抑え、古い時間枠の行は次の要求で削除します。業務処理に入る前に独立した短いDBトランザクションが発生し、カウンターDBが使えない場合は `503 SERVICE_UNAVAILABLE` で停止します。同一プロセス内でも回数を先に確認します。分散攻撃や無料枠の消費を完全に防ぐものではありません。
+カウンターはPostgreSQLの `request_limits` に保存し、複数worker・Vercel instance・再起動をまたいで共有します。DBの時刻で1分の時間枠を決め、原子的なupsertで同時要求の超過を防ぎます。IPは `SECRET_KEY` によるHMACにして保存します。IPv6は/64を1つの利用元として数えます。全体6000回/分の上限は、BFFを通らない公開経路・未ログイン・ログイン処理・ログイン済みの4種類で分け、個別の上限で拒否した要求は含めません。この上限でIPを増やす要求による行数の増加も抑え、古い時間枠の行は次の要求で削除します。業務処理に入る前に独立した短いDBトランザクションが発生し、カウンターDBが使えない場合は `503 SERVICE_UNAVAILABLE` で停止します。同一プロセス内でも回数を先に確認します。分散攻撃や無料枠の消費を完全に防ぐものではありません。
 
 本番起動には32文字以上の `BFF_SHARED_SECRET`・強い `SECRET_KEY`、Secureな認証/CSRF Cookie、Cookie-only認証、ワイルドカードを含まない `ALLOWED_HOSTS`、`sslmode=verify-full` のDB接続、`SQL_ECHO=false` が必須です。PostgreSQLのCAはOSの信頼ストアを優先し、存在しない環境ではcertifiを使います。必要なら `PGSSLROOTCERT` でCAファイルを指定します。Vercelではプラットフォームが設定した `VERCEL_URL`・`VERCEL_PROJECT_PRODUCTION_URL` も許可Hostに追加します。本番ではSwagger・ReDoc・OpenAPIルートと開発用CORSを無効化します。APIクライアント生成は開発環境のOpenAPIを使います。
 
@@ -199,7 +199,7 @@ Cookieに入るJWTには、ユーザー識別子 `sub` とDBセッションID `s
 
 公開の新規登録・組織作成は提供しません。運営者が申し込みを確認した後に `/tenants/issuance` で組織と初期Ownerを発行します。新規Identityの初回パスワードはランダム生成・7日間有効で、登録メールへ案内します。既存IdentityをOwnerに指定した場合は共有パスワード・氏名・System Roleを変更しません。
 
-ログイン結果の `password_change_required=true` は `/initial-password` へ誘導します。`GET /auth/me` にも `password_change_required` と `initial_password_expires_at` を追加します。既存ユーザーのmigration値はfalse/nullで、初回設定を要求しません。運営・組織管理者による新規登録にも初回設定を適用します。
+ログイン結果の `password_change_required=true` は `/initial-password` へ誘導します。`GET /auth/me` にも `password_change_required` と `initial_password_expires_at` を追加します。既存ユーザーのmigration値はfalse/nullで、初回設定を要求しません。運営・組織管理者による新規登録にも初回設定を適用します。組織管理者による登録では、管理者へ初回パスワードを返さず、本人のメールへ7日間有効な設定リンク（`/reset-password`）を送ります。
 
 初回設定前に利用できる認証済みAPIは本人状態の参照・初回設定・ログアウトです。業務・組織・運営・プロフィール変更APIは `403 PASSWORD_CHANGE_REQUIRED`。FrontendのServer GuardとAPI clientの両方で設定画面へ誘導し、Backendの共通認証Dependencyが最終的に拒否します。
 
@@ -429,12 +429,27 @@ viewer
 
 | role key | 表示名 | 主な操作権限 |
 |---|---|---|
-| `project_admin` | プロジェクト管理者 | プロジェクト閲覧/更新/削除、メンバー招待/削除、タスクCRUD/コメント、テスト設計書CRUD、テストケースCRUD/実行、ドキュメントCRUD、要件定義CRUD/コメント/レビュー/承認/リンク |
-| `manager` | マネージャー | プロジェクト閲覧、タスクCRUD/コメント、テスト設計書閲覧/作成/更新、テストケース閲覧/作成/更新/実行、ドキュメント閲覧/作成/更新、要件定義閲覧/作成/更新/コメント/レビュー/リンク |
-| `member` | メンバー | プロジェクト閲覧、タスク閲覧/作成/更新/コメント、テスト設計書閲覧/作成/更新、テストケース閲覧/実行、ドキュメント閲覧/作成/更新、要件定義閲覧/作成/更新/コメント/リンク |
-| `viewer` | 閲覧者 | プロジェクト、タスク、テスト設計書、テストケース、ドキュメント、要件定義の閲覧 |
+| `project_admin` | プロジェクト管理者 | プロジェクト閲覧/更新/削除、メンバー招待/削除、タスクCRUD/コメント、テスト設計書CRUD、テストケースCRUD/実行、ドキュメントCRUD、要件定義CRUD/コメント/レビュー/承認/リンク、Q&A全操作（`qa:manage`含む）、ToDo閲覧/追加/更新 |
+| `manager` | マネージャー | プロジェクト閲覧、タスクCRUD/コメント、テスト設計書閲覧/作成/更新、テストケース閲覧/作成/更新/実行、ドキュメント閲覧/作成/更新、要件定義閲覧/作成/更新/コメント/レビュー/リンク、Q&A全操作（`qa:manage`含む）、ToDo閲覧/追加/更新 |
+| `member` | メンバー | プロジェクト閲覧、タスク閲覧/作成/更新/コメント、テスト設計書閲覧/作成/更新、テストケース閲覧/実行、ドキュメント閲覧/作成/更新、要件定義閲覧/作成/更新/コメント/リンク、Q&A閲覧/起票/更新/コメント、ToDo閲覧/追加/更新 |
+| `viewer` | 閲覧者 | プロジェクト、タスク、テスト設計書、テストケース、ドキュメント、要件定義、Q&A、ToDoの閲覧 |
 
 ## API別の認可
+
+### Q&A・ToDo
+
+`qa:read/create/update/comment/manage` と `todo:read/create/update` を使う。対象ごとの関与（質問者・回答者・管理者）はServiceで判定する。ゲスト種別のユーザーが案件メンバーでも、社内限定の質問・社内向けコメント・関連・社内向け履歴を返さず、ToDoは403にする。MCPの書き込み権限一覧には追加していない。詳細は[Q&A・ToDo API仕様](frontend-qa-todo-api.md)を参照。
+
+ゲストには、Q&A以外の経路でも同じ公開範囲を適用する。
+
+- ごみ箱：ToDoは一覧・復元の対象外。Q&Aは顧客公開のものだけを扱い、社内限定の復元は404。
+- 通知：対象のQ&Aやコメントが顧客公開でなくなった場合は、`target_status: forbidden` とし、件名と本文を返さない。
+- Q&Aへ移行した未決事項：移行先が社内限定または削除済みなら、旧APIの詳細・コメント・コメント画像は404にし、変更履歴・要件の関連先・出力からも除く。MCPでは顧客公開の間も `impact_scope` を `null`、`blocks_approval` を `false` で返す。
+- 要件定義書の紐付け・承認前の対応・影響範囲：ゲスト種別が更新に含めた場合は、値にかかわらず403。
+- `GET /projects/{project_id}/qa-guest-answerers`：ゲスト種別には空の一覧を返す。
+- 投稿の上限：1人につき、案件ごとに解決していない質問（取り下げを含む）100件・質問内容の合計30万文字、質問ごとにコメント200件・本文の合計20万文字。超えると409（`QA_GUEST_QUESTION_LIMIT` / `QA_GUEST_COMMENT_LIMIT`）。
+
+コメントの返信は返信先と同じ公開先に限る。`audience` を省略すると返信先に合わせ、異なる値を指定すると400。回答を編集すると、`answered_by` と `answered_at` は編集した人と日時になる。
 
 ### テスト設計・テストケース
 

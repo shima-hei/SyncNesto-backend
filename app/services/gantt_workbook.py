@@ -38,12 +38,27 @@ def _column(number: int) -> str:
 
 
 class Sheet:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        widths: tuple[float, ...] = (),
+        freeze_header: bool = False,
+        auto_filter: bool = False,
+    ) -> None:
+        """widths は1列目からの列幅（文字数）。
+
+        見出し固定とフィルタは1行目を見出しとする。
+        """
         self._rows = BytesIO()
         self.next_row = 1
+        self.widths = widths
+        self.freeze_header = freeze_header
+        self.auto_filter = auto_filter
+        self.last_column = 0
 
     def row(self, values: list[object], fills: range = range(0)) -> None:
         number = self.next_row
+        self.last_column = max(self.last_column, len(values))
         cells: list[str] = []
         for column, value in enumerate(values, 1):
             if value is None or value == "":
@@ -70,11 +85,39 @@ class Sheet:
         self._rows.write(row.encode("utf-8", errors="xmlcharrefreplace"))
         self.next_row += 1
 
+    def _head(self) -> bytes:
+        if not (self.widths or self.freeze_header):
+            return SHEET_XML_START
+        parts = [SHEET_XML_START.decode("utf-8").removesuffix("<sheetData>")]
+        if self.freeze_header:
+            parts.append(
+                '<sheetViews><sheetView workbookViewId="0">'
+                '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft"'
+                ' state="frozen"/>'
+                '<selection pane="bottomLeft" activeCell="A2" sqref="A2"/>'
+                "</sheetView></sheetViews>"
+            )
+        if self.widths:
+            columns = "".join(
+                f'<col min="{index}" max="{index}" width="{width:g}" customWidth="1"/>'
+                for index, width in enumerate(self.widths, 1)
+            )
+            parts.append(f"<cols>{columns}</cols>")
+        parts.append("<sheetData>")
+        return "".join(parts).encode("utf-8")
+
+    def _tail(self) -> bytes:
+        tail = "</sheetData>"
+        if self.auto_filter and self.last_column:
+            last = f"{_column(self.last_column)}{max(self.next_row - 1, 1)}"
+            tail += f'<autoFilter ref="A1:{last}"/>'
+        return f"{tail}</worksheet>".encode("utf-8")
+
     def write_to(self, archive: ZipFile, path: str) -> None:
         with archive.open(path, "w") as part, self._rows.getbuffer() as rows:
-            part.write(SHEET_XML_START)
+            part.write(self._head())
             part.write(rows)
-            part.write(b"</sheetData></worksheet>")
+            part.write(self._tail())
 
 
 def _write_xml(archive: ZipFile, path: str, element: ET.Element) -> None:
@@ -185,13 +228,23 @@ def _wbs(tasks: list[GanttWorkbookTask]) -> list[tuple[str, GanttWorkbookTask]]:
         parent = task.parent_task_id if task.parent_task_id in ids else None
         by_parent.setdefault(parent, []).append(task)
 
-    def visit(parent: int | None, prefix: str):
-        for index, task in enumerate(by_parent.get(parent, []), 1):
-            number = f"{prefix}{index}"
-            yield number, task
-            yield from visit(task.id, number + ".")
+    def numbered(parent: int | None, prefix: str):
+        # 後ろから積み、取り出すときに並び順へ戻す。
+        rows = enumerate(by_parent.get(parent, []), 1)
+        return [(f"{prefix}{index}", task) for index, task in rows][::-1]
 
-    return list(visit(None, ""))
+    # 親子の深さに上限がないため、再帰を使わない。
+    result: list[tuple[str, GanttWorkbookTask]] = []
+    stack = numbered(None, "")
+    while stack:
+        number, task = stack.pop()
+        result.append((number, task))
+        stack.extend(numbered(task.id, number + "."))
+    return result
+
+
+MAX_WORKBOOK_TASKS = 10_000
+MAX_WORKBOOK_CELLS = 500_000
 
 
 def generate_gantt_workbook(
@@ -207,7 +260,12 @@ def generate_gantt_workbook(
     tasks, edges, milestones = TaskService().get_gantt_workbook(
         db, project_id, task_ids
     )
+    if len(tasks) > MAX_WORKBOOK_TASKS:
+        raise BadRequestError(
+            "Excelへ出力できるタスクは10,000件までです。対象を絞ってください。"
+        )
     selected = {task.id: task for task in tasks}
+    filled = 0
     gantt, wbs, relations, holidays = (Sheet() for _ in range(4))
     date_columns = [request.start + timedelta(days=i) for i in range(span)]
     gantt.row(
@@ -264,6 +322,11 @@ def generate_gantt_workbook(
             fills = range(
                 7 + (first - request.start).days, 8 + (last - request.start).days
             )
+            filled += len(fills)
+            if filled > MAX_WORKBOOK_CELLS:
+                raise BadRequestError(
+                    "Excelの出力量が上限を超えます。表示期間を短くしてください。"
+                )
         gantt.row(
             [
                 number,

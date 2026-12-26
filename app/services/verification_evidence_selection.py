@@ -34,34 +34,7 @@ class EvidenceSelectionBuilder:
         if data.plan_version > plan.current_version:
             raise NotFoundError()
         revision = self.plans.revision(db, plan_id, data.plan_version)
-        rows = {
-            r["id"]: VerificationRow.model_validate(r)
-            for r in revision["checklist"]["rows"]
-        }
-        if not rows or any(str(e.row_id) not in rows for e in data.entries):
-            raise BadRequestError()
-        selected_rows = {str(e.row_id): rows[str(e.row_id)] for e in data.entries}
-        targets = {}
-        for row in selected_rows.values():
-            for target in row.targets:
-                previous = targets.get(target.item_id)
-                if previous and (
-                    previous.pattern_scope == "all_enabled"
-                    or target.pattern_scope == "all_enabled"
-                ):
-                    targets[target.item_id] = target.model_copy(
-                        update={"pattern_scope": "all_enabled", "pattern_ids": []}
-                    )
-                elif previous:
-                    targets[target.item_id] = target.model_copy(
-                        update={
-                            "pattern_ids": sorted(
-                                set(previous.pattern_ids + target.pattern_ids)
-                            )
-                        }
-                    )
-                else:
-                    targets[target.item_id] = target
+        rows, targets = _selected_targets(revision, data)
         pairs = (
             self.candidates.pairs(
                 db,
@@ -89,100 +62,9 @@ class EvidenceSelectionBuilder:
         executions = self.repository.executions(
             db, project_id, [e.execution_id for e in data.entries if e.execution_id]
         )
-        sources = {}
-        if executions:
-            material = self.candidates.material(db, pairs)
-            if material is None:
-                raise ArtifactReleaseTooLargeError()
-            material, _ = material
-            try:
-                for design_id in {p["design_id"] for p in pairs}:
-                    subset = SimpleNamespace(
-                        **{
-                            kind: [
-                                schema.model_validate(r["data"])
-                                for r in material
-                                if r["kind"] == kind and r["design_id"] == design_id
-                            ]
-                            for kind, schema in MATERIAL_SCHEMAS.items()
-                        }
-                    )
-                    sources.update(
-                        {
-                            (design_id, key): value
-                            for key, value in case_sources(
-                                cast(ts.TestDesignRead, subset)
-                            ).items()
-                        }
-                    )
-            except (ValidationError, KeyError, ValueError, TypeError):
-                raise BadRequestError() from None
+        sources = self._execution_sources(executions, db, pairs)
         files = self.repository.files(db, project_id, data)
-        entries = []
-        for e in data.entries:
-            row = rows[str(e.row_id)]
-            if e.kind != "not_applicable" and row.method != (
-                "test" if e.kind == "execution" else "manual"
-            ):
-                raise BadRequestError()
-            saved = e.model_dump(mode="json")
-            saved["row_description"] = row.description
-            saved["file_slots"] = [
-                f["slot"]
-                for f in files
-                if any(
-                    f["kind"] == selected.kind and f["id"] == str(selected.id)
-                    for selected in e.files
-                )
-            ]
-            if e.kind == "execution":
-                execution = executions[str(e.execution_id)]
-                pair = next(
-                    (
-                        p
-                        for p in pairs
-                        if (p["design_id"], p["source_key"])
-                        == (execution["design_id"], execution["source_key"])
-                    ),
-                    None,
-                )
-                if pair is None or not any(
-                    t.item_id == pair["item_id"]
-                    and (
-                        t.pattern_scope == "all_enabled"
-                        or pair["pattern_id"] in t.pattern_ids
-                    )
-                    for t in row.targets
-                ):
-                    raise BadRequestError()
-                current = sources.get((execution["design_id"], execution["source_key"]))
-                old = execution["source"]
-                comparable = (
-                    isinstance(old, dict)
-                    and isinstance(old.get("item"), dict)
-                    and isinstance(old.get("columns"), dict)
-                    and isinstance(old.get("values"), list)
-                    and "pattern" in old
-                    and current is not None
-                )
-                same = (
-                    comparable
-                    and isinstance(current, dict)
-                    and source_without_item_code(old)
-                    == source_without_item_code(current)
-                )
-                if e.use == "current_candidate" and (not pair["active"] or not same):
-                    raise ConflictError()
-                saved.update(
-                    execution=execution,
-                    comparison_at_submission="same"
-                    if same and pair["active"]
-                    else "changed",
-                    current_source_digest=digest(source_without_item_code(current))
-                    if current
-                    else None,
-                )
-            entries.append(saved)
+        entries = _evidence_entries(data, rows, files, executions, pairs, sources)
         snapshot = dict(
             plan_version=data.plan_version,
             subject_digest=plan.subject_digest,
@@ -256,3 +138,137 @@ class EvidenceSelectionBuilder:
                 for e in snapshot["entries"]
             ],
         )
+
+    def _execution_sources(self, executions, db, pairs):
+        """実行時の比較元を復元する。"""
+        sources = {}
+        if executions:
+            material = self.candidates.material(db, pairs)
+            if material is None:
+                raise ArtifactReleaseTooLargeError()
+            material, _ = material
+            try:
+                for design_id in {p["design_id"] for p in pairs}:
+                    subset = SimpleNamespace(
+                        **{
+                            kind: [
+                                schema.model_validate(r["data"])
+                                for r in material
+                                if r["kind"] == kind and r["design_id"] == design_id
+                            ]
+                            for kind, schema in MATERIAL_SCHEMAS.items()
+                        }
+                    )
+                    sources.update(
+                        {
+                            (design_id, key): value
+                            for key, value in case_sources(
+                                cast(ts.TestDesignRead, subset)
+                            ).items()
+                        }
+                    )
+            except (ValidationError, KeyError, ValueError, TypeError):
+                raise BadRequestError() from None
+        return sources
+
+
+def _selected_targets(revision, data):
+    """選択行と対象の整合性を確認する。"""
+    rows = {
+        r["id"]: VerificationRow.model_validate(r)
+        for r in revision["checklist"]["rows"]
+    }
+    if not rows or any(str(e.row_id) not in rows for e in data.entries):
+        raise BadRequestError()
+    selected_rows = {str(e.row_id): rows[str(e.row_id)] for e in data.entries}
+    targets = {}
+    for row in selected_rows.values():
+        for target in row.targets:
+            previous = targets.get(target.item_id)
+            if previous and (
+                previous.pattern_scope == "all_enabled"
+                or target.pattern_scope == "all_enabled"
+            ):
+                targets[target.item_id] = target.model_copy(
+                    update={"pattern_scope": "all_enabled", "pattern_ids": []}
+                )
+            elif previous:
+                targets[target.item_id] = target.model_copy(
+                    update={
+                        "pattern_ids": sorted(
+                            set(previous.pattern_ids + target.pattern_ids)
+                        )
+                    }
+                )
+            else:
+                targets[target.item_id] = target
+    return rows, targets
+
+
+def _evidence_entries(data, rows, files, executions, pairs, sources):
+    """根拠の種類と対象を照合して保存項目を作る。"""
+    entries = []
+    for e in data.entries:
+        row = rows[str(e.row_id)]
+        if e.kind != "not_applicable" and row.method != (
+            "test" if e.kind == "execution" else "manual"
+        ):
+            raise BadRequestError()
+        saved = e.model_dump(mode="json")
+        saved["row_description"] = row.description
+        saved["file_slots"] = [
+            f["slot"]
+            for f in files
+            if any(
+                f["kind"] == selected.kind and f["id"] == str(selected.id)
+                for selected in e.files
+            )
+        ]
+        if e.kind == "execution":
+            execution = executions[str(e.execution_id)]
+            pair = next(
+                (
+                    p
+                    for p in pairs
+                    if (p["design_id"], p["source_key"])
+                    == (execution["design_id"], execution["source_key"])
+                ),
+                None,
+            )
+            if pair is None or not any(
+                t.item_id == pair["item_id"]
+                and (
+                    t.pattern_scope == "all_enabled"
+                    or pair["pattern_id"] in t.pattern_ids
+                )
+                for t in row.targets
+            ):
+                raise BadRequestError()
+            current = sources.get((execution["design_id"], execution["source_key"]))
+            old = execution["source"]
+            comparable = (
+                isinstance(old, dict)
+                and isinstance(old.get("item"), dict)
+                and isinstance(old.get("columns"), dict)
+                and isinstance(old.get("values"), list)
+                and "pattern" in old
+                and current is not None
+            )
+            same = (
+                comparable
+                and isinstance(current, dict)
+                and source_without_item_code(old) == source_without_item_code(current)
+            )
+            if e.use == "current_candidate" and (not pair["active"] or not same):
+                raise ConflictError()
+            saved.update(
+                execution=execution,
+                comparison_at_submission="same"
+                if same and pair["active"]
+                else "changed",
+                current_source_digest=digest(source_without_item_code(current))
+                if current
+                else None,
+            )
+        entries.append(saved)
+    return entries

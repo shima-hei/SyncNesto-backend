@@ -2733,6 +2733,81 @@ def test_update_requirement_creates_revision(
     assert revisions[0].after_value["title"] == "After"
 
 
+def test_requirement_approval_fields_require_approve_permission(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_requirement_document: Callable[..., RequirementDocument],
+    create_test_requirement_open_issue: Callable[..., RequirementOpenIssue],
+) -> None:
+    """承認権限のない編集者は、作成・更新・昇格のどれでも承認済みにできない。"""
+    project = create_test_project(name="Project")
+    document = create_test_requirement_document(project=project)
+    issue = create_test_requirement_open_issue(
+        document=document, issue_code="ISSUE-001", title="未決"
+    )
+    member = create_test_user(email="member@example.com")
+    admin = create_test_user(email="admin@example.com")
+    assign_project_role(user=member, project=project, role_key="member")
+    assign_project_role(user=admin, project=project, role_key="project_admin")
+    approvals: list[dict] = [
+        {"status": "approved"},
+        {"approved_by": admin.id},
+        {"approved_at": "2026-12-01T00:00:00Z"},
+    ]
+    root = f"/projects/{project.id}/requirements"
+    creation = {
+        "document_id": document.id,
+        "requirement_type": "functional",
+        "title": "要件",
+    }
+
+    authorize_as(client, member)
+    created = client.post(root, json=creation)
+    assert created.status_code == 201
+    url = f"{root}/{created.json()['id']}"
+    for fields in approvals:
+        assert client.post(root, json=creation | fields).status_code == 403
+        assert client.patch(url, json={"version": 1} | fields).status_code == 403
+    promote = f"/projects/{project.id}/open-issues/{issue.id}/promote-to-requirement"
+    response = client.post(promote, json={"version": 1, "status": "approved"})
+    assert response.status_code == 403
+    assert client.get(url).json()["status"] == "draft"
+
+    authorize_as(client, admin)
+    approval = {
+        "status": "approved",
+        "approved_by": admin.id,
+        "approved_at": "2026-12-01T01:02:03Z",
+    }
+    approved = client.patch(url, json={"version": 1} | approval)
+    assert approved.status_code == 200
+
+    # 編集画面は未変更の項目も送り、承認日時は秒を落とす。本文の編集は止めない。
+    authorize_as(client, member)
+    echoed = approval | {"approved_at": "2026-12-01T01:02"}
+    edited = client.patch(url, json={"version": 2, "title": "改題"} | echoed)
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["title"] == "改題"
+    assert edited.json()["approved_at"] == approved.json()["approved_at"]
+    assert (
+        client.patch(url, json={"version": 3, "approved_by": member.id}).status_code
+        == 403
+    )
+    withdrawn = client.patch(
+        url,
+        json={
+            "version": 3,
+            "status": "draft",
+            "approved_by": None,
+            "approved_at": None,
+        },
+    )
+    assert withdrawn.status_code == 200
+    assert withdrawn.json()["approved_by"] is None
+
+
 def test_update_requirement_rejects_viewer(
     client: TestClient,
     create_test_user: Callable[..., User],
@@ -2958,6 +3033,63 @@ def test_requirement_link_create_list_delete_allows_member(
     assert update_response.json()["status"] == "verified"
     assert delete_response.status_code == 204
     assert db.get(RequirementLink, link_id) is None
+
+
+def test_requirement_link_accepts_only_web_urls(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_requirement_document: Callable[..., RequirementDocument],
+    db: Session,
+) -> None:
+    """新しい値はhttp(s)に限り、制限前の値は変更しなければ残せる。"""
+    user = create_test_user(email="member@example.com")
+    project = create_test_project(name="Project")
+    document = create_test_requirement_document(project=project)
+    assign_project_role(user=user, project=project, role_key="member")
+    requirement = Requirement(
+        document_id=document.id,
+        requirement_code="REQ-001",
+        requirement_type="functional",
+        title="Login",
+    )
+    db.add(requirement)
+    db.flush()
+    old = RequirementLink(
+        requirement_id=requirement.id,
+        linked_type="document",
+        linked_id="設計書",
+        linked_url="社内共有フォルダ",
+        status="completed",
+    )
+    db.add(old)
+    db.commit()
+    authorize_as(client, user)
+    base = f"/projects/{project.id}/requirements/{requirement.id}/links"
+    body = {"linked_type": "document", "linked_id": "設計書", "status": "completed"}
+    for url in (
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "//example.com",
+        "/projects/1",
+        "https://",
+        "https://user:pass@example.com",
+        "https://example.com/a b",
+        "https://[bad",
+    ):
+        assert client.post(base, json={**body, "linked_url": url}).status_code == 400
+        changed = client.patch(f"{base}/{old.id}", json={"linked_url": url})
+        assert changed.status_code == 400, url
+    for url in (None, "", "http://example.com", "HTTPS://example.com/設計?a=1#b"):
+        assert client.post(base, json={**body, "linked_url": url}).status_code == 201
+    kept = client.patch(
+        f"{base}/{old.id}",
+        json={"linked_url": "社内共有フォルダ", "status": "verified"},
+    )
+    assert kept.status_code == 200
+    assert kept.json()["linked_url"] == "社内共有フォルダ"
+    assert client.patch(f"{base}/{old.id}", json={"status": "x"}).status_code == 200
 
 
 def test_requirement_relation_create_list_delete_allows_member(

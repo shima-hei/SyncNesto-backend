@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import DuplicateResourceError, NotFoundError
+from app.core.exceptions import ConflictError, DuplicateResourceError, NotFoundError
 from app.models.notification import NotificationTargetType
 from app.models.requirement import (
     Requirement,
@@ -35,11 +35,13 @@ from app.services.conflict import (
     raise_if_version_conflict,
 )
 from app.services.notification import NotificationService
+from app.services.project_user import ensure_project_users
 from app.services.requirement_change_log import (
     RequirementChangeLogAction,
     RequirementChangeLogService,
     RequirementChangeLogTargetType,
 )
+from app.services.requirement_item import ensure_requirement_approval_allowed
 
 AUTO_OPEN_ISSUE_CODE_PREFIX = "ISSUE"
 AUTO_OPEN_ISSUE_CODE_RETRY_LIMIT = 5
@@ -138,6 +140,7 @@ class RequirementOpenIssueService:
                 document_id=issue_in.document_id,
                 requirement_id=issue_in.related_requirement_id,
             )
+        ensure_project_users(db, project_id, issue_in, ("assignee_id",))
         requested_issue_code = self._normalize_issue_code(issue_in.issue_code)
         if requested_issue_code and self.repository.get_by_document_issue_code(
             db,
@@ -274,6 +277,7 @@ class RequirementOpenIssueService:
         """未決事項を更新する。"""
         issue = self.get_open_issue(db, project_id=project_id, issue_id=issue_id)
         db.refresh(issue, with_for_update=True)
+        self._reject_migrated(db, issue)
         raise_if_version_conflict(
             current_version=issue.version,
             requested_version=issue_in.version,
@@ -292,6 +296,7 @@ class RequirementOpenIssueService:
                 requirement_id=issue_in.related_requirement_id,
             )
 
+        ensure_project_users(db, project_id, issue_in, ("assignee_id",), current=issue)
         before_value = self._build_issue_snapshot(issue)
         previous_assignee_id = issue.assignee_id
         try:
@@ -344,6 +349,7 @@ class RequirementOpenIssueService:
     ) -> None:
         """未決事項を論理削除する。"""
         issue = self.get_open_issue(db, project_id=project_id, issue_id=issue_id)
+        self._reject_migrated(db, issue)
         before_value = self._build_issue_snapshot(issue)
         deleted_issue = self.repository.soft_delete(
             db,
@@ -368,9 +374,11 @@ class RequirementOpenIssueService:
         issue_id: int,
         promote_in: RequirementOpenIssuePromoteCreate,
         actor_id: int | None = None,
+        can_approve: bool = False,
     ) -> Requirement:
         """未決事項を要件へ昇格する。"""
         issue = self.get_open_issue(db, project_id=project_id, issue_id=issue_id)
+        self._reject_migrated(db, issue)
         raise_if_version_conflict(
             current_version=issue.version,
             requested_version=promote_in.version,
@@ -385,6 +393,8 @@ class RequirementOpenIssueService:
                 document_id=issue.document_id,
                 section_id=promote_in.section_id,
             )
+        if promote_in.owner_id != issue.assignee_id:
+            ensure_project_users(db, project_id, promote_in, ("owner_id",))
         for attempt in range(AUTO_PROMOTED_REQUIREMENT_CODE_RETRY_LIMIT):
             requirement_in = RequirementCreate(
                 document_id=issue.document_id,
@@ -404,6 +414,7 @@ class RequirementOpenIssueService:
                 source=promote_in.source or issue.issue_code,
                 owner_id=promote_in.owner_id or issue.assignee_id,
             )
+            ensure_requirement_approval_allowed(requirement_in, can_approve=can_approve)
             try:
                 requirement = self.requirement_repository.create(
                     db,
@@ -460,6 +471,15 @@ class RequirementOpenIssueService:
             changed_by=actor_id,
         )
         return requirement
+
+    def migrated_qa_item(self, db: Session, issue: RequirementOpenIssue):
+        """移行先のQ&A（削除済みを含む）。移行していなければNone（OI-002）。"""
+        return self.repository.migrated_qa_items(db, [issue.id]).get(issue.id)
+
+    def _reject_migrated(self, db: Session, issue: RequirementOpenIssue) -> None:
+        """移行済みの未決事項は過去の記録として読み取り専用にする（OI-002）。"""
+        if self.migrated_qa_item(db, issue) is not None:
+            raise ConflictError(error_messages.REQUIREMENT_OPEN_ISSUE_MIGRATED)
 
     def _normalize_issue_code(self, issue_code: str | None) -> str | None:
         """リクエスト由来の未決事項IDを正規化する。

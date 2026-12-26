@@ -16,6 +16,8 @@ from app.services.trash import TrashService
 
 logger = logging.getLogger(__name__)
 CLEANUP_LOCK = 731892605
+# 失敗した項目の代わりに、1回の実行で追加して試す候補の上限。
+FAILURE_RESERVE = 100
 
 
 class DeletedDataCleanupService:
@@ -65,14 +67,16 @@ class DeletedDataCleanupService:
                 db.info["tenant_id"] = tenant_id
                 candidates.extend(
                     {**target, "tenant_id": tenant_id}
-                    for target in service.due(db, tenant_id, limit + 1, now)
+                    for target in service.due(
+                        db, tenant_id, limit + FAILURE_RESERVE + 1, now
+                    )
                 )
         candidates.sort(
             key=lambda t: (t["deleted_at"], t["tenant_id"], t["kind"], t["id"])
         )
-        result.has_more = result.has_more or len(candidates) > limit
+        found = len(candidates)
+        reserve = iter(candidates[limit : limit + FAILURE_RESERVE])
         candidates = candidates[:limit]
-        result.candidate_count = len(candidates)
         counts: dict[int, dict[str, int]] = defaultdict(
             lambda: {"count": 0, "purged_count": 0, "failed_count": 0}
         )
@@ -123,6 +127,12 @@ class DeletedDataCleanupService:
                         target["kind"],
                         target["id"],
                     )
+                    # 失敗し続ける古い項目に枠を占有させず、次の候補へ進む。
+                    if replacement := next(reserve, None):
+                        candidates.append(replacement)
+                        counts[replacement["tenant_id"]]["count"] += 1
+        result.candidate_count = len(candidates)
+        result.has_more = result.has_more or found > len(candidates)
         for tenant_id, totals in counts.items():
             with session_local() as db:
                 db.info["tenant_id"] = tenant_id

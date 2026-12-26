@@ -28,7 +28,9 @@ from app.models.project import ProjectMember
 from app.models.session import UserSession
 from app.models.tenant import TenantMember
 from app.models.user import User
+from app.schemas.guest_invitation import InvitationRegister
 from app.services.email import EmailService
+from app.services.guest_invitation import input_digest
 from tests.helpers.auth import authorize_as
 from tests.routers.test_artifact_releases import context as context  # noqa: F401
 from tests.routers.test_mfa import enroll_totp
@@ -175,6 +177,8 @@ def test_register_login_accept_without_automatic_grants(
         )
     )
     assert part and part.generation == 1 and part.created_by == person.id
+    # 社内が共有相手を選ぶ表示は、本人の氏名でなく招待時の呼び名にする。
+    assert part.display_label == creation["display_label"] != person.name
     assert db.scalar(select(func.count()).select_from(ArtifactPublicationGrant)) == 0
     assert (
         db.scalar(
@@ -812,3 +816,82 @@ def test_expired_confirmation_does_not_allow_registration(
         ).status_code
         == 404
     )
+
+
+def test_revoked_guest_cannot_return_with_remaining_invitation(
+    client, db, context, create_test_user, invitation_settings
+):
+    """参加の失効は、参加中に届いていた別の招待も取り消す。"""
+    person = guest(db, create_test_user)
+    admin = db.get(User, client.get("/auth/me").json()["id"])
+    first, first_token, _ = create(client, context, invitation_settings)
+    inspect(client, first, first_token)
+    authorize_recipient(client, person)
+    accept = f"/guest-invitations/{first['id']}/accept"
+    assert client.post(accept, json=command(first), headers=ORIGIN).status_code == 200
+
+    client.cookies.clear()
+    authorize_as(client, admin)
+    second, second_token, _ = create(client, context, invitation_settings)
+    inspect(client, second, second_token)
+    part = db.scalar(
+        select(ProjectGuestParticipation).where(
+            ProjectGuestParticipation.user_id == person.id
+        )
+    )
+    url = f"/projects/{context['project'].id}/guest-participations/{part.id}/revoke"
+    body = {"version": part.version, "request_id": str(uuid4()), "reason": "担当終了"}
+    revoked = client.post(url, json=body)
+    assert revoked.status_code == 200, revoked.text
+    assert client.post(url, json=body).json() == revoked.json()
+
+    authorize_recipient(client, person)
+    accept = f"/guest-invitations/{second['id']}/accept"
+    assert client.post(accept, json=command(second), headers=ORIGIN).status_code == 409
+    row = db.execute(
+        select(ProjectGuestInvitation.__table__).where(
+            ProjectGuestInvitation.id == second["id"]
+        )
+    ).one()
+    assert (row.status, row.version) == ("revoked", second["version"] + 1)
+    event = db.scalar(
+        select(ProjectGuestInvitationEvent).where(
+            ProjectGuestInvitationEvent.invitation_id == row.id,
+            ProjectGuestInvitationEvent.kind == "revoked",
+        )
+    )
+    assert (event.actor_id, event.reason) == (admin.id, "担当終了")
+
+
+def test_registration_password_is_checked_only_against_stored_hash(
+    client, context, invitation_settings
+):
+    """記録用の値にパスワードを含めず、同じ要求IDの別パスワードは拒否する。"""
+    row, token, _ = create(client, context, invitation_settings)
+    client.cookies.clear()
+    info, _ = inspect(client, row, token)
+    path = f"/guest-invitations/{row['id']}/register"
+    data = command(info, name="お客様", password="dummy-register-password-123")
+    first = client.post(path, json=data, headers=ORIGIN)
+    assert first.status_code == 200, first.text
+    other = data | {"password": "dummy-register-password-456"}
+    digests = [
+        input_digest("registered", InvitationRegister.model_validate(value))
+        for value in (data, other)
+    ]
+    assert digests[0] == digests[1]
+    assert client.post(path, json=other, headers=ORIGIN).status_code == 409
+    assert client.post(path, json=data, headers=ORIGIN).json() == first.json()
+
+
+def test_names_in_invitation_mail_cannot_pose_as_links(
+    client, db, context, invitation_settings
+):
+    """招待元が付けた名称は、本物のリンクより後ろに短い1行で載せる。"""
+    context["project"].name = "至急\nhttps://evil.example/login 」" + "あ" * 80
+    db.commit()
+    create(client, context, invitation_settings)
+    text = invitation_settings[-1].text
+    assert "https://evil" not in text and "あ" * 60 not in text
+    assert text.index("#token=") < text.index("evil.example")
+    assert "プロジェクト: 「至急 https evil.example/login )" in text

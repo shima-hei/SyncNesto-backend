@@ -1,11 +1,15 @@
 """Middlewareのテスト。"""
 
 import logging
+from uuid import UUID
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
+from app.core.logging import user_agent_context
+from app.core.middleware import register_middleware
 
 pytestmark = pytest.mark.no_db
 
@@ -60,3 +64,23 @@ def test_request_logging_middleware_warns_slow_request(
     assert log_record.levelno == logging.WARNING
     assert log_record.is_slow is True
     assert log_record.status_code == 200
+
+
+@pytest.mark.parametrize("supplied", ["x" * 101, "id with space", "", "ＩＤ".encode()])
+def test_unusable_request_id_is_replaced(client: TestClient, supplied) -> None:
+    """監査ログへ保存できない値は使わず、サーバーが番号を発行する。"""
+    issued = client.get("/", headers={"X-Request-ID": supplied}).headers["X-Request-ID"]
+    assert str(UUID(issued)) == issued
+
+
+def test_request_metadata_fits_audit_columns() -> None:
+    """長いUser-Agentは列の上限で切り、記録自体は失敗させない。"""
+    app = FastAPI()
+
+    @app.get("/probe")
+    def probe() -> dict[str, int]:
+        return {"length": len(user_agent_context.get() or "")}
+
+    register_middleware(app)
+    response = TestClient(app).get("/probe", headers={"User-Agent": "a" * 5000})
+    assert response.json() == {"length": 1000}

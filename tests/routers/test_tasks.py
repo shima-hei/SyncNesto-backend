@@ -5,7 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from threading import Barrier
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.db.session import session_local
@@ -820,6 +822,67 @@ def test_task_comments_lifecycle(
     assert client.get(f"/tasks/{task.id}/comments").json() == []
 
 
+def test_task_comment_edit_and_delete_are_limited_to_author(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    """他人の発言は編集できず、削除は投稿者と案件の管理者に限る。"""
+    project = create_test_project(project_code="AUTHOR", name="Author")
+    task = create_test_task(project=project, task_code="TASK-AUTHOR")
+    users = {}
+    for name, role in (
+        ("author", "member"),
+        ("other", "manager"),
+        ("admin", "project_admin"),
+    ):
+        users[name] = create_test_user(email=f"{name}@example.com", name=name)
+        assign_project_role(user=users[name], project=project, role_key=role)
+    authorize_as(client, users["author"])
+    comment = client.post(
+        f"/tasks/{task.id}/comments", json={"body": "元の発言"}
+    ).json()
+    url = f"/task-comments/{comment['id']}"
+
+    for name in ("other", "admin"):
+        authorize_as(client, users[name])
+        response = client.patch(url, json={"version": 1, "body": "書き換え"})
+        assert response.status_code == 403
+    authorize_as(client, users["other"])
+    assert client.delete(url).status_code == 403
+    # 解決の操作は、これまでどおりコメント権限だけで行える。
+    assert client.post(f"{url}/resolve", json={"version": 1}).status_code == 200
+    listed = client.get(f"/tasks/{task.id}/comments").json()
+    assert [row["body"] for row in listed] == ["元の発言"]
+
+    authorize_as(client, users["admin"])
+    assert client.delete(url).status_code == 204
+
+
+def test_task_update_rejects_null_tags(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    """tagsのnullを保存せず、案件のタスク一覧を読める状態に保つ。"""
+    user = create_test_user(email="tags@example.com")
+    project = create_test_project(project_code="TAGS", name="Tags")
+    task = create_test_task(project=project, task_code="TASK-TAGS")
+    assign_project_role(user=user, project=project, role_key="member")
+    authorize_as(client, user)
+
+    response = client.patch(f"/tasks/{task.id}", json={"version": 1, "tags": None})
+    assert response.status_code == 400
+    assert client.get(f"/projects/{project.id}/tasks").status_code == 200
+    response = client.patch(f"/tasks/{task.id}", json={"version": 1, "tags": []})
+    assert response.status_code == 200
+    assert response.json()["tags"] == []
+
+
 def test_task_change_logs_include_comment_logs(
     client: TestClient,
     create_test_user: Callable[..., User],
@@ -1415,3 +1478,35 @@ def test_requirement_tasks_return_relation_id(
     requirement_summary = response.json()[0]["requirements"][0]
     assert requirement_summary["id"] == requirement.id
     assert requirement_summary["relation_id"] > 0
+
+
+@pytest.mark.parametrize("field", ["assignee_id", "reporter_id"])
+def test_people_outside_project_cannot_be_newly_selected(
+    client, db, create_test_user, create_test_project, assign_project_role, field
+):
+    """案件外の人は新しく選べず、選択済みの人が残るタスクは編集を続けられる。"""
+    member = create_test_user(email="task-member@example.com")
+    outsider = create_test_user(email="task-outsider@example.com", name="案件外の人")
+    project = create_test_project()
+    assign_project_role(user=member, project=project, role_key="member")
+    authorize_as(client, member)
+    url = f"/projects/{project.id}/tasks"
+    created = client.post(url, json={"title": "作業", field: member.id})
+    assert created.status_code == 201, created.text
+    task = created.json()
+    path = f"/tasks/{task['id']}"
+
+    rejected = [
+        client.post(url, json={"title": "作業", field: outsider.id}),
+        client.patch(path, json={"version": task["version"], field: outsider.id}),
+    ]
+    assert [response.status_code for response in rejected] == [400, 400]
+    assert "案件外の人" not in client.get(path + "/change-logs").text
+
+    db.execute(update(Task).where(Task.id == task["id"]).values({field: outsider.id}))
+    db.commit()
+    kept = client.patch(
+        path,
+        json={"version": task["version"], "title": "変更後", field: outsider.id},
+    )
+    assert kept.status_code == 200, kept.text

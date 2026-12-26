@@ -2,18 +2,22 @@
 
 from collections import defaultdict
 from datetime import UTC, date, datetime
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from app.models.user import User, UserType
 from app.repositories.home import HomeRepository
+from app.repositories.home_due import due_counts
 from app.repositories.home_requirement_work import (
     HomeRequirementWorkRepository,
     ProjectAccess,
 )
 from app.schemas.home import (
+    HomeDueCounts,
     HomeProjectsRead,
+    HomeQaTodoRead,
     HomeRequirementWorkItem,
     HomeRequirementWorkRead,
     HomeTasksRead,
@@ -51,11 +55,17 @@ class HomeService:
     ) -> HomeTasksRead:
         """今日の作業だけを返し、通知や案件の取得とは独立させる。"""
         today = home_today(timezone)
-        summary, items = self.repository.work(
+        summary, due_counts, items = self.repository.work(
             db, user.id, self.permissions(db, user), today, limit
         )
         return HomeTasksRead.model_validate(
-            dict(today=today, timezone=timezone, summary=summary, items=items)
+            dict(
+                today=today,
+                timezone=timezone,
+                summary=summary,
+                due_counts=due_counts,
+                items=items,
+            )
         )
 
     def projects(
@@ -70,12 +80,52 @@ class HomeService:
             dict(today=today, timezone=timezone, total=total, items=items)
         )
 
+    def qa_todo(
+        self,
+        db: Session,
+        user: User,
+        timezone: str,
+        limit: int,
+        kind: Literal["todo", "qa"] | None = None,
+        todo_within_days: int = 0,
+    ) -> HomeQaTodoRead:
+        """本人のToDo・Q&Aを返す。タスクのセクションとは取得失敗を分ける。
+
+        ゲスト種別のユーザーにはToDoと社内限定のQ&Aを返さない（Q-03）。
+        """
+        today = home_today(timezone)
+        summary, due_counts, items = self.repository.qa_todo(
+            db,
+            user.id,
+            today,
+            limit,
+            guest=user.user_type == UserType.GUEST,
+            kind=kind,
+            todo_within_days=todo_within_days,
+        )
+        return HomeQaTodoRead.model_validate(
+            dict(
+                today=today,
+                timezone=timezone,
+                summary=summary,
+                due_counts=due_counts,
+                items=items,
+            )
+        )
+
     def requirement_work(
-        self, db: Session, user: User, page: int, page_size: int
+        self, db: Session, user: User, timezone: str, page: int, page_size: int
     ) -> HomeRequirementWorkRead:
         """アクティブな組織の、本人の依頼・修正指摘だけを返す。"""
+        today = home_today(timezone)
         result = HomeRequirementWorkRead(
-            total=0, items=[], page=page, page_size=page_size
+            today=today,
+            timezone=timezone,
+            due_counts=HomeDueCounts.model_validate(due_counts({}, today)),
+            total=0,
+            items=[],
+            page=page,
+            page_size=page_size,
         )
         tenant_id = db.info.get("tenant_id")
         if (
@@ -111,8 +161,11 @@ class HomeService:
                 and permits("requirement:update"),
             )
             projects[access].append(project_id)
-        total, rows = self.requirements.work(db, user.id, projects, page, page_size)
+        total, counts, rows = self.requirements.work(
+            db, user.id, projects, today, page, page_size
+        )
         result.total = total
+        result.due_counts = HomeDueCounts.model_validate(counts)
         for row in rows:
             prefix = "A" if row.kind == "formal_approval" else "R"
             result.items.append(

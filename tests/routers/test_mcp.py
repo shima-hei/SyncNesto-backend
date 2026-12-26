@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -11,7 +12,7 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
-from app.models.mcp import McpConnection, McpCredential
+from app.models.mcp import McpAuthorizationRequest, McpConnection, McpCredential
 from app.models.task import Task
 from tests.helpers.auth import authorize_as
 
@@ -1122,7 +1123,14 @@ def test_execution_only_role_cannot_connect_even_with_mcp_permission(
 
 @pytest.mark.parametrize(
     "change",
-    ["disabled", "password", "tenant_removed", "tenant_disabled", "project_removed"],
+    [
+        "disabled",
+        "deleted",
+        "password",
+        "tenant_removed",
+        "tenant_disabled",
+        "project_removed",
+    ],
 )
 def test_identity_and_membership_changes_take_effect_next_call(
     client, db, context, change
@@ -1137,6 +1145,8 @@ def test_identity_and_membership_changes_take_effect_next_call(
     headers = api_headers(direct, tokens["access_token"])
     if change == "disabled":
         user.is_active = False
+    elif change == "deleted":
+        user.deleted_at = datetime.now(UTC)
     elif change == "password":
         user.hashed_password = "changed-password-hash"
     elif change == "tenant_removed":
@@ -1155,7 +1165,7 @@ def test_identity_and_membership_changes_take_effect_next_call(
         direct.get("/integrations/mcp/catalog", headers=headers).status_code
         == expected_status
     )
-    if change in {"tenant_removed", "tenant_disabled"}:
+    if change in {"deleted", "tenant_removed", "tenant_disabled"}:
         response = direct.post(
             "/oauth/token",
             data={
@@ -1219,14 +1229,12 @@ def test_operation_lock_survives_inner_rollback(test_database):
     """内部Repositoryのリトライがsavepointを戻しても再送ロックを失わない。"""
     from sqlalchemy import text
 
-    from app.db.mcp import get_mcp_db
+    from app.db.mcp import mcp_session
     from app.db.session import engine
     from app.repositories.mcp import McpRepository
 
     connection_id, key = uuid4(), uuid4().hex
-    generator = get_mcp_db()
-    session = next(generator)
-    try:
+    with mcp_session() as session:
         McpRepository().lock_operation(session, connection_id, key)
         session.execute(text("SELECT 1"))
         session.rollback()
@@ -1239,8 +1247,19 @@ def test_operation_lock_survives_inner_rollback(test_database):
                 )
                 is False
             )
-    finally:
-        generator.close()
+
+
+def test_invalid_api_credential_does_not_use_database(context, client, monkeypatch):
+    """署名が正しくない資格情報では、DB接続を割り当てない。"""
+    monkeypatch.setattr(
+        "app.services.mcp_auth.mcp_session", lambda: pytest.fail("DBへ接続した")
+    )
+    direct = TestClient(client.app)
+    response = direct.get(
+        "/integrations/mcp/catalog", headers={"Authorization": "Bearer invalid.jwt.x"}
+    )
+    assert response.status_code == 401
+    assert response.json()["error"] == "invalid_token"
 
 
 def test_cross_tenant_consent_and_targets_are_rejected(
@@ -1349,3 +1368,20 @@ def test_demo_account_cannot_authorize_mcp(client, context, demo_settings, monke
     )
     assert client.get("/integrations/mcp/connections").status_code == 403
     assert client.get("/integrations/mcp/availability").status_code == 403
+
+
+def test_abandoned_authorization_requests_are_removed(client, db, context):
+    """同意されずに期限を過ぎた要求だけを、次の開始時に片付ける。"""
+    begin(client)
+    begin(client)
+    old, recent = db.scalars(
+        select(McpAuthorizationRequest).order_by(McpAuthorizationRequest.expires_at)
+    ).all()
+    kept, removed = recent.id, old.id
+    old.expires_at = datetime.now(UTC) - timedelta(hours=2)
+    db.commit()
+    begin(client)
+    db.expire_all()
+    remaining = set(db.scalars(select(McpAuthorizationRequest.id)))
+    assert kept in remaining and removed not in remaining
+    assert len(remaining) == 2

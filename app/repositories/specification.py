@@ -2,9 +2,11 @@
 
 from uuid import UUID
 
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import Select, String, Text, cast, func, or_, select
 from sqlalchemy.orm import Session, defer, load_only
 
+from app.core.exceptions import BadRequestError
+from app.db.like import escape_like
 from app.models.design_workspace import (
     DesignCollection,
     DesignMembership,
@@ -23,6 +25,7 @@ from app.models.task import Task
 from app.models.test_design import TestDesign, TestItem
 from app.schemas.specification import SpecificationRead
 
+MAX_CONTENT_LOAD_BYTES = 50_000_000
 TARGETS = {
     "requirement": (
         Requirement,
@@ -58,6 +61,19 @@ SUMMARY_COLUMNS = (
     Specification.version,
     Specification.updated_at,
 )
+
+
+def check_content_load(db: Session, identifiers: Select[tuple[int]]) -> None:
+    """本文をまとめて読み込む前に、合計の大きさをDB側で確認する。"""
+    total = db.scalar(
+        select(func.sum(func.octet_length(cast(Specification.content, Text)))).where(
+            Specification.id.in_(identifiers)
+        )
+    )
+    if (total or 0) > MAX_CONTENT_LOAD_BYTES:
+        raise BadRequestError(
+            "対象の設計が大きすぎます。モデルや仕様セットを分けて操作してください"
+        )
 
 
 def pending_screen_api_counts(
@@ -119,7 +135,7 @@ class SpecificationRepository:
         if kind:
             query = query.where(Specification.kind == kind)
         if q:
-            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            escaped = escape_like(q)
             query = query.where(
                 or_(
                     Specification.title.ilike(f"%{escaped}%", escape="\\"),
@@ -473,7 +489,7 @@ class SpecificationRepository:
         if kind == "specification" and artifact_kind:
             query = query.where(Specification.kind == artifact_kind)
         if q:
-            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            escaped = escape_like(q)
             query = query.where(
                 or_(
                     title.ilike(f"%{escaped}%", escape="\\"),

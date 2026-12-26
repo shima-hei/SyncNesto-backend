@@ -1,5 +1,9 @@
 """ユーザー関連レスポンスのPresenterを定義するモジュール。"""
 
+from collections.abc import Iterable
+
+from sqlalchemy.orm import Session
+
 from app.core.config import settings
 from app.models.rbac import Role
 from app.models.user import User, UserType
@@ -12,6 +16,15 @@ from app.schemas.user import (
     UserSummary,
 )
 from app.services.storage import StorageService
+
+
+def build_avatar_storage(db: Session, users: Iterable[User]) -> StorageService | None:
+    """独自画像の利用者がいる場合だけ、署名付きURLの発行に使う保存先を用意する。"""
+    if any(
+        user.avatar_key not in (None, settings.default_avatar_key) for user in users
+    ):
+        return StorageService().for_session(db)
+    return None
 
 
 def build_comment_author_avatar_url(

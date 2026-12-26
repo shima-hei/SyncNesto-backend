@@ -3,8 +3,10 @@
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import event, select
 
 from app.core.config import settings
+from app.models.audit_log import AuditLog
 from app.routers import test_collaboration as collaboration_router
 from app.services.storage import StorageService
 from tests.fakes.storage import MemoryS3Client
@@ -329,7 +331,156 @@ def test_comment_anchor_reply_conflict_and_deleted_target(
     assert len(client.get(comment_url + f"/{comment['id']}/changes").json()) == 2
 
 
-def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
+def test_comment_activity_merges_changes_and_redacts_deleted_text(
+    client, context, create_test_user, assign_project_role
+):
+    """複数人・返信の変更を統合し、投稿の重複と削除本文の再掲を防ぐ。"""
+    author, project, url, _, _ = context
+    comments = url + "/comments"
+    first = client.post(
+        comments, json={"target_type": "design", "body": "修正前"}
+    ).json()
+    second = client.post(
+        comments,
+        json={
+            "target_type": "design",
+            "body": "返信前",
+            "parent_comment_id": first["id"],
+        },
+    ).json()
+    third = client.post(
+        comments, json={"target_type": "design", "body": "未変更"}
+    ).json()
+    ids = [first["id"], second["id"], third["id"], first["id"]]
+    first_url = f"{comments}/{first['id']}"
+    second_url = f"{comments}/{second['id']}"
+    assert (
+        client.patch(first_url, json={"version": 1, "body": "あ" * 160}).status_code
+        == 200
+    )
+    assert (
+        client.patch(second_url, json={"version": 1, "body": "返信後"}).status_code
+        == 200
+    )
+    member = create_test_user(email="activity-member@example.com", name="解決者")
+    assign_project_role(user=member, project=project, role_key="member")
+    authorize_as(client, member)
+    assert (
+        client.patch(first_url, json={"version": 2, "is_resolved": True}).status_code
+        == 200
+    )
+    assert (
+        client.patch(first_url, json={"version": 3, "is_resolved": False}).status_code
+        == 200
+    )
+    authorize_as(client, author)
+    assert client.delete(second_url, params={"version": 2}).status_code == 200
+    assert (
+        client.patch(first_url, json={"version": 4, "body": "長" * 161}).status_code
+        == 200
+    )
+    viewer = create_test_user(email="activity-reader@example.com")
+    assign_project_role(user=viewer, project=project, role_key="viewer")
+    authorize_as(client, viewer)
+    current = client.get(comments).json()
+    response = client.get(url + "/comment-activity", params={"comment_ids": ids})
+    assert response.status_code == 200, response.text
+    rows = response.json()
+    assert [row["action"] for row in rows] == [
+        "updated",
+        "deleted",
+        "reopened",
+        "resolved",
+        "updated",
+        "updated",
+    ]
+    assert [row["current_comment_version"] for row in rows] == [5, 3, 5, 5, 3, 5]
+    assert rows[2]["actor_name"] == rows[3]["actor_name"] == member.name
+    assert (rows[2]["previous_resolved"], rows[2]["next_resolved"]) == (True, False)
+    assert (rows[3]["previous_resolved"], rows[3]["next_resolved"]) == (False, True)
+    assert rows[-1]["previous_body"] == "修正前"
+    assert rows[-1]["next_body"] == "あ" * 160
+    assert all(
+        row["previous_body"] is None and row["next_body"] is None for row in rows[:-1]
+    )
+    assert "返信前" not in response.text and "返信後" not in response.text
+    assert client.get(comments).json() == current
+    detail = client.get(first_url + "/changes").json()
+    assert detail[-1]["id"] == rows[0]["id"]
+    assert detail[-1]["new_value"]["body"] == "長" * 161
+
+
+def test_comment_activity_rejects_foreign_ids_and_bounds_requests(
+    client, context, create_test_user, create_test_project, assign_project_role
+):
+    """同じ案件の別設計、別案件と未参加者を区別し、部分的に返さない。"""
+    author, project, url, _, _ = context
+    path = url + "/comment-activity"
+    root, design_id = url.rsplit("/", 1)
+    other = client.post(root, json={"name": "もう1冊"}).json()
+    body = {"target_type": "design", "body": "本文"}
+    local = client.post(url + "/comments", json=body).json()["id"]
+    foreign = client.post(f"{root}/{other['id']}/comments", json=body).json()["id"]
+    params = {"comment_ids": [local]}
+    for ids in ([], [0], [2**31], [local] * 51):
+        assert client.get(path, params={"comment_ids": ids}).status_code == 422
+    unchanged = client.get(path, params={"comment_ids": [local] * 50})
+    assert unchanged.status_code == 200 and unchanged.json() == []
+    assert client.get(path, params={"comment_ids": [local, foreign]}).status_code == 404
+    another = create_test_project(project_code="OTHERLOG", name="別案件")
+    assign_project_role(user=author, project=another, role_key="project_admin")
+    assert (
+        client.get(
+            f"/projects/{another.id}/test-designs/{design_id}/comment-activity",
+            params=params,
+        ).status_code
+        == 404
+    )
+    outsider = create_test_user(email="outside-activity@example.com")
+    authorize_as(client, outsider)
+    assert client.get(path, params=params).status_code == 403
+
+
+def test_execution_records_locked_design_version_and_keeps_snapshot(client, context):
+    """ケース版や入力値を設計書版に流用せず、改訂後も当時の履歴を維持する。"""
+    _, _, url, _, payload = context
+    design = client.get(url).json()
+    case = client.get(url + "/cases").json()[0]
+    case_url = url + f"/cases/{case['id']}"
+    history_url = case_url + "/executions"
+    result = client.patch(
+        case_url,
+        json={
+            "version": case["version"],
+            "status": "failed",
+            "design_version_at_execution": 99999,
+        },
+    )
+    assert result.status_code == 200, result.text
+    first = client.get(history_url).json()[0]
+    assert first["design_version_at_execution"] == design["version"]
+    assert first["source"] == case["source"]
+
+    payload["version"] = design["version"]
+    payload["items"][0]["expected_result"] = "改訂後の結果"
+    updated = client.put(url, json=payload).json()
+    assert updated["version"] == design["version"] + 1
+    assert client.get(history_url).json() == [first]
+    stale = {"version": result.json()["version"], "status": "passed"}
+    assert client.patch(case_url, json=stale).status_code == 409
+    assert client.get(history_url).json() == [first]
+    current = client.get(url + "/cases").json()[0]
+    saved = client.patch(
+        case_url, json={"version": current["version"], "status": "passed"}
+    )
+    assert saved.status_code == 200, saved.text
+    latest, original = client.get(history_url).json()
+    assert original == first
+    assert latest["design_version_at_execution"] == updated["version"]
+    assert latest["source"] == current["source"] != original["source"]
+
+
+def test_evidence_belongs_to_one_execution(client, db, context, monkeypatch):
     """再実行後も古い証跡を新しい結果へ混ぜず、形式と所属を検証する。"""
     _, _, url, _, _ = context
     case = client.get(url + "/cases").json()[0]
@@ -345,7 +496,23 @@ def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
         lambda **kwargs: saved.append(kwargs["key"]),
     )
     runs_url = url + f"/cases/{case['id']}/executions"
-    run1 = client.get(runs_url).json()[0]
+
+    def read_history():
+        statements = []
+
+        def record(connection, cursor, statement, parameters, event_context, many):
+            statements.append(statement)
+
+        event.listen(db.get_bind(), "before_cursor_execute", record)
+        try:
+            response = client.get(runs_url)
+            assert response.status_code == 200
+            return response.json(), len(statements)
+        finally:
+            event.remove(db.get_bind(), "before_cursor_execute", record)
+
+    first_runs, query_count = read_history()
+    run1 = first_runs[0]
     evidence_url = runs_url + f"/{run1['id']}/evidence"
     uploaded = client.post(
         evidence_url,
@@ -362,7 +529,9 @@ def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
         },
     )
     assert second.status_code == 200, second.text
-    runs = client.get(runs_url).json()
+    runs, second_count = read_history()
+    assert second_count == query_count
+    assert [row["run_number"] for row in runs] == [2, 1]
     assert [row["status"] for row in runs] == ["passed", "failed"]
     assert runs[0]["evidence_count"] == 0
     assert runs[1]["evidence_count"] == 1
@@ -377,6 +546,7 @@ def test_evidence_belongs_to_one_execution(client, context, monkeypatch):
     evidence_id = uploaded.json()["id"]
     assert client.delete(evidence_url + f"/{evidence_id}").status_code == 204
     assert client.get(evidence_url).json() == []
+    assert [row["evidence_count"] for row in client.get(runs_url).json()] == [0, 0]
     assert client.get(evidence_url + f"/{evidence_id}/download").status_code == 404
 
 
@@ -471,3 +641,54 @@ def test_matrix_comment_detects_selected_level_rename(client, context):
     payload["levels"][0]["name"] = "Edge"
     assert client.put(url, json=payload).status_code == 200
     assert client.get(url + "/comments").json()[0]["target_status"] == "changed"
+
+
+def test_deleted_comment_history_hides_body(client, context):
+    """削除したコメントは、履歴からも本文と相手を読めない。"""
+    author, _, url, _, _ = context
+    comments = url + "/comments"
+    comment = client.post(
+        comments, json={"target_type": "design", "body": "消した本文"}
+    ).json()
+    path = f"{comments}/{comment['id']}"
+    edited = client.patch(path, json={"version": 1, "body": "直した本文"})
+    assert edited.status_code == 200
+    assert "消した本文" in client.get(path + "/changes").text
+    assert client.delete(path, params={"version": 2}).status_code == 200
+
+    response = client.get(path + "/changes")
+
+    assert response.status_code == 200
+    assert "本文" not in response.text
+    rows = response.json()
+    assert [row["action"] for row in rows] == ["created", "updated", "deleted"]
+    assert {row["actor_id"] for row in rows} == {author.id}
+    assert rows[1]["new_value"]["body"] == "削除されたコメント"
+
+
+def test_evidence_deletion_records_who_deleted_it(client, db, direct_evidence, context):
+    """他人の証跡も削除できるため、操作者と登録者を監査ログに残す。"""
+    user, project, _, _, _ = context
+    _, url, s3 = direct_evidence
+    plan = evidence_plan(client, url).json()
+    s3.objects[s3.presigned_params["Key"]] = (b"test", "text/plain")
+    row = client.post(
+        url + "/upload-complete", json={"upload_token": plan["upload_token"]}
+    ).json()
+    assert client.delete(f"{url}/{row['id']}").status_code == 204
+    log = db.scalar(
+        select(AuditLog).where(AuditLog.event_type == "test_evidence.deleted")
+    )
+    assert (log.actor_user_id, log.project_id) == (user.id, project.id)
+    assert log.extra_metadata["evidence_id"] == row["id"]
+    assert log.extra_metadata["uploaded_by"] == user.id
+
+
+def test_presigned_uploads_have_daily_total(client, direct_evidence, monkeypatch):
+    """完了しない送信を繰り返しても、1日の合計を超えて発行しない。"""
+    _, url, _ = direct_evidence
+    monkeypatch.setattr("app.services.file_upload.DAILY_UPLOAD_MIB", 3)
+    content = b"x" * (2 * 1024 * 1024)
+    assert evidence_plan(client, url, content).status_code == 200
+    assert evidence_plan(client, url, content).status_code == 429
+    assert evidence_plan(client, url).status_code == 200

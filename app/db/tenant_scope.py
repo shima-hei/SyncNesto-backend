@@ -5,7 +5,16 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 
-from sqlalchemy import and_, event, inspect, or_, select, tuple_
+from sqlalchemy import (
+    ColumnElement,
+    and_,
+    event,
+    func,
+    inspect,
+    or_,
+    select,
+    tuple_,
+)
 from sqlalchemy.orm import LoaderCriteriaOption, Session, with_loader_criteria
 
 from app.core.exceptions import ForbiddenError
@@ -164,6 +173,13 @@ OWNERS = {
     "test_executions": [("case_id", "test_cases", "id")],
     "test_evidence": [("execution_id", "test_executions", "id")],
     "test_design_comment_changes": [("comment_id", "test_design_comments", "id")],
+    "qa_categories": [("project_id", "projects", "id")],
+    "qa_items": [("project_id", "projects", "id")],
+    "qa_item_links": [("qa_item_id", "qa_items", "id")],
+    "qa_comments": [("qa_item_id", "qa_items", "id")],
+    "qa_change_logs": [("qa_item_id", "qa_items", "id")],
+    "todos": [("project_id", "projects", "id")],
+    "todo_links": [("todo_id", "todos", "id")],
 }
 for name in (
     "requirement_sections",
@@ -204,11 +220,29 @@ MENTION_OWNERS = {
     "requirement_target_comment_id": "requirement_target_comments",
     "task_comment_id": "task_comments",
     "test_design_comment_id": "test_design_comments",
+    "qa_comment_id": "qa_comments",
 }
 
 
 def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
     """テーブルから組織までの所有経路をSQL式で返す。"""
+    return _build_filter(name, tenant_id, user_id, {})
+
+
+def _build_filter(
+    name: str,
+    tenant_id: int,
+    user_id: int | None,
+    conditions: dict[tuple[str, int, int | None], ColumnElement[bool]],
+) -> ColumnElement[bool]:
+    """同じ組み立ての中で、所有経路の共通部分だけを共有する。"""
+
+    def parent_filter(parent: str) -> ColumnElement[bool]:
+        key = (parent, tenant_id, user_id)
+        if key not in conditions:
+            conditions[key] = _build_filter(parent, tenant_id, user_id, conditions)
+        return conditions[key]
+
     table = Base.metadata.tables[name]
     if name == "mcp_connections":
         condition = table.c.tenant_id == tenant_id
@@ -242,7 +276,7 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
             *(
                 table.c[column].in_(
                     select(Base.metadata.tables[parent].c.id).where(
-                        ownership_filter(parent, tenant_id, user_id)
+                        parent_filter(parent)
                     )
                 )
                 for column, parent in MENTION_OWNERS.items()
@@ -252,9 +286,7 @@ def ownership_filter(name: str, tenant_id: int, user_id: int | None = None):
     return join_conditions(
         *(
             table.c[column].in_(
-                select(Base.metadata.tables[parent].c[key]).where(
-                    ownership_filter(parent, tenant_id, user_id)
-                )
+                select(Base.metadata.tables[parent].c[key]).where(parent_filter(parent))
             )
             for column, parent, key in parents
         )
@@ -293,6 +325,8 @@ def _build_scope_options(
 ) -> tuple[LoaderCriteriaOption, ...]:
     """DBが現在の組織・案件所属を照合するSQL条件を組み立てる。"""
     options = []
+    # この呼び出しで生成するSQL式に限定し、所属や認可の結果は保持しない。
+    conditions: dict[tuple[str, int, int | None], ColumnElement[bool]] = {}
     for model in scoped_models():
         name = model.__tablename__
         # 組織管理の案件一覧には組織権限を使い、内容はProject所属を要求する。
@@ -302,7 +336,7 @@ def _build_scope_options(
         options.append(
             with_loader_criteria(
                 model,
-                ownership_filter(name, tenant_id, scoped_user),
+                _build_filter(name, tenant_id, scoped_user, conditions),
                 include_aliases=True,
             )
         )
@@ -342,7 +376,14 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
     existing: dict[str, set[tuple]] = {}
     identity_references: set[int] = set()
     guest_identities: set[int] = set()
-    for row in db.new | db.dirty | db.deleted:
+    # 顧客公開のQ&Aの回答者だけは、その案件に参加中の招待ゲストも許す（QA-007、Q-02）。
+    participant_references: set[tuple[int, int]] = set()
+    new_rows = db.new
+    pending_by_table: dict[str, list] = {}
+    for row in new_rows:
+        pending_by_table.setdefault(row.__table__.name, []).append(row)
+    pending_values: dict[tuple[str, str], set] = {}
+    for row in new_rows | db.dirty | db.deleted:
         if not isinstance(row, models):
             continue
         name = row.__tablename__
@@ -353,8 +394,9 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
             previous = inspect(row).attrs.tenant_id.history.deleted
             if previous and previous[0] != tenant_id:
                 raise ForbiddenError()
-            if row.tenant_id is None and row in db.new:
+            if row.tenant_id is None and row in new_rows:
                 row.tenant_id = tenant_id
+                pending_values.pop((row.__table__.name, "tenant_id"), None)
             if row.tenant_id != tenant_id:
                 raise ForbiddenError()
         # 参照先の所属を、ORMのidentity mapや取得済みデータに依存せず確認する。
@@ -371,7 +413,7 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
                     continue
                 parent = fk.column.table.name
                 if parent == "users" and (
-                    row in db.new
+                    row in new_rows
                     or inspect(row).attrs[column.name].history.has_changes()
                 ):
                     # 共通Identityへの新しい業務参照も、現在組織内に限定する。
@@ -380,6 +422,8 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
                         and column.name == "user_id"
                     ):
                         guest_identities.add(value)
+                    elif name == "qa_items" and column.name == "answerer_id":
+                        participant_references.add((row.project_id, value))
                     else:
                         identity_references.add(value)
                 if parent not in OWNERS and parent not in {
@@ -389,18 +433,14 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
                     continue
                 if parent == name and value == getattr(row, "id", None):
                     continue
-                pending = next(
-                    (
-                        p
-                        for p in db.new
-                        if p.__table__.name == parent
-                        and getattr(p, fk.column.name) == value
-                    ),
-                    None,
-                )
-                if pending is not None:
-                    continue
-                references.setdefault((parent, fk.column.name), set()).add(value)
+                key = (parent, fk.column.name)
+                if key not in pending_values:
+                    pending_values[key] = {
+                        getattr(pending, fk.column.name)
+                        for pending in pending_by_table.get(parent, ())
+                    }
+                if value not in pending_values[key]:
+                    references.setdefault(key, set()).add(value)
     for name, identities in existing.items():
         table = Base.metadata.tables[name]
         keys = list(table.primary_key.columns)
@@ -450,6 +490,14 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
         )
         if allowed_guests != guest_identities:
             raise ForbiddenError()
+    if participant_references:
+        participants = _current_guest_participants(
+            db, tenant_id, participant_references
+        )
+        # 参加中のゲストでなければ、通常どおり組織メンバーであることを要求する。
+        identity_references |= {
+            user for pair in participant_references - participants for _, user in [pair]
+        }
     if identity_references:
         users = Base.metadata.tables["users"]
         memberships = Base.metadata.tables["tenant_members"]
@@ -470,3 +518,42 @@ def validate_tenant_writes(db: Session, flush_context, instances) -> None:
         )
         if allowed_identities != identity_references:
             raise ForbiddenError()
+
+
+def _current_guest_participants(
+    db: Session, tenant_id: int, pairs: set[tuple[int, int]]
+) -> set[tuple[int, int]]:
+    """同じ組織の案件に、現在有効な参加（期限内・失効なし・組織外）を持つ組だけ返す。"""
+    parts, projects, users, memberships = (
+        Base.metadata.tables[name]
+        for name in (
+            "project_guest_participations",
+            "projects",
+            "users",
+            "tenant_members",
+        )
+    )
+    return set(
+        db.connection()
+        .execute(
+            select(parts.c.project_id, parts.c.user_id)
+            .join(projects, projects.c.id == parts.c.project_id)
+            .join(users, users.c.id == parts.c.user_id)
+            .where(
+                tuple_(parts.c.project_id, parts.c.user_id).in_(pairs),
+                projects.c.tenant_id == tenant_id,
+                projects.c.deleted_at.is_(None),
+                parts.c.status == "active",
+                parts.c.expires_at > func.clock_timestamp(),
+                users.c.is_active.is_(True),
+                users.c.deleted_at.is_(None),
+                ~users.c.id.in_(
+                    select(memberships.c.user_id).where(
+                        memberships.c.tenant_id == tenant_id,
+                        memberships.c.status == "active",
+                    )
+                ),
+            )
+        )
+        .tuples()
+    )

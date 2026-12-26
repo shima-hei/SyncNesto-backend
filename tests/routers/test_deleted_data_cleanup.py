@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from sqlalchemy import select, text
@@ -12,6 +13,12 @@ from app.models.audit_log import AuditLog
 from app.models.demo import DemoSession
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project
+from app.models.project_goal_source_event import ProjectGoalSourceEvent
+from app.models.project_schedule import ProjectScheduleAssumption
+from app.models.requirement import RequirementDocument
+from app.models.requirement_document_creation import (
+    RequirementDocumentCreationReceipt,
+)
 from app.models.task import Task
 from app.models.tenant import Tenant
 from app.schemas.deleted_data_cleanup import DeletedDataCleanupResult
@@ -308,3 +315,102 @@ def test_time_budget_between_files_keeps_rows_for_next_run(
     assert client.get(PATH, headers=HEADERS).json()["purged_count"] == 3
     db.expire_all()
     assert db.get(ProjectDocument, doc_id) is None and not s3.objects
+
+
+def test_creation_receipt_and_schedule_source_do_not_block_purge(
+    client, db, data, monkeypatch, create_test_user, create_test_requirement_document
+):
+    """作成台帳と日程の前提は残し、回収した資源への参照だけを解除する。"""
+    _, projects, old, _, _ = data
+    user = create_test_user()
+    document = create_test_requirement_document(project=projects[0])
+    document.deleted_at = datetime.now(UTC) - timedelta(days=35)
+    receipt = RequirementDocumentCreationReceipt(
+        project_id=projects[0].id,
+        actor_id=user.id,
+        request_key=uuid4(),
+        request_hash="0" * 64,
+        document_id=document.id,
+    )
+    assumption = ProjectScheduleAssumption(
+        project_id=projects[0].id,
+        title="回答待ち",
+        state="open",
+        source_task_id=old[0].id,
+    )
+    db.add_all([receipt, assumption])
+    db.commit()
+    document_id, task_id = document.id, old[0].id
+    receipt_id, assumption_id = receipt.id, assumption.id
+    monkeypatch.setattr(settings, "deleted_data_cleanup_mode", "execute")
+    response = client.get(PATH, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.json()["purged_count"] == 3
+    assert response.json()["failed_count"] == 0
+    db.expire_all()
+    assert db.get(RequirementDocument, document_id) is None
+    assert db.get(Task, task_id) is None
+    kept = db.get(RequirementDocumentCreationReceipt, receipt_id)
+    assert kept is not None and kept.document_id is None
+    source = db.get(ProjectScheduleAssumption, assumption_id)
+    assert source is not None and source.source_task_id is None
+    assert source.version == 2
+
+
+def test_goal_source_history_document_is_not_a_purge_candidate(
+    client, db, data, monkeypatch, create_test_user, create_test_requirement_document
+):
+    """変更できない目標出典履歴が参照する文書は保持し、回収の枠も使わない。"""
+    _, projects, _, _, _ = data
+    user = create_test_user()
+    documents = [
+        create_test_requirement_document(project=projects[0], document_code=code)
+        for code in ("GOAL-OLD", "GOAL-NEW")
+    ]
+    for document in documents:
+        document.deleted_at = datetime.now(UTC) - timedelta(days=35)
+    db.add(
+        ProjectGoalSourceEvent(
+            project_id=projects[0].id,
+            previous_document_id=documents[0].id,
+            document_id=documents[1].id,
+            previous_version=1,
+            version=2,
+            document_version=1,
+            changed_by=user.id,
+        )
+    )
+    db.commit()
+    ids = [document.id for document in documents]
+    monkeypatch.setattr(settings, "deleted_data_cleanup_mode", "execute")
+    response = client.get(PATH, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert response.json()["candidate_count"] == 2
+    assert response.json()["purged_count"] == 2
+    db.expire_all()
+    assert all(db.get(RequirementDocument, identity) for identity in ids)
+
+
+def test_failed_oldest_item_does_not_consume_the_only_slot(
+    client, db, data, monkeypatch, create_test_user
+):
+    """最も古い項目が失敗し続けても、上限内で次の候補の回収を進める。"""
+    _, projects, _, _, s3 = data
+    doc_id = add_document(
+        db, projects[0], create_test_user(), s3, ["cleanup/stuck.txt"]
+    )
+    monkeypatch.setattr(settings, "deleted_data_cleanup_mode", "execute")
+    monkeypatch.setattr(settings, "deleted_data_cleanup_limit", 1)
+
+    def fail(**kwargs):
+        raise RuntimeError("storage")
+
+    monkeypatch.setattr(s3, "delete_object", fail)
+    for has_more in (True, False):
+        response = client.get(PATH, headers=HEADERS)
+        assert response.status_code == 503
+        assert response.json()["failed_count"] == 1
+        assert response.json()["purged_count"] == 1
+        assert response.json()["has_more"] is has_more
+    db.expire_all()
+    assert db.get(ProjectDocument, doc_id) is not None

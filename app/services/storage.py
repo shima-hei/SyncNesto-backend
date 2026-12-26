@@ -116,8 +116,8 @@ class StorageService:
         self.s3_client = s3_client or boto3.client("s3", **s3_client_kwargs)
         self.demo_db: Session | None = None
 
-    def for_demo(self, db: Session) -> "StorageService":
-        """共有インスタンスを書き換えず、request固有の容量管理を付ける。"""
+    def for_session(self, db: Session) -> "StorageService":
+        """通常は自身を返し、デモセッションには専用ストレージを割り当てる。"""
         if not db.info.get("demo_id"):
             return self
         bound = StorageService(s3_client=self._injected_client, demo=True)
@@ -136,9 +136,9 @@ class StorageService:
     ) -> None:
         """未完了URLも同じ回収台帳へ登録する。"""
         if self.demo_db is not None:
-            from app.services.demo import DemoService
+            from app.services.demo_upload import DemoUploadService
 
-            DemoService().reserve_upload(
+            DemoUploadService().reserve_upload(
                 self.demo_db,
                 key,
                 byte_size,

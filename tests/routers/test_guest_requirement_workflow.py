@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import pytest
 from sqlalchemy import update
 
 from app.models.requirement_workflow import RequirementWorkflowRequest
@@ -343,6 +344,18 @@ def test_guest_review_uses_only_assigned_shared_scope(client, db, access_fixture
     assert correction.status_code == 201, correction.text
     thread_id = correction.json()["id"]
     assert correction.json()["status"] == "open"
+    with pytest.MonkeyPatch.context() as limited:
+        limited.setattr("app.services.guest_requirement_workflow.MAX_OPEN_THREADS", 2)
+        excess = client.post(
+            path + "/threads",
+            json={
+                "node_id": requirement["id"],
+                "version": 3,
+                "kind": "comment",
+                "body": "上限を超える指摘",
+            },
+        )
+        assert excess.status_code == 400, excess.text
     assert (
         client.post(
             f"{path}/threads/{thread_id}/actions",

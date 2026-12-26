@@ -712,3 +712,19 @@ def test_preparation_mode_allows_enrollment_before_enforcement(
     assert post(client, "/auth/mfa/finish").status_code == 200
     monkeypatch.setattr(settings, "mfa_required", True)
     assert client.get("/auth/me").status_code == 200
+
+
+def test_password_reconfirmation_is_limited(client, create_test_user, monkeypatch):
+    """再確認の失敗を分ごとの上限とは別に累積し、成功すれば数え直す。"""
+    monkeypatch.setattr(settings, "mfa_required", False)
+    monkeypatch.setattr("app.routers.mfa.consume_mfa_budget", lambda *_: None)
+    authorize_as(client, create_test_user())
+
+    def confirm(password):
+        return post(client, "/auth/mfa/reauth", {"password": password}).status_code
+
+    limit = settings.login_max_failed_attempts
+    assert [confirm("wrong") for _ in range(limit - 1)] == [400] * (limit - 1)
+    assert confirm("password123") == 200
+    assert [confirm("wrong") for _ in range(limit)] == [400] * limit
+    assert confirm("password123") == 429

@@ -503,21 +503,24 @@ def test_read_current_project_role_rejects_non_member(
     assert response.status_code == 403
 
 
-def test_read_current_project_role_returns_not_found_for_unknown_project(
+def test_read_current_project_role_does_not_reveal_project_existence(
     client: TestClient,
     create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
 ) -> None:
-    """存在しないプロジェクトでは404を返すことを確認する。"""
+    """存在しない案件と参加していない案件に、同じ応答を返す。"""
     admin_user = create_test_user(
         email="admin@example.com",
         system_role="system_admin",
     )
     authorize_as(client, admin_user)
 
-    response = client.get("/projects/999/me")
+    project = create_test_project(name="Hidden")
 
-    assert response.status_code == 404
-    assert response.json() == {"message": "Project not found", "code": "NOT_FOUND"}
+    responses = [client.get(f"/projects/{value}/me") for value in (999, project.id)]
+
+    assert [response.status_code for response in responses] == [403, 403]
+    assert responses[0].json() == responses[1].json()
 
 
 def test_read_current_project_role_requires_authentication(

@@ -21,15 +21,19 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 
 from app.db.base import Base
+from app.db.like import escape_like
 from app.db.tenant_scope import MENTION_OWNERS, OWNERS
 from app.models.demo import DemoSession
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project
+from app.models.project_goal_source_event import ProjectGoalSourceEvent
+from app.models.qa import QaItem
 from app.models.requirement import Requirement, RequirementDocument, RequirementSection
 from app.models.specification import Specification
 from app.models.task import Task
 from app.models.tenant import Tenant
 from app.models.test_design import TestDesign
+from app.models.todo import Todo
 
 
 @dataclass(frozen=True)
@@ -72,6 +76,15 @@ RESOURCES = {
         parent=ProjectDocument,
         parent_key="document_id",
     ),
+    # Q&Aの削除は qa:manage、ToDoの削除は todo:update で行う。
+    "qa_item": TrashResource(QaItem, "title", "qa", operation="manage"),
+    "todo": TrashResource(Todo, "title", "todo", operation="update"),
+}
+
+
+# 参照を外すときに一緒に戻す列。承認前解決は要件定義書がある場合だけ有効。
+DETACH_EXTRA: dict[tuple[str, str], dict[str, object]] = {
+    ("qa_items", "requirement_document_id"): {"blocks_approval": False},
 }
 
 
@@ -121,6 +134,19 @@ class TrashRepository:
                 .where(DemoSession.tenant_id == tenant_id)
                 .exists(),
             )
+            if model is RequirementDocument:
+                # 目標出典の履歴はDBが変更・削除を拒否するため、参照先も保持する。
+                event = ProjectGoalSourceEvent
+                statement = statement.where(
+                    ~select(event.id)
+                    .where(
+                        or_(
+                            event.document_id == model.id,
+                            event.previous_document_id == model.id,
+                        )
+                    )
+                    .exists()
+                )
             queries.append(statement)
         candidates = union_all(*queries).subquery()
         return [
@@ -154,6 +180,8 @@ class TrashRepository:
         q: str,
         page: int,
         page_size: int,
+        *,
+        guest: bool = False,
     ) -> tuple[list[dict], int]:
         """削除日順の概要を一つのSQL集合から返す。"""
         queries = []
@@ -177,14 +205,14 @@ class TrashRepository:
                     "parent_deleted_at"
                 ),
             ).where(project == project_id, model.deleted_at.is_not(None))
+            if guest and model is QaItem:
+                statement = statement.where(QaItem.visibility == "customer")
             if parent is not None:
                 statement = statement.join(
                     parent, getattr(model, spec.parent_key or "") == parent.id
                 )
             if q:
-                escaped = (
-                    q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                )
+                escaped = escape_like(q)
                 statement = statement.where(
                     getattr(model, spec.title).ilike(f"%{escaped}%", escape="\\")
                 )
@@ -348,6 +376,12 @@ class TrashRepository:
             ("tasks", "parent_task_id"),
             ("requirements", "section_id"),
             ("requirement_open_issues", "related_requirement_id"),
+            # 台帳と前提は残し、回収した資源への参照だけを外す。
+            ("requirement_document_creation_receipts", "document_id"),
+            ("project_schedule_assumptions", "source_task_id"),
+            ("project_schedule_assumptions", "source_document_id"),
+            ("project_schedule_assumptions", "source_requirement_id"),
+            ("qa_items", "requirement_document_id"),
         }
         result = []
         for table in Base.metadata.sorted_tables:
@@ -377,7 +411,10 @@ class TrashRepository:
     ) -> None:
         """生存する子の参照を解除し、確定した子から削除する。"""
         for table, column, condition in detachments:
-            values = {column.name: None}
+            values = {
+                column.name: None,
+                **DETACH_EXTRA.get((table.name, column.name), {}),
+            }
             if "version" in table.c:
                 values["version"] = table.c.version + 1
             db.connection().execute(update(table).where(condition).values(**values))

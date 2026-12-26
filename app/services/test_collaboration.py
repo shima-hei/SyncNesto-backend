@@ -38,6 +38,7 @@ from app.schemas.test_collaboration import (
     RequirementCoverageRead,
     RequirementTestItemCreate,
     RequirementTestItemRead,
+    TestDesignCommentActivityRead,
     TestDesignCommentChangeRead,
     TestDesignCommentCreate,
     TestDesignCommentRead,
@@ -50,6 +51,7 @@ from app.services.notification import NotificationService
 from app.services.storage import StorageService
 from app.services.test_design import TestDesignService
 
+DELETED_COMMENT_BODY = "削除されたコメント"
 TARGET_MODELS = {
     "test_item": TestItem,
     "pattern_table": PatternTable,
@@ -332,17 +334,65 @@ class TestCollaborationService:
             "value": str(value or ""),
         }, row.deleted_at is not None
 
+    def comment_activity(
+        self, db: Session, project_id: int, design_id: int, comment_ids: set[int]
+    ) -> list[TestDesignCommentActivityRead]:
+        """設計書とコメントの所属を全件照合し、投稿後の操作だけを返す。"""
+        self.designs.get(db, project_id, design_id)
+        preview_limit = 160
+        rows = self.repository.comment_activity(
+            db, design_id, comment_ids, preview_limit
+        )
+        if {row.comment_id for row in rows} != comment_ids:
+            raise NotFoundError()
+        items = []
+        for row in rows:
+            if row.change_id is None or row.action is None or row.created_at is None:
+                continue
+            before, after = row.previous_body, row.next_body
+            if (
+                before is None
+                or after is None
+                or max(len(before), len(after)) > preview_limit
+            ):
+                before = after = None
+            items.append(
+                TestDesignCommentActivityRead(
+                    id=row.change_id,
+                    comment_id=row.comment_id,
+                    current_comment_version=row.version,
+                    actor_name=row.actor_name,
+                    action=row.action,
+                    created_at=row.created_at,
+                    previous_body=before,
+                    next_body=after,
+                    previous_resolved=row.previous_resolved,
+                    next_resolved=row.next_resolved,
+                )
+            )
+        return items
+
     def list_comment_changes(
         self, db: Session, project_id: int, design_id: int, comment_id: int
     ) -> list[TestDesignCommentChangeRead]:
         """所属する設計書のコメント変更履歴を返す。"""
         self.designs.get(db, project_id, design_id)
-        if self.repository.comment(db, design_id, comment_id) is None:
+        comment = self.repository.comment(db, design_id, comment_id)
+        if comment is None:
             raise NotFoundError()
-        return [
+        changes = [
             TestDesignCommentChangeRead.model_validate(row)
             for row in self.repository.comment_changes(db, comment_id)
         ]
+        if comment.deleted_at is not None:
+            # 一覧と同じく、削除後は操作の経緯だけを残して本文を返さない。
+            for change in changes:
+                for name in ("old_value", "new_value"):
+                    value = getattr(change, name)
+                    if value is not None:
+                        hidden = {"body": DELETED_COMMENT_BODY, "mentions": []}
+                        setattr(change, name, value | hidden)
+        return changes
 
     def _comment_read(
         self,
@@ -382,7 +432,7 @@ class TestCollaborationService:
             target_snapshot=comment.target_snapshot,
             target_status=status,
             parent_comment_id=comment.parent_comment_id,
-            body="削除されたコメント" if comment.deleted_at else comment.body,
+            body=DELETED_COMMENT_BODY if comment.deleted_at else comment.body,
             mentions=[]
             if comment.deleted_at
             else [
@@ -411,7 +461,7 @@ class TestCollaborationService:
                 db, list({row.author_id for row in comments})
             )
         }
-        storage = StorageService().for_demo(db)
+        storage = StorageService().for_session(db)
         return [self._comment_read(db, row, authors, storage) for row in comments]
 
     def create_comment(
@@ -487,7 +537,7 @@ class TestCollaborationService:
             db,
             comment,
             {user.id: user for user in UserRepository().list_by_ids(db, [actor_id])},
-            StorageService().for_demo(db),
+            StorageService().for_session(db),
         )
 
     def update_comment(
@@ -522,7 +572,7 @@ class TestCollaborationService:
                     user.id: user
                     for user in UserRepository().list_by_ids(db, [comment.author_id])
                 },
-                StorageService().for_demo(db),
+                StorageService().for_session(db),
             ).model_dump(mode="json"),
         )
         before = {
@@ -590,5 +640,5 @@ class TestCollaborationService:
                 user.id: user
                 for user in UserRepository().list_by_ids(db, [comment.author_id])
             },
-            StorageService().for_demo(db),
+            StorageService().for_session(db),
         )

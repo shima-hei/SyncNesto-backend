@@ -12,6 +12,7 @@ from app.models.task import (
     TaskGanttOrder,
 )
 from app.models.task_phase import ProjectPhase
+from app.repositories.auto_number import last_auto_number
 from app.schemas.task import (
     TaskCreate,
     TaskUpdate,
@@ -249,20 +250,16 @@ class TaskRepository:
             {"project_id": project_id},
         )
         # 旧形式のゼロ埋めと、論理削除済みのコードも連番に含める。
-        maximum = db.execute(
-            text(
-                """
-                SELECT COALESCE(
-                    MAX(CAST(substring(task_code from :pattern) AS NUMERIC)),
-                    0
-                )
-                FROM tasks
-                WHERE project_id = :project_id
-                """
-            ),
-            {"project_id": project_id, "pattern": f"^{prefix}-([0-9]+)$"},
-        ).scalar_one()
-        return int(maximum) + 1
+        return (
+            last_auto_number(
+                db,
+                code=Task.__table__.c.task_code,
+                scope=Task.__table__.c.project_id,
+                scope_id=project_id,
+                prefix=prefix,
+            )
+            + 1
+        )
 
     def filtered_query(
         self,
@@ -653,6 +650,5 @@ class TaskRepository:
         task.deleted_at = datetime.now(UTC)
         task.updated_by = actor_id
         task.version += 1
-        db.commit()
-        db.refresh(task)
+        db.flush()
         return task

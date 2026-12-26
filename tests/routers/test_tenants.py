@@ -122,6 +122,22 @@ GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS = {
     ("post", _SHARED_FORMAL + "/decision"),
 }
 
+# 招待ゲストのQ&A（QA-007）は参加IDと本人を検証し、組織選択を要求しない。
+_SHARED_QA = "/shared/projects/{participation_id}/qa-items"
+GUEST_QA_IDENTITY_OPERATIONS = {
+    ("get", _SHARED_QA),
+    ("post", _SHARED_QA),
+    ("get", _SHARED_QA + "/summary"),
+    ("get", _SHARED_QA + "/{qa_id}"),
+    ("post", _SHARED_QA + "/{qa_id}/answer"),
+    ("post", _SHARED_QA + "/{qa_id}/accept"),
+    ("post", _SHARED_QA + "/{qa_id}/return"),
+    ("post", _SHARED_QA + "/{qa_id}/withdraw"),
+    ("get", _SHARED_QA + "/{qa_id}/comments"),
+    ("post", _SHARED_QA + "/{qa_id}/comments"),
+    ("get", _SHARED_QA + "/{qa_id}/change-logs"),
+}
+
 SHARED_NOTIFICATION_IDENTITY_OPERATIONS = {
     ("get", "/shared/notifications"),
     ("get", "/shared/notifications/unread-count"),
@@ -448,6 +464,7 @@ def test_all_business_routes_require_tenant_context(client):
         recipient_router,
         same_origin,
     )
+    from app.routers.guest_qa import router as guest_qa_router
     from app.routers.guest_requirement_workflow import shared_router as workflow_router
     from app.routers.guest_workspace import activity_router, comment_router
     from app.routers.guest_workspace import shared_router as workspace_router
@@ -466,6 +483,7 @@ def test_all_business_routes_require_tenant_context(client):
     invitation_count = 0
     approval_count = 0
     workflow_count = 0
+    guest_qa_count = 0
     notification_count = 0
     email_count = 0
     for path, operations in client.app.openapi()["paths"].items():
@@ -515,6 +533,20 @@ def test_all_business_routes_require_tenant_context(client):
                     p["name"] == "X-Tenant-ID" for p in operation.get("parameters", [])
                 )
                 workflow_count += 1
+                continue
+            if (method, path) in GUEST_QA_IDENTITY_OPERATIONS:
+                route = next(
+                    route
+                    for route in guest_qa_router.routes
+                    if isinstance(route, APIRoute)
+                    and route.path == path
+                    and method.upper() in route.methods
+                )
+                assert has_current_user(route.dependant), (method, path)
+                assert not any(
+                    p["name"] == "X-Tenant-ID" for p in operation.get("parameters", [])
+                )
+                guest_qa_count += 1
                 continue
             if (method, path) in GUEST_APPROVAL_IDENTITY_OPERATIONS:
                 route = next(
@@ -596,6 +628,7 @@ def test_all_business_routes_require_tenant_context(client):
     assert invitation_count == len(INVITATION_IDENTITY_OPERATIONS)
     assert approval_count == len(GUEST_APPROVAL_IDENTITY_OPERATIONS)
     assert workflow_count == len(GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS)
+    assert guest_qa_count == len(GUEST_QA_IDENTITY_OPERATIONS)
     assert notification_count == len(SHARED_NOTIFICATION_IDENTITY_OPERATIONS)
     assert email_count == len(EMAIL_IDENTITY_OPERATIONS)
 
@@ -697,6 +730,11 @@ def openapi_paths(app) -> dict:
         ),
         ("POST", "/projects/{pb}/members", {"user_id": 1, "role_key": "project_admin"}),
         ("POST", "/notifications/{notification}/read", None),
+        ("GET", "/projects/{pb}/qa-items", None),
+        ("POST", "/projects/{pb}/qa-items", {"title": "intrusion"}),
+        ("GET", "/projects/{pb}/qa-categories", None),
+        ("GET", "/projects/{pb}/todos", None),
+        ("POST", "/projects/{pb}/todos", {"title": "intrusion"}),
     ],
 )
 def test_cross_tenant_id_operations(client, db, tenant_context, method, path, body):
@@ -717,6 +755,31 @@ def test_cross_tenant_id_operations(client, db, tenant_context, method, path, bo
     db.refresh(ctx["pb"])
     assert ctx["task"].title == "Secret Task B"
     assert ctx["pb"].deleted_at is None
+
+
+def test_conditional_draft_is_scoped_to_selected_tenant(client, tenant_context):
+    """同一利用者・同一スコープでも他組織の下書きを更新・破棄しない。"""
+    url = "/drafts/conditional/requirements:documents:create:1"
+    new = {
+        "resource_type": "requirement_document",
+        "content": {"title": "A"},
+        "draft_id": None,
+        "version": None,
+    }
+    first = client.put(url, json=new).json()
+    client.headers["X-Tenant-ID"] = str(tenant_context["b"].id)
+    second = client.put(url, json=dict(new, content={"title": "B"})).json()
+    assert first["id"] != second["id"]
+    wrong = dict(new, draft_id=first["id"], version=1)
+    for response in (
+        client.put(url, json=wrong),
+        client.delete(f"/drafts/conditional/by-id/{first['id']}?version=1"),
+    ):
+        assert response.status_code == 409
+        assert response.json()["current"] == {}
+    assert client.get("/drafts").json()["items"] == [second]
+    client.headers["X-Tenant-ID"] = str(tenant_context["a"].id)
+    assert client.get("/drafts").json()["items"] == [first]
 
 
 def test_lists_home_notifications_and_selection(client, tenant_context):
@@ -877,9 +940,7 @@ def test_new_identity_exact_add_and_operator_separation(client, db, tenant_conte
         json={"email": "new@example.com", "display_name": "New"},
     )
     assert created.status_code == 201, created.text
-    password = created.json()["initial_password"]
-    assert len(password) >= 32
-    assert "initial_password" not in client.get("/tenants/current/members").text
+    assert set(created.json()) == {"member", "email_delivery"}
     assert (
         client.post(
             "/tenants/current/users",
@@ -926,6 +987,32 @@ def test_orm_read_update_delete_and_reference_guards(db, tenant_context):
     assert len(scoped_models()) >= 40
 
 
+def test_pending_parent_does_not_exempt_other_tenant_references(db, tenant_context):
+    """同じflushの親子を許可し、同種の既存参照には組織境界を適用する。"""
+    ctx = tenant_context
+    project_id = ctx["pa"].id
+    foreign_parent_id = ctx["task"].id
+    parent_id = foreign_parent_id + 1000
+    db.info.update(tenant_id=ctx["a"].id, tenant_user_id=ctx["user"].id)
+    parent = Task(id=parent_id, project_id=project_id, task_code="LOCAL-P", title="親")
+    child = Task(
+        project_id=project_id,
+        task_code="LOCAL-C",
+        title="子",
+        parent_task_id=parent_id,
+    )
+    db.add_all([parent, child])
+    db.flush()
+    assert child.parent_task_id == parent.id
+    db.rollback()
+
+    db.add_all([parent, child])
+    child.parent_task_id = foreign_parent_id
+    with pytest.raises(ForbiddenError):
+        db.flush()
+    db.rollback()
+
+
 def test_every_business_operation_rejects_unowned_tenant(client, create_test_user):
     """すべての既存HTTP operationで、存在しない組織の選択を先に拒否する。"""
     authorize_as(client, create_test_user())
@@ -944,6 +1031,7 @@ def test_every_business_operation_rejects_unowned_tenant(client, create_test_use
                 | INVITATION_IDENTITY_OPERATIONS
                 | GUEST_APPROVAL_IDENTITY_OPERATIONS
                 | GUEST_REQUIREMENT_WORKFLOW_IDENTITY_OPERATIONS
+                | GUEST_QA_IDENTITY_OPERATIONS
                 | SHARED_NOTIFICATION_IDENTITY_OPERATIONS
                 | EMAIL_IDENTITY_OPERATIONS
             ):
@@ -1047,10 +1135,11 @@ def test_existing_tenant_selection_requires_active_membership(
 
 
 def test_new_user_references_stay_in_tenant_and_historical_references_survive(
-    client, db, tenant_context
+    client, db, tenant_context, assign_project_role
 ):
     """共通IdentityのID指定で他組織の担当者を新規参照せず、所属取消し後の履歴は保持する。"""
     ctx = tenant_context
+    assign_project_role(user=ctx["outsider"], project=ctx["pa"], role_key="member")
     response = client.post(
         f"/projects/{ctx['pa'].id}/tasks",
         json={"title": "Existing assignment", "assignee_id": ctx["outsider"].id},
@@ -1078,7 +1167,7 @@ def test_new_user_references_stay_in_tenant_and_historical_references_survive(
             f"/projects/{ctx['pa'].id}/tasks",
             json={"title": "Foreign identity", field: ctx["outsider"].id},
         )
-        assert response.status_code == 403, response.text
+        assert response.status_code == 400, response.text
     allowed = client.post(
         f"/projects/{ctx['pa'].id}/tasks", json={"title": "Unassigned"}
     )
@@ -1091,5 +1180,5 @@ def test_new_user_references_stay_in_tenant_and_historical_references_survive(
                 "assignee_id": ctx["outsider"].id,
             },
         ).status_code
-        == 403
+        == 400
     )

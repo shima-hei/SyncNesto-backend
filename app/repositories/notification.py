@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.models.notification import Notification
 from app.models.notification import NotificationTargetType as Target
 from app.models.project import Project
+from app.models.qa import QaComment, QaItem
 from app.models.requirement import (
     Requirement,
     RequirementComment,
@@ -32,6 +33,8 @@ from app.repositories.fixed_approval_notification import (
     ACTION_TYPES,
     FixedApprovalNotificationRepository,
 )
+from app.repositories.requirement_open_issue import guest_hidden_open_issue_ids
+from app.repositories.requirement_target_comment import on_guest_hidden_open_issue
 from app.repositories.shared_comment_staff import TARGET as SHARED_COMMENT_TARGET
 from app.repositories.shared_comment_staff import SharedCommentStaffRepository
 
@@ -151,6 +154,47 @@ class NotificationRepository:
         db.commit()
         return count
 
+    def guest_hidden_targets(
+        self, db: Session, items: list[Notification]
+    ) -> set[tuple[str, str]]:
+        """通知の後で社内限定になったQ&Aなど、ゲスト種別に見せない対象を返す。"""
+        queries = {
+            Target.QA_ITEM: (
+                QaItem.id,
+                select(QaItem.id).where(QaItem.visibility != "customer"),
+            ),
+            Target.QA_COMMENT: (
+                QaComment.id,
+                select(QaComment.id)
+                .join(QaItem, QaItem.id == QaComment.qa_item_id)
+                .where(
+                    or_(
+                        QaItem.visibility != "customer",
+                        QaComment.audience != "customer",
+                    )
+                ),
+            ),
+            Target.OPEN_ISSUE: (
+                RequirementOpenIssue.id,
+                select(RequirementOpenIssue.id).where(
+                    RequirementOpenIssue.id.in_(guest_hidden_open_issue_ids())
+                ),
+            ),
+            Target.REQUIREMENT_TARGET_COMMENT: (
+                RequirementTargetComment.id,
+                select(RequirementTargetComment.id).where(on_guest_hidden_open_issue()),
+            ),
+        }
+        hidden = set()
+        for kind, (column, query) in queries.items():
+            ids = [int(item.target_id) for item in items if item.target_type == kind]
+            if ids:
+                hidden.update(
+                    (kind.value, str(identifier))
+                    for identifier in db.scalars(query.where(column.in_(ids)))
+                )
+        return hidden
+
     def available_targets(
         self, db: Session, items: list[Notification]
     ) -> set[tuple[str, str]]:
@@ -209,7 +253,24 @@ class NotificationRepository:
                 Project.deleted_at.is_(None),
             ),
         }
+        queries[Target.QA_ITEM] = (
+            select(QaItem.id)
+            .join(Project, Project.id == QaItem.project_id)
+            .where(QaItem.deleted_at.is_(None), Project.deleted_at.is_(None))
+        )
+        queries[Target.QA_COMMENT] = (
+            select(QaComment.id)
+            .join(QaItem, QaItem.id == QaComment.qa_item_id)
+            .join(Project, Project.id == QaItem.project_id)
+            .where(
+                QaComment.deleted_at.is_(None),
+                QaItem.deleted_at.is_(None),
+                Project.deleted_at.is_(None),
+            )
+        )
         models = {
+            Target.QA_ITEM: QaItem,
+            Target.QA_COMMENT: QaComment,
             Target.TASK: Task,
             Target.REQUIREMENT: Requirement,
             Target.OPEN_ISSUE: RequirementOpenIssue,

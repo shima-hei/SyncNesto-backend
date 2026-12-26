@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config import settings
 from app.core.exceptions import EmailUnavailableError
 from app.core.security import verify_password
 from app.models.audit_log import AuditLog
@@ -345,3 +346,39 @@ def test_non_operator_cannot_issue_or_send_welcome(
         ).status_code
         == 403
     )
+
+
+def test_password_guessing_is_limited_without_locking_login(client, db, issued):
+    """初回設定での推測は続けて試せず、本人のログインは止めない。"""
+    body = {"current_password": "wrong-password", "password": "my-personal-password123"}
+    with TestClient(client.app) as owner_client:
+        login_initial(owner_client, issued)
+        codes = [
+            owner_client.post("/auth/initial-password", json=body).status_code
+            for _ in range(settings.login_max_failed_attempts + 1)
+        ]
+        assert codes == [401] * settings.login_max_failed_attempts + [429]
+        correct = body | {"current_password": issued["password"]}
+        response = owner_client.post("/auth/initial-password", json=correct)
+        assert response.status_code == 429
+        login_initial(owner_client, issued)
+    events = db.query(AuditLog).filter(
+        AuditLog.event_type == "account.password_confirmation.failed"
+    )
+    assert events.count() == settings.login_max_failed_attempts
+
+
+def test_completed_user_cannot_check_password_with_initial_setup(
+    client, create_test_user
+):
+    """設定済みの利用者には、パスワードの正否にかかわらず同じ結果を返す。"""
+    authorize_as(client, create_test_user(email="completed@example.com"))
+    responses = [
+        client.post(
+            "/auth/initial-password",
+            json={"current_password": value, "password": "my-personal-password123"},
+        )
+        for value in ("password123", "wrong-password")
+    ]
+    assert [response.status_code for response in responses] == [400, 400]
+    assert responses[0].json() == responses[1].json()

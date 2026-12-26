@@ -2,20 +2,58 @@
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import or_, text
+from sqlalchemy import ColumnElement, Select, exists, or_, select, true
 from sqlalchemy.orm import Session
 
+from app.models.qa import QaItem
 from app.models.requirement import (
     RequirementOpenIssue,
 )
+from app.repositories.auto_number import last_auto_number
 from app.schemas.requirement import (
     RequirementOpenIssueCreate,
     RequirementOpenIssueUpdate,
 )
 
 
+def unmigrated_open_issue() -> ColumnElement[bool]:
+    """Q&Aへ移行していない未決事項だけを残す条件（OI-002）。
+
+    移行済みの未決事項は過去の記録として読み取り専用で残し、一覧・件数・承認判定・
+    出力では移行先のQ&Aとして数える。移行先のQ&Aを削除しても元の未決事項は戻さない。
+    """
+    return ~exists().where(QaItem.legacy_open_issue_id == RequirementOpenIssue.id)
+
+
+def guest_hidden_open_issue_ids() -> Select[tuple[int | None]]:
+    """移行先のQ&Aが社内限定か削除済みで、ゲスト種別に見せない未決事項のID。"""
+    return select(QaItem.legacy_open_issue_id).where(
+        QaItem.legacy_open_issue_id.is_not(None),
+        or_(QaItem.visibility != "customer", QaItem.deleted_at.is_not(None)),
+    )
+
+
+def visible_open_issue(db: Session) -> ColumnElement[bool]:
+    """ゲスト種別の閲覧者には、移行先のQ&Aと同じ公開範囲を適用する。"""
+    if not db.info.get("viewer_is_guest"):
+        return true()
+    return RequirementOpenIssue.id.not_in(guest_hidden_open_issue_ids())
+
+
 class RequirementOpenIssueRepository:
     """RequirementOpenIssueテーブルへのデータアクセス処理を提供する。"""
+
+    def migrated_qa_items(self, db: Session, issue_ids: list[int]) -> dict[int, QaItem]:
+        """未決事項IDごとの移行先Q&A（削除済みを含む）。"""
+        if not issue_ids:
+            return {}
+        return {
+            item.legacy_open_issue_id: item
+            for item in db.scalars(
+                select(QaItem).where(QaItem.legacy_open_issue_id.in_(issue_ids))
+            )
+            if item.legacy_open_issue_id is not None
+        }
 
     def create(
         self,
@@ -56,6 +94,7 @@ class RequirementOpenIssueRepository:
             .filter(
                 RequirementOpenIssue.id == issue_id,
                 RequirementOpenIssue.deleted_at.is_(None),
+                visible_open_issue(db),
             )
             .first()
         )
@@ -74,6 +113,7 @@ class RequirementOpenIssueRepository:
             .filter(
                 RequirementOpenIssue.id.in_(issue_ids),
                 RequirementOpenIssue.deleted_at.is_(None),
+                visible_open_issue(db),
             )
             .order_by(RequirementOpenIssue.id)
             .all()
@@ -107,21 +147,13 @@ class RequirementOpenIssueRepository:
         Returns:
             `ISSUE-001` 形式の最大番号。存在しない場合は0。
         """
-        result = db.execute(
-            text(
-                """
-                SELECT COALESCE(
-                    MAX(CAST(substring(issue_code from '^ISSUE-(\\d+)$') AS INTEGER)),
-                    0
-                )
-                FROM requirement_open_issues
-                WHERE document_id = :document_id
-                  AND issue_code ~ '^ISSUE-[0-9]+$'
-                """
-            ),
-            {"document_id": document_id},
-        ).scalar_one()
-        return int(result)
+        return last_auto_number(
+            db,
+            code=RequirementOpenIssue.__table__.c.issue_code,
+            scope=RequirementOpenIssue.__table__.c.document_id,
+            scope_id=document_id,
+            prefix="ISSUE",
+        )
 
     def list_paginated(
         self,
@@ -142,6 +174,7 @@ class RequirementOpenIssueRepository:
         query = db.query(RequirementOpenIssue).filter(
             RequirementOpenIssue.document_id.in_(document_ids),
             RequirementOpenIssue.deleted_at.is_(None),
+            unmigrated_open_issue(),
         )
         if q:
             like_pattern = f"%{q}%"
@@ -188,6 +221,7 @@ class RequirementOpenIssueRepository:
             .filter(
                 RequirementOpenIssue.document_id == document_id,
                 RequirementOpenIssue.deleted_at.is_(None),
+                unmigrated_open_issue(),
             )
             .order_by(RequirementOpenIssue.id)
             .all()

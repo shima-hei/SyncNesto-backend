@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import jwt
@@ -274,6 +275,130 @@ def test_normal_and_demo_keep_separate_identity_data_storage_and_cleanup(
         headers={"Authorization": "Bearer " + settings.demo_cron_secret},
     )
     assert cleanup.status_code == 200 and cleanup.json()["pending"] == 0
+
+
+def test_activity_returns_avatar_urls_from_each_session_storage(
+    dedicated_demo,
+    client,
+    db,
+    create_test_user,
+    create_test_project,
+    assign_project_role,
+    monkeypatch,
+):
+    """通常とデモそれぞれで、既存のアクティビティに現在の画像URLを返す。"""
+    from fastapi.testclient import TestClient
+
+    from tests.routers.test_test_designs import graph
+
+    monkeypatch.setattr(settings, "frontend_public_url", "http://testserver")
+    monkeypatch.setattr(settings, "aws_s3_bucket_name", "normal-avatar-bucket")
+    monkeypatch.setattr(
+        settings, "aws_s3_endpoint_url", "https://normal-storage.example"
+    )
+    normal_user = create_test_user(email="avatar@example.com")
+    normal_project = create_test_project(project_code="AVATAR", name="通常の案件")
+    assign_project_role(
+        user=normal_user, project=normal_project, role_key="project_admin"
+    )
+    login = client.post(
+        "/auth/login", json={"email": normal_user.email, "password": "password123"}
+    )
+    assert login.status_code == 200, login.text
+    client.headers["X-CSRF-Token"] = client.cookies[settings.csrf_cookie_name]
+
+    visitor = TestClient(client.app)
+    demo = start(visitor)
+    with demo_session_local() as demo_db:
+        demo_project = demo_db.scalars(select(Project)).one()
+        demo_user = demo_db.scalars(select(User)).one()
+        for is_demo, browser, session, project_id, user in (
+            (False, client, db, normal_project.id, normal_user),
+            (True, visitor, demo_db, demo_project.id, demo_user),
+        ):
+            user.avatar_key = settings.default_avatar_key
+            session.commit()
+            task = browser.post(f"/projects/{project_id}/tasks", json={"title": "履歴"})
+            assert task.status_code == 201, task.text
+            path = f"/tasks/{task.json()['id']}"
+            comment = browser.post(f"{path}/comments", json={"body": "確認"})
+            assert comment.status_code == 201, comment.text
+            assert comment.json()["created_by_user"]["avatar_url"] is None
+
+            before = browser.get(f"{path}/change-logs")
+            assert before.status_code == 200, before.text
+            logs = before.json()["items"]
+            assert {item["action"] for item in logs} == {"created", "comment_created"}
+            assert all(item["created_by_user"]["avatar_url"] is None for item in logs)
+
+            project = f"/projects/{project_id}"
+            document = browser.post(
+                f"{project}/requirement-documents",
+                json={"title": "履歴の要件", "document_code": "AVATAR-REQ"},
+            )
+            assert document.status_code == 201, document.text
+            design = browser.post(f"{project}/test-designs", json={"name": "実行確認"})
+            assert design.status_code == 201, design.text
+            design_path = f"{project}/test-designs/{design.json()['id']}"
+            design_save = browser.put(design_path, json=graph(design.json()))
+            assert design_save.status_code == 200, design_save.text
+            cases = browser.get(f"{design_path}/cases")
+            assert cases.status_code == 200, cases.text
+            case = cases.json()[0]
+            case_path = f"{design_path}/cases/{case['id']}"
+            run = browser.patch(
+                case_path, json={"version": case["version"], "status": "passed"}
+            )
+            assert run.status_code == 200, run.text
+            assert run.json()["executed_by_avatar_url"] is None
+
+            prefix = f"demo/{demo['id']}/" if is_demo else ""
+            avatar_key = f"{prefix}users/{user.id}.png"
+            user.avatar_key = avatar_key
+            session.commit()
+            history = browser.get(f"{path}/change-logs")
+            comments = browser.get(f"{path}/comments")
+            assert history.status_code == comments.status_code == 200
+            items = history.json()["items"]
+            assert [item["id"] for item in items] == [item["id"] for item in logs]
+            actors = [item["created_by_user"] for item in items]
+            actors.append(comments.json()[0]["created_by_user"])
+            requirements = browser.get(
+                f"{project}/change-logs",
+                params={"document_id": document.json()["id"]},
+            )
+            assert requirements.status_code == 200, requirements.text
+            actors.append(requirements.json()["items"][0]["changed_by_user"])
+            cases = browser.get(f"{design_path}/cases")
+            executions = browser.get(f"{case_path}/executions")
+            assert cases.status_code == executions.status_code == 200
+            updated_case = next(row for row in cases.json() if row["id"] == case["id"])
+            for execution in (updated_case, executions.json()[0]):
+                assert execution["executed_by"] == user.id
+                actors.append(
+                    {
+                        "id": execution["executed_by"],
+                        "avatar_url": execution["executed_by_avatar_url"],
+                    }
+                )
+            if is_demo:
+                bucket = settings.demo_aws_s3_bucket_name
+                endpoint = settings.demo_aws_s3_endpoint_url
+                max_ttl = 60
+            else:
+                bucket = settings.aws_s3_bucket_name
+                endpoint = settings.aws_s3_endpoint_url
+                max_ttl = settings.aws_s3_presigned_url_expires_seconds
+            for actor in actors:
+                assert actor["id"] == user.id
+                assert actor["avatar_url"]
+                url = urlsplit(actor["avatar_url"])
+                assert (url.netloc, url.path) == (
+                    urlsplit(endpoint).netloc,
+                    f"/{bucket}/{avatar_key}",
+                )
+                expires_in = int(parse_qs(url.query)["X-Amz-Expires"][0])
+                assert 0 < expires_in <= max_ttl
 
 
 @pytest.mark.no_db

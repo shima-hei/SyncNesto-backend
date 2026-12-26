@@ -22,6 +22,7 @@ from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
 from app.core.schema_cache import model_json_schema
 from app.db.read_cache import read_cache
 from app.models.mcp import McpConnection
+from app.models.qa import QaItem
 from app.models.user import User
 from app.repositories.mcp import McpRepository
 from app.schemas import mcp_tools as s
@@ -43,6 +44,14 @@ from app.services.mcp_catalog import (
 )
 from app.services.mcp_design import read_design, write_design
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS, development_tools
+from app.services.open_issue_migration import (
+    OPEN_ISSUE_FIELD_LABELS,
+    OPEN_ISSUE_FIELD_TO_QA,
+    migrated_qa_item,
+    open_issue_view,
+)
+from app.services.qa import QaService, is_guest
+from app.services.qa_comment import QaCommentService
 from app.services.requirement_document import RequirementDocumentService
 from app.services.requirement_item import RequirementService
 from app.services.requirement_section import RequirementSectionService
@@ -234,7 +243,7 @@ class McpOperationsService:
                 from app.services.mcp_development import McpDevelopmentService
 
                 return McpDevelopmentService().read(db, user, operation.tool, data)
-            return self.read(db, operation.tool, data)
+            return self.read(db, operation.tool, data, user)
         key = data.idempotency_key
         self.repository.lock_operation(db, connection.id, key)
         connection, user = self.auth.valid_connection(db, connection.id)
@@ -296,6 +305,60 @@ class McpOperationsService:
             raise NotFoundError()
         return row
 
+    def migrated(
+        self,
+        db: Session,
+        user: User | None,
+        target_type: str,
+        row,
+        *,
+        lock: bool = False,
+    ) -> QaItem | None:
+        """Q&Aへ移行済みのopen_issueは、移行先のQ&Aを読み書きする（OI-002）。
+
+        ツール名・引数・公開範囲は変えない。Q&Aの閲覧権限がなければ見つからない扱い。
+        """
+        if target_type != "open_issue" or user is None:
+            return None
+        item = migrated_qa_item(db, row.id, lock=lock)
+        if item is None:
+            return None
+        if item.deleted_at is not None:
+            raise NotFoundError()
+        return QaService().get_visible(db, user, item.project_id, item.id)
+
+    def comment_migrated(
+        self, db: Session, user: User, row, item: QaItem, data
+    ) -> dict:
+        """移行済みのopen_issueへの指摘は、移行先Q&Aの社内向けコメントにする。"""
+        if data.field not in OPEN_ISSUE_FIELD_TO_QA:
+            raise BadRequestError(messages.MCP_INVALID_ANCHOR)
+        if item.version != data.version:
+            raise VersionConflictError(summary(row))
+        value = getattr(item, OPEN_ISSUE_FIELD_TO_QA[data.field], None) or ""
+        if value[data.quote_start : data.quote_start + len(data.quote)] != data.quote:
+            raise ConflictError(messages.MCP_STALE_QUOTE)
+        if not QaService().authorization.has_project_permission(
+            db, user=user, project_id=item.project_id, permission_code="qa:comment"
+        ):
+            raise ForbiddenError()
+        label = OPEN_ISSUE_FIELD_LABELS[data.field]
+        comment = QaCommentService().add(
+            db,
+            user,
+            item,
+            body=f"{label}の「{data.quote}」について\n\n{data.body}",
+            audience="internal",
+        )
+        return {
+            "id": comment.id,
+            "target_type": data.target_type,
+            "target_id": data.target_id,
+            "target_anchor": None,
+            "qa_item_id": item.id,
+            "qa_code": item.qa_code,
+        }
+
     def task(self, db: Session, project_id: int, task_id: int):
         """同じ組織でも別Projectのタスクは操作しない。"""
         task = self.tasks.get_task(db, task_id)
@@ -318,7 +381,7 @@ class McpOperationsService:
             "page_size": data.page_size,
         }
 
-    def read(self, db: Session, name: str, data) -> dict:
+    def read(self, db: Session, name: str, data, user: User | None = None) -> dict:
         """参照結果を小さく保ち、必要な本文は明示的に取得する。"""
         if name in {
             "list_requirement_sections",
@@ -425,7 +488,14 @@ class McpOperationsService:
                 "requirement_item": RequirementRead,
                 "open_issue": RequirementOpenIssueRead,
             }[data.target_type]
-            result = schema.model_validate(row).model_dump(mode="json")
+            migrated = self.migrated(db, user, data.target_type, row)
+            result = schema.model_validate(
+                open_issue_view(
+                    row, migrated, guest=user is not None and is_guest(user)
+                )
+                if migrated is not None
+                else row
+            ).model_dump(mode="json")
             if data.target_type == "document":
                 result["sections"] = [
                     summary(section)
@@ -533,6 +603,9 @@ class McpOperationsService:
             row = self.target(
                 db, project_id, data.target_type, data.target_id, lock=True
             )
+            migrated = self.migrated(db, user, data.target_type, row, lock=True)
+            if migrated is not None:
+                return self.comment_migrated(db, user, row, migrated, data)
             self.version(row, data.version)
             fields = {
                 "document": {

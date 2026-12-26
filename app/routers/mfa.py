@@ -36,7 +36,7 @@ from app.schemas.mfa import (
     MfaTotpSetup,
 )
 from app.services.mfa import MfaService
-from app.services.request_limit import consume_mfa_budget
+from app.services.request_limit import consume_daily_budget, consume_mfa_budget
 
 service = MfaService()
 
@@ -240,6 +240,8 @@ def regenerate_mfa_codes(
     user: User = Depends(get_current_user), db: Session = Depends(get_db)
 ) -> list[str]:
     """直近認証後に復旧コードを一度だけ表示する。"""
+    # 再発行のたびに通知メールを送るため、1日の回数を限る。
+    consume_daily_budget("mfa-codes-day", str(user.id), 10)
     return service.regenerate_codes(db, user, normal_session(db, user))
 
 

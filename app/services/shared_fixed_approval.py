@@ -12,6 +12,7 @@ from app.core.exceptions import (
     NotFoundError,
     VersionConflictError,
 )
+from app.db.session import independent_engine
 from app.models.artifact_release import ArtifactRelease
 from app.models.fixed_approval import FixedApprovalEvent
 from app.models.session import UserSession
@@ -339,7 +340,7 @@ class SharedFixedApprovalService:
     @retry_publication_operation
     def decide(self, original, user, publication_id, approval_id, data):
         """公開停止と二重判断を直列化し、本人判断と監査を一括commitする。"""
-        with original.get_bind().engine.connect() as connection:
+        with independent_engine(original.get_bind().engine).connect() as connection:
             binding = self.repository.binding(connection, approval_id)
         if binding is None or binding["publication_id"] != publication_id:
             raise NotFoundError()

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core import error_messages
 from app.core.exceptions import BadRequestError, NotFoundError
+from app.models.qa import QaItem
 from app.models.requirement import (
     Requirement,
     RequirementChangeLog,
@@ -18,6 +19,7 @@ from app.models.requirement import (
     RequirementSection,
     RequirementTargetComment,
 )
+from app.repositories.qa import QaRepository
 from app.repositories.requirement_change_log import RequirementChangeLogRepository
 from app.repositories.requirement_document import RequirementDocumentRepository
 from app.repositories.requirement_item import RequirementRepository
@@ -52,6 +54,64 @@ class RequirementDocumentExportResult:
     content: str
 
 
+QA_STATUS_LABELS = {
+    "awaiting_answer": "回答待ち",
+    "awaiting_confirmation": "確認待ち",
+    "resolved": "解決済み",
+    "withdrawn": "取り下げ",
+}
+
+
+@dataclass(frozen=True)
+class ExportOpenIssue:
+    """出力の未決事項の章の1件。未移行の未決事項と、紐付いたQ&Aを同じ形にする。
+
+    OI-002：要件定義書に紐付いたQ&A（移行済みの未決事項を含む）から章を作る。
+    """
+
+    id: str
+    issue_code: str
+    title: str
+    status: str
+    assignee_id: int | None
+    due_date: date | None
+    impact_scope: str | None
+    description: str | None
+    resolution: str | None
+    related_requirement_id: int | None
+
+    @classmethod
+    def from_issue(cls, issue: RequirementOpenIssue) -> "ExportOpenIssue":
+        return cls(
+            id=str(issue.id),
+            issue_code=issue.issue_code,
+            title=issue.title,
+            # 未移行の未決事項は従来の出力を変えない（状態はコードのまま）。
+            status=issue.status,
+            assignee_id=issue.assignee_id,
+            due_date=issue.due_date,
+            impact_scope=issue.impact_scope,
+            description=issue.description,
+            resolution=issue.resolution,
+            related_requirement_id=issue.related_requirement_id,
+        )
+
+    @classmethod
+    def from_qa(cls, item: QaItem, requirement_id: int | None) -> "ExportOpenIssue":
+        return cls(
+            id=f"qa-{item.id}",
+            issue_code=item.qa_code,
+            title=item.title,
+            status=QA_STATUS_LABELS.get(item.status, item.status),
+            assignee_id=item.answerer_id,
+            due_date=item.due_date,
+            impact_scope=item.impact_scope,
+            description=item.question or None,
+            resolution=item.answer,
+            related_requirement_id=requirement_id,
+        )
+
+
 @dataclass(frozen=True)
 class RequirementExportData:
     """選択・掲載順を確定した出力データ。本文の見出しを構造境界に使わない。"""
@@ -59,7 +119,7 @@ class RequirementExportData:
     document: RequirementDocument
     sections: list[RequirementSection]
     requirements_by_section: dict[int | None, list[Requirement]]
-    open_issues: list[RequirementOpenIssue]
+    open_issues: list[ExportOpenIssue]
     comments: list[RequirementTargetComment]
     change_logs: list[RequirementChangeLog]
     include_comments: bool
@@ -98,6 +158,7 @@ class RequirementExportService:
         self.open_issue_repository = (
             open_issue_repository or RequirementOpenIssueRepository()
         )
+        self.qa_repository = QaRepository()
         self.target_comment_repository = (
             target_comment_repository or RequirementTargetCommentRepository()
         )
@@ -114,6 +175,7 @@ class RequirementExportService:
         document_id: int,
         export_in: RequirementDocumentExportCreate,
         actor_id: int | None = None,
+        customer_only: bool = False,
     ) -> RequirementDocumentExportResult:
         """要件定義書を指定形式で出力する。
 
@@ -148,6 +210,7 @@ class RequirementExportService:
                 include_comments=export_in.include_comments,
                 include_change_logs=export_in.include_change_logs,
                 section_ids=export_in.section_ids,
+                customer_only=customer_only,
             )
             content = base64.b64encode(
                 render_document(data, self._format_value)
@@ -161,6 +224,7 @@ class RequirementExportService:
                 include_comments=export_in.include_comments,
                 include_change_logs=export_in.include_change_logs,
                 section_ids=export_in.section_ids,
+                customer_only=customer_only,
             )
             content = render_document(data, self._format_value)
         else:
@@ -170,6 +234,7 @@ class RequirementExportService:
                 include_comments=export_in.include_comments,
                 include_change_logs=export_in.include_change_logs,
                 section_ids=export_in.section_ids,
+                customer_only=customer_only,
             )
             content = self._build_export_content(markdown_content, export_in.format)
         change_log_new_value = {
@@ -178,7 +243,10 @@ class RequirementExportService:
             "include_change_logs": export_in.include_change_logs,
         }
         if export_in.section_ids is not None:
-            change_log_new_value["section_ids"] = export_in.section_ids
+            # 同じIDの繰り返しで履歴を際限なく大きくできないよう、1件ずつ残す。
+            change_log_new_value["section_ids"] = list(
+                dict.fromkeys(export_in.section_ids)
+            )
         self.change_log_service.record(
             db,
             document_id=document.id,
@@ -418,6 +486,7 @@ class RequirementExportService:
         include_comments: bool,
         include_change_logs: bool,
         section_ids: list[int] | None,
+        customer_only: bool = False,
     ) -> str:
         """要件定義書のMarkdown本文を生成する。"""
         data = self._get_export_data(
@@ -426,6 +495,7 @@ class RequirementExportService:
             include_comments=include_comments,
             include_change_logs=include_change_logs,
             section_ids=section_ids,
+            customer_only=customer_only,
         )
         return self._markdown_from_data(data)
 
@@ -437,11 +507,12 @@ class RequirementExportService:
         include_comments: bool,
         include_change_logs: bool,
         section_ids: list[int] | None,
+        customer_only: bool = False,
     ) -> RequirementExportData:
         """既存の取得・選択条件を全rendererで共有する。"""
         sections = self.section_repository.list_by_document(db, document.id)
         requirements = self.requirement_repository.list_by_document(db, document.id)
-        open_issues = self.open_issue_repository.list_by_document(db, document.id)
+        open_issues = self._open_issues(db, document, customer_only=customer_only)
         comments = (
             self.target_comment_repository.list_by_document(db, document.id)
             if include_comments
@@ -532,14 +603,14 @@ class RequirementExportService:
         document: RequirementDocument,
         sections: list[RequirementSection],
         requirements: list[Requirement],
-        open_issues: list[RequirementOpenIssue],
+        open_issues: list[ExportOpenIssue],
         comments: list[RequirementTargetComment],
         change_logs: list[RequirementChangeLog],
         section_ids: list[int],
     ) -> tuple[
         list[RequirementSection],
         list[Requirement],
-        list[RequirementOpenIssue],
+        list[ExportOpenIssue],
         list[RequirementTargetComment],
         list[RequirementChangeLog],
     ]:
@@ -676,9 +747,29 @@ class RequirementExportService:
                 )
         return lines
 
+    def _open_issues(
+        self, db: Session, document: RequirementDocument, *, customer_only: bool
+    ) -> list[ExportOpenIssue]:
+        """未移行の未決事項と、要件定義書に紐付いたQ&Aを章の順に並べる。
+
+        移行済みのQ&Aは元の未決事項の順、その後に新しく紐付いたQ&Aを並べる。
+        ゲストの出力では、顧客公開のQ&Aだけを載せる（Q&Aの公開範囲と同じ）。
+        """
+        issues = [
+            ExportOpenIssue.from_issue(issue)
+            for issue in self.open_issue_repository.list_by_document(db, document.id)
+        ]
+        items = self.qa_repository.document_items(
+            db, document.project_id, document.id, customer_only=customer_only
+        )
+        return issues + [
+            ExportOpenIssue.from_qa(item, requirement_id)
+            for item, requirement_id in items
+        ]
+
     def _build_open_issue_lines(
         self,
-        open_issues: list[RequirementOpenIssue],
+        open_issues: list[ExportOpenIssue],
     ) -> list[str]:
         """未決事項一覧のMarkdown行を生成する。"""
         lines = ["## 未決事項", ""]

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
 from app.models.project import Project, ProjectMember
+from app.models.qa import QaItem
 from app.models.requirement import (
     Requirement,
     RequirementChangeLog,
@@ -30,8 +31,9 @@ from app.models.test_design import (
 from app.models.test_design import (
     TestItem as ItemModel,
 )
-from app.models.user import User
+from app.models.user import User, UserType
 from app.routers.projects import overview_service
+from app.services.home import home_today
 from app.services.test_design import TestDesignService as DesignService
 from app.services.test_design_cases import case_sources, source_hash
 from tests.helpers.auth import authorize_as
@@ -182,6 +184,9 @@ def test_overview_counts_current_entities_and_shows_project_activity(
     assert history.status_code == 200, history.text
     assert len(history.json()["items"]) == 2
     assert history.json()["has_more"] is True
+    activities = f"/projects/{project.id}/activities"
+    assert client.get(activities, params={"page": 100}).json()["items"] == []
+    assert client.get(activities, params={"page": 101}).status_code == 400
 
 
 def test_overview_requires_membership(
@@ -218,3 +223,272 @@ def test_overview_omits_domain_without_read_permission(
     assert response.status_code == 200, response.text
     assert response.json()["tests"] is None
     assert response.json()["tasks"]["total"] == 0
+
+
+def group_map(data: dict) -> dict[str, dict]:
+    """種類を名前で引けるようにする。"""
+    return {group["kind"]: group for group in data["attention_groups"]}
+
+
+def add_qa(db: Session, project: Project, number: int, **values) -> QaItem:
+    """採番と状態を指定してQ&Aを直接登録する。承認前の扱いには要件定義書が必須。"""
+    if values.get("blocks_approval"):
+        document = RequirementDocument(
+            project_id=project.id, document_code=f"DOC-{number}", title="要件定義書"
+        )
+        db.add(document)
+        db.flush()
+        values["requirement_document_id"] = document.id
+    item = QaItem(
+        project_id=project.id,
+        qa_code=f"QA-{number}",
+        title=values.pop("title", f"質問{number}"),
+        **values,
+    )
+    db.add(item)
+    db.flush()
+    return item
+
+
+def test_attention_groups_keep_every_kind_visible(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_requirement_document: Callable[..., RequirementDocument],
+    create_test_requirement: Callable[..., Requirement],
+    create_test_task: Callable[..., Task],
+) -> None:
+    """期限超過が多くてもほかの種類を隠さない（AC-14）。他案件は数えない。"""
+    user = create_test_user(email="groups@example.com", name="担当 花子")
+    project = create_test_project(project_code="GROUPS")
+    other = create_test_project(project_code="GROUPS-OTHER")
+    assign_project_role(user=user, project=project, role_key="viewer")
+    today = home_today("Asia/Tokyo")
+    for n in range(12):
+        task = create_test_task(
+            project=project, task_code=f"TASK-{n}", title=f"超過{n}"
+        )
+        task.due_date = today - timedelta(days=n + 1)
+        task.assignee_id = user.id if n == 11 else None
+    create_test_task(project=project, task_code="TASK-B").status = "blocked"
+    for n in range(2):
+        bug = create_test_task(project=project, task_code=f"BUG-{n}")
+        bug.task_type = "bug"
+        bug.priority = "critical" if n == 0 else "low"
+    document = create_test_requirement_document(project=project)
+    for n in range(3):
+        create_test_requirement(document=document, requirement_code=f"REQ-{n}")
+    create_test_task(project=other, task_code="OTHER").due_date = today - timedelta(90)
+    add_qa(db, other, 1, due_date=today - timedelta(days=90), blocks_approval=True)
+    db.commit()
+    authorize_as(client, user)
+
+    data = client.get(f"/projects/{project.id}/overview").json()
+    assert data["today"] == today.isoformat()
+    assert [(g["kind"], g["total"]) for g in data["attention_groups"]] == [
+        ("task_blocked", 1),
+        ("task_overdue", 12),
+        ("issue_open", 2),
+        ("requirement_uncovered", 3),
+    ]
+    groups = group_map(data)
+    overdue = groups["task_overdue"]
+    assert overdue["oldest_due_date"] == (today - timedelta(days=12)).isoformat()
+    assert [item["title"] for item in overdue["items"]] == ["超過11", "超過10", "超過9"]
+    assert [item["owner_name"] for item in overdue["items"]] == [
+        "担当 花子",
+        None,
+        None,
+    ]
+    assert groups["issue_open"]["items"][0]["code"] == "BUG-0"
+    assert data["tasks"]["overdue"] == 12 and data["issues"]["open"] == 2
+    # 以前の画面が読む行には、追加した項目を混ぜない。
+    assert len(data["attention"]) == 10
+    assert set(data["attention"][0]) == {
+        "kind",
+        "code",
+        "title",
+        "state",
+        "target_id",
+        "document_id",
+        "design_id",
+    }
+
+
+def test_attention_groups_count_twice_but_show_rows_once(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_task: Callable[..., Task],
+) -> None:
+    """重複する項目は件数に両方で数え、行は上の種類にだけ出す（AC-15・AC-16）。"""
+    asker = create_test_user(email="asker-groups@example.com", name="質問者")
+    answerer = create_test_user(email="answerer-groups@example.com", name="回答者")
+    project = create_test_project(project_code="OVERLAP")
+    assign_project_role(user=asker, project=project, role_key="viewer")
+    today = home_today("Asia/Tokyo")
+    task = create_test_task(project=project, task_code="TASK-1")
+    task.status = "blocked"
+    task.due_date = today - timedelta(days=2)
+    due_today = create_test_task(project=project, task_code="TASK-2")
+    due_today.due_date = today
+    people = {"asker_id": asker.id, "answerer_id": answerer.id}
+    for n, status in enumerate(
+        ("awaiting_confirmation", "awaiting_answer", "resolved", "withdrawn"), 1
+    ):
+        add_qa(
+            db,
+            project,
+            n,
+            status=status,
+            blocks_approval=True,
+            due_date=today - timedelta(days=4) if n != 1 else None,
+            **people,
+        )
+    db.commit()
+    authorize_as(client, asker)
+
+    data = client.get(f"/projects/{project.id}/overview").json()
+    assert data["qa"] == {
+        "total": 4,
+        "unresolved": 2,
+        "overdue": 1,
+        "blocks_approval": 2,
+    }
+    groups = group_map(data)
+    assert list(groups) == [
+        "qa_blocks_approval",
+        "task_blocked",
+        "task_overdue",
+        "qa_overdue",
+    ]
+    # 期限なしは最後。回答待ちは回答者、確認待ちは質問者が担当。
+    assert [
+        (item["code"], item["owner_name"], item["state"])
+        for item in groups["qa_blocks_approval"]["items"]
+    ] == [("QA-2", "回答者", "回答待ち"), ("QA-1", "質問者", "確認待ち")]
+    for kind in ("task_overdue", "qa_overdue"):
+        assert groups[kind]["total"] == 1 and groups[kind]["items"] == []
+    assert data["tasks"]["overdue"] == 1
+
+    listed = client.get(
+        f"/projects/{project.id}/qa-items",
+        params={
+            "blocks_approval": "true",
+            "status": ["awaiting_answer", "awaiting_confirmation"],
+        },
+    ).json()
+    assert {row["qa_code"] for row in listed["items"]} == {"QA-1", "QA-2"}
+    summary = client.get(
+        f"/projects/{project.id}/qa-items/summary", params={"blocks_approval": "false"}
+    ).json()
+    assert summary["total"] == 0
+
+
+def test_overview_hides_internal_qa_from_guest(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+) -> None:
+    """ゲスト種別は顧客公開だけを数え、承認前の扱いを件数からも推測できない（AC-21）。"""
+    guest = create_test_user(email="guest-groups@example.com")
+    guest.user_type = UserType.GUEST
+    project = create_test_project(project_code="GUEST")
+    assign_project_role(user=guest, project=project, role_key="viewer")
+    late = home_today("Asia/Tokyo") - timedelta(days=1)
+    for n in range(1, 7):
+        add_qa(
+            db,
+            project,
+            n,
+            title="顧客公開" if n > 4 else "社内限定",
+            visibility="customer" if n > 4 else "internal",
+            blocks_approval=n in (1, 5),
+            due_date=late,
+        )
+    db.commit()
+    authorize_as(client, guest)
+
+    response = client.get(f"/projects/{project.id}/overview")
+    data = response.json()
+    assert data["qa"] == {
+        "total": 2,
+        "unresolved": 2,
+        "overdue": 2,
+        "blocks_approval": None,
+    }
+    groups = group_map(data)
+    assert list(groups) == ["qa_overdue"]
+    assert [item["code"] for item in groups["qa_overdue"]["items"]] == ["QA-5", "QA-6"]
+    assert "社内限定" not in response.text
+    # 条件に使っても、付いている件数が分からない。
+    for value in ("true", "false"):
+        listed = client.get(
+            f"/projects/{project.id}/qa-items", params={"blocks_approval": value}
+        ).json()
+        assert listed["total"] == 2
+        assert all(row["blocks_approval"] is False for row in listed["items"])
+
+
+def test_overview_groups_follow_read_permissions(
+    client: TestClient,
+    db: Session,
+    monkeypatch: MonkeyPatch,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_requirement_document: Callable[..., RequirementDocument],
+    create_test_requirement: Callable[..., Requirement],
+    create_test_task: Callable[..., Task],
+) -> None:
+    """閲覧権限のない領域は、指標も種類も返さない（AC-22）。"""
+    user = create_test_user(email="partial-groups@example.com")
+    project = create_test_project(project_code="PARTIAL")
+    assign_project_role(user=user, project=project, role_key="viewer")
+    create_test_task(project=project, task_code="TASK-1").status = "blocked"
+    create_test_requirement(document=create_test_requirement_document(project=project))
+    add_qa(db, project, 1, blocks_approval=True)
+    db.commit()
+    authorize_as(client, user)
+    for code, field, kind in (
+        ("qa:read", "qa", "qa_blocks_approval"),
+        ("task:read", "tasks", "task_blocked"),
+        ("requirement:read", "requirements", "requirement_uncovered"),
+    ):
+        monkeypatch.setattr(
+            overview_service, "_can", lambda _db, _user, _id, asked: asked != code
+        )
+        data = client.get(f"/projects/{project.id}/overview").json()
+        assert data[field] is None
+        assert set(group_map(data)) == {
+            "qa_blocks_approval",
+            "task_blocked",
+            "requirement_uncovered",
+        } - {kind}
+
+
+def test_overview_today_uses_requested_timezone(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+) -> None:
+    """期限の判定日は引数の地域の暦日で、不正な地域は受け付けない。"""
+    user = create_test_user(email="zone-overview@example.com")
+    project = create_test_project(project_code="ZONE")
+    assign_project_role(user=user, project=project, role_key="viewer")
+    authorize_as(client, user)
+    url = f"/projects/{project.id}/overview"
+    # この2地域は常に暦日が異なる（UTC+14とUTC-11）。
+    days = {
+        client.get(url, params={"timezone": zone}).json()["today"]
+        for zone in ("Pacific/Kiritimati", "Pacific/Pago_Pago")
+    }
+    assert len(days) == 2
+    assert client.get(url, params={"timezone": "invalid"}).status_code == 422

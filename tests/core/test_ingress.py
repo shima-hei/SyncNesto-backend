@@ -1,6 +1,8 @@
 """公開APIがDB処理前に不正アクセスを拒否することを確認する。"""
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -10,6 +12,7 @@ from sqlalchemy.exc import OperationalError
 from app.core.config import settings
 from app.core.ingress import IngressMiddleware
 from app.core.middleware import register_middleware
+from app.core.security import create_access_token
 from app.main import create_app
 
 
@@ -114,6 +117,31 @@ def test_shared_budget_is_required(
     response = ingress_client.post("/auth/login", headers=headers)
     assert response.status_code == 503
     assert "database unavailable" not in response.text
+
+
+@pytest.mark.no_db
+def test_member_requests_have_separate_shared_budget(
+    ingress_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """署名を確認できたログイン済みの要求だけを、匿名の要求と別に数える。"""
+    groups = []
+    monkeypatch.setattr(
+        "app.core.ingress.consume_request_budget",
+        lambda *args: groups.append(args[3]) or 0,
+    )
+    headers = {"X-Syncnesto-BFF-Key": "s" * 48}
+    token = create_access_token(
+        subject="member@example.com",
+        session_id=uuid4(),
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    for cookie in ("", f"{settings.auth_cookie_name}=forged"):
+        ingress_client.get("/unknown", headers={**headers, "Cookie": cookie})
+    ingress_client.get(
+        "/unknown",
+        headers={**headers, "Cookie": f"{settings.auth_cookie_name}={token}"},
+    )
+    assert groups == ["anonymous", "anonymous", "member"]
 
 
 def production_settings(app_env: str = "production", *, demo_mode: bool = False):

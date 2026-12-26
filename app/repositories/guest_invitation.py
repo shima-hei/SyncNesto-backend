@@ -27,6 +27,21 @@ class GuestInvitationRepository:
             query = query.with_for_update()
         return db.execute(query).mappings().first()
 
+    def pending_for(self, db, project_id, user_id):
+        """本人宛ての返答待ち招待をロックする。宛先ごとに1件しか存在しない。"""
+        table = self.invitations
+        query = (
+            select(table)
+            .join(User, func.lower(User.email) == func.lower(table.c.recipient_email))
+            .where(
+                table.c.project_id == project_id,
+                table.c.status == "pending",
+                User.id == user_id,
+            )
+            .with_for_update(of=table)
+        )
+        return db.execute(query).mappings().first()
+
     def check(self, db, identity, proof_hash):
         """確認Cookieだけでは他の招待を参照できない。"""
         t = self.checks
