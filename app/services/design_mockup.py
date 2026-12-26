@@ -56,6 +56,7 @@ def safe_raster_url(value: str) -> bool:
     except (
         UnidentifiedImageError,
         binascii.Error,
+        IndexError,  # 画像データのないPNGでPillowのverifyが送出する。
         OSError,
         SyntaxError,
         ValueError,
