@@ -228,13 +228,23 @@ def _wbs(tasks: list[GanttWorkbookTask]) -> list[tuple[str, GanttWorkbookTask]]:
         parent = task.parent_task_id if task.parent_task_id in ids else None
         by_parent.setdefault(parent, []).append(task)
 
-    def visit(parent: int | None, prefix: str):
-        for index, task in enumerate(by_parent.get(parent, []), 1):
-            number = f"{prefix}{index}"
-            yield number, task
-            yield from visit(task.id, number + ".")
+    def numbered(parent: int | None, prefix: str):
+        # 後ろから積み、取り出すときに並び順へ戻す。
+        rows = enumerate(by_parent.get(parent, []), 1)
+        return [(f"{prefix}{index}", task) for index, task in rows][::-1]
 
-    return list(visit(None, ""))
+    # 親子の深さに上限がないため、再帰を使わない。
+    result: list[tuple[str, GanttWorkbookTask]] = []
+    stack = numbered(None, "")
+    while stack:
+        number, task = stack.pop()
+        result.append((number, task))
+        stack.extend(numbered(task.id, number + "."))
+    return result
+
+
+MAX_WORKBOOK_TASKS = 10_000
+MAX_WORKBOOK_CELLS = 500_000
 
 
 def generate_gantt_workbook(
@@ -250,7 +260,12 @@ def generate_gantt_workbook(
     tasks, edges, milestones = TaskService().get_gantt_workbook(
         db, project_id, task_ids
     )
+    if len(tasks) > MAX_WORKBOOK_TASKS:
+        raise BadRequestError(
+            "Excelへ出力できるタスクは10,000件までです。対象を絞ってください。"
+        )
     selected = {task.id: task for task in tasks}
+    filled = 0
     gantt, wbs, relations, holidays = (Sheet() for _ in range(4))
     date_columns = [request.start + timedelta(days=i) for i in range(span)]
     gantt.row(
@@ -307,6 +322,11 @@ def generate_gantt_workbook(
             fills = range(
                 7 + (first - request.start).days, 8 + (last - request.start).days
             )
+            filled += len(fills)
+            if filled > MAX_WORKBOOK_CELLS:
+                raise BadRequestError(
+                    "Excelの出力量が上限を超えます。表示期間を短くしてください。"
+                )
         gantt.row(
             [
                 number,

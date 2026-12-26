@@ -48,7 +48,7 @@ def current_user_response(
     db: Session, user: User, roles: list[Role]
 ) -> CurrentUserRead:
     """本人更新でもデモの利用状態と短期URLを維持する。"""
-    result = build_current_user_response(user, roles, storage_service.for_demo(db))
+    result = build_current_user_response(user, roles, storage_service.for_session(db))
     if demo_id := db.info.get("demo_id"):
         demo = DemoService().repository.lock(db, demo_id)
         assert demo is not None

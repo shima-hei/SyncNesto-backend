@@ -11,10 +11,12 @@ from app.core import error_messages
 from app.core.config import settings
 from app.core.exceptions import BadRequestError
 from app.schemas.file_upload import FileUploadPlan, FileUploadRequest
+from app.services.request_limit import consume_daily_budget
 from app.services.storage import StorageService
 
 logger = logging.getLogger(__name__)
 UPLOAD_AUDIENCE = "file-upload"
+DAILY_UPLOAD_MIB = 5_000
 
 
 class FileUploadService:
@@ -33,6 +35,14 @@ class FileUploadService:
         expires_in = settings.file_upload_url_expires_seconds
         if not 1 <= expires_in <= 3600:
             raise RuntimeError("FILE_UPLOAD_URL_EXPIRES_SECONDS must be 1..3600")
+        if self.storage.demo_db is None:
+            # 完了しない送信も含め、1人が1日に置ける合計をMiB単位で制限する。
+            consume_daily_budget(
+                "upload-day",
+                str(user_id),
+                DAILY_UPLOAD_MIB,
+                amount=max(1, -(-data.byte_size // 1_048_576)),
+            )
         upload_id = uuid4()
         key = self.storage.object_key(f"pending-uploads/{user_id}/{upload_id}")
         self.storage.reserve(key, data.byte_size, expires_in, upload_id)

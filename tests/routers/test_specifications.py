@@ -87,6 +87,38 @@ def test_review_thread_count_excludes_replies_and_is_project_scoped(
     )
 
 
+@pytest.mark.parametrize("kind", ["specification", "task"])
+def test_audit_failure_reverts_creation(client, context, db, monkeypatch, kind):
+    """監査書込みだけが失敗しても本体と履歴を残さない。"""
+    from sqlalchemy import select
+
+    from app.models.specification import Specification
+    from app.models.task import Task, TaskChangeLog
+    from app.services.audit_log import AuditLogService
+
+    _, project, base = context
+
+    def fail(*args, **kwargs):
+        assert kwargs["commit"] is False
+        raise RuntimeError("injected audit failure")
+
+    monkeypatch.setattr(AuditLogService, "record", fail)
+    with pytest.raises(RuntimeError, match="injected audit failure"):
+        if kind == "specification":
+            create(client, base)
+        else:
+            client.post(
+                f"/projects/{project.id}/tasks",
+                json={
+                    "title": "監査の原子性",
+                    "task_type": "backend",
+                    "priority": "high",
+                },
+            )
+    for model in (Specification, Task, TaskChangeLog):
+        assert db.scalar(select(model.id).where(model.project_id == project.id)) is None
+
+
 def test_review_fix_reopen_and_history(client, context):
     """指摘先の更新を通知し、確認・解決後にだけ承認できる。"""
     _, _, base = context

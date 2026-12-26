@@ -26,7 +26,7 @@ from app.core.exceptions import (
     NotFoundError,
     VersionConflictError,
 )
-from app.core.security import get_password_hash
+from app.core.security import get_password_hash, verify_password
 from app.db.base import Base
 from app.db.session import independent_engine
 from app.models.artifact_publication_access import ProjectGuestParticipation
@@ -54,12 +54,20 @@ def secret_digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def mail_name(value):
+    """改行と制御文字を除いて短くし、URLとして解釈される記号を無効にする。"""
+    text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+    text = text.replace("://", " ").replace("「", "(").replace("」", ")")
+    return text if len(text) <= 60 else text[:60] + "…"
+
+
 def input_digest(kind, data):
-    """初回パスワードを推測検証できる単純hashとして保存しない。"""
+    """初回パスワードは、推測の照合に使える値としても残さない。"""
     return hmac.new(
         settings.secret_key.encode(),
         json.dumps(
-            {"kind": kind, "data": data.model_dump(mode="json")}, sort_keys=True
+            {"kind": kind, "data": data.model_dump(mode="json", exclude={"password"})},
+            sort_keys=True,
         ).encode(),
         hashlib.sha256,
     ).hexdigest()
@@ -364,8 +372,11 @@ class GuestInvitationService:
             organization, project = self.project(db, project_id)
         origin = settings.frontend_public_url.rstrip("/")
         link = f"{origin}/guest-invitations/{identity}#token={token}"
+        # 名称は招待元が自由に付けられるため、案内文やリンクに見せかけられない形にする。
+        organization, project = mail_name(organization), mail_name(project)
         body = (
-            f"{organization} / {project} への参加のご案内です。\n{link}\n\n"
+            f"Syncnestoのプロジェクトへの招待です。\n{link}\n\n"
+            f"招待元: 「{organization}」\nプロジェクト: 「{project}」\n"
             f"招待期限: {row['expires_at'].isoformat()}\n"
             f"参加期限: {row['participation_expires_at'].isoformat()}\n"
             "参加と資料ごとの公開・承認権限は別です。"
@@ -379,10 +390,11 @@ class GuestInvitationService:
                     subject="[Syncnesto LOCAL] プロジェクトへの招待",
                     text=body,
                     html=(
-                        f"<p>{escape(organization)} / {escape(project)}"
-                        " への招待です。</p>"
+                        "<p>Syncnestoのプロジェクトへの招待です。</p>"
                         f'<p><a href="{escape(link, quote=True)}">'
                         "招待内容を確認する</a></p>"
+                        f"<p>招待元: 「{escape(organization)}」<br>"
+                        f"プロジェクト: 「{escape(project)}」</p>"
                         "<p>参加と資料公開・承認は別です。</p>"
                     ),
                     idempotency_key=f"guest-invitation/{identity}/{row['token_generation']}",
@@ -447,6 +459,27 @@ class GuestInvitationService:
                 data,
                 reason=data.reason.strip(),
             )
+
+    def revoke_pending(self, db, actor, project_id, user_id, data):
+        """参加の失効と同じtransactionで、本人宛てに残る招待も取り消す。"""
+        row = self.repository.pending_for(db, project_id, user_id)
+        if row is None:
+            return
+        self.repository.update(
+            db,
+            self.repository.invitations,
+            row["id"],
+            status="revoked",
+            version=row["version"] + 1,
+        )
+        self.record(
+            db,
+            self.require_row(db, row["id"]),
+            "revoked",
+            actor,
+            data,
+            reason=data.reason.strip(),
+        )
 
     @staticmethod
     def project(db, project_id):
@@ -679,7 +712,12 @@ class GuestInvitationService:
                 raise ConflictError()
             previous = self.repository.previous(db, identity, data.request_id)
             if previous:
-                if previous["request_digest"] != input_digest("registered", data):
+                person = self.target(db, row)
+                if (
+                    previous["request_digest"] != input_digest("registered", data)
+                    or person is None
+                    or not verify_password(data.password, person.hashed_password)
+                ):
                     raise DuplicateResourceError()
                 return self.recipient_read(db, row)
             self.version(row, data)

@@ -348,11 +348,11 @@ def delete_test_evidence(
     case_id: UUID,
     execution_id: UUID,
     evidence_id: UUID,
-    _: User = Depends(require_project_permission("test_case:execute")),
+    user: User = Depends(require_project_permission("test_case:execute")),
     db: Session = Depends(get_db),
 ) -> Response:
     """明示的に指定された証跡を一覧から削除する。"""
     evidence_service.delete(
-        db, project_id, design_id, case_id, execution_id, evidence_id
+        db, project_id, design_id, case_id, execution_id, evidence_id, user.id
     )
     return Response(status_code=204)

@@ -26,7 +26,10 @@ from app.models.tenant import Tenant, TenantMember
 from app.models.user import User
 from app.services.account_action import AccountActionService
 from app.services.email import EmailService, OutgoingEmail
-from app.services.request_limit import consume_email_request_budget
+from app.services.request_limit import (
+    consume_daily_budget,
+    consume_email_request_budget,
+)
 from tests.fakes.storage import FakeStorageService
 from tests.helpers.auth import authorize_as, create_session_token
 
@@ -935,3 +938,26 @@ def test_member_registration_is_rate_limited_before_creating_identity(
     assert codes == [201] * 5 + [429]
     assert db.query(User).filter(User.email == "limit-5@example.com").count() == 0
     assert len(mail.messages) == 5
+
+
+def test_daily_budget_survives_minutes_and_resets_next_day(request_limit_clock):
+    """分ごとの掃除で消えず、日付が変われば数え直す。"""
+    address, ip = "budget-day@example.com", "192.0.2.50"
+    for _ in range(5):
+        for _ in range(2):
+            consume_email_request_budget(address, ip)
+        request_limit_clock["seconds"] += 60
+    with pytest.raises(AccountActionRateLimitedError):
+        consume_email_request_budget(address, ip)
+    # 別の利用元から申請する本人は止めない。
+    consume_email_request_budget(address, "192.0.2.51")
+    request_limit_clock["seconds"] += 86_400
+    consume_email_request_budget(address, ip)
+
+
+def test_daily_budget_counts_amount(request_limit_clock):
+    """容量のような重み付きの上限も、超える要求だけを拒否する。"""
+    consume_daily_budget("test-day", "user", 10, amount=8)
+    with pytest.raises(AccountActionRateLimitedError):
+        consume_daily_budget("test-day", "user", 10, amount=3)
+    consume_daily_budget("test-day", "user", 10, amount=2)

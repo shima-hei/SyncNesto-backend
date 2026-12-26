@@ -106,6 +106,33 @@ def test_invalid_size_does_not_access_storage(storage, size):
     storage.destination.get_object.assert_not_called()
 
 
+def test_existing_copy_is_verified_in_bounded_reads(storage):
+    """短いreadを繰り返しても末尾まで照合し、上限を超えて確保しない。"""
+    from dataclasses import replace
+
+    data = b"abc" * 500_000
+    item = replace(source(len(data)), content_digest=hashlib.sha256(data).hexdigest())
+
+    class Stream(BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= 256 * 1024
+            return super().read(min(size, 40_000))
+
+    storage.destination = Mock()
+    for content in (data, data[:-1] + b"x", data[:-1], data + b"x"):
+        body = Stream(content)
+        storage.destination.get_object.return_value = {
+            "ContentLength": len(data),
+            "Body": body,
+        }
+        if content == data:
+            assert storage.ensure_copy(item) == storage.key(item)
+        else:
+            with pytest.raises(SharedFileUnavailableError):
+                storage.ensure_copy(item)
+        assert body.closed
+
+
 def test_public_environment_reuses_private_storage_and_checks_existing_bytes(
     monkeypatch,
 ):

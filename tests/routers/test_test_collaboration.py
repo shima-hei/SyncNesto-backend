@@ -3,9 +3,10 @@
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select
 
 from app.core.config import settings
+from app.models.audit_log import AuditLog
 from app.routers import test_collaboration as collaboration_router
 from app.services.storage import StorageService
 from tests.fakes.storage import MemoryS3Client
@@ -640,3 +641,54 @@ def test_matrix_comment_detects_selected_level_rename(client, context):
     payload["levels"][0]["name"] = "Edge"
     assert client.put(url, json=payload).status_code == 200
     assert client.get(url + "/comments").json()[0]["target_status"] == "changed"
+
+
+def test_deleted_comment_history_hides_body(client, context):
+    """削除したコメントは、履歴からも本文と相手を読めない。"""
+    author, _, url, _, _ = context
+    comments = url + "/comments"
+    comment = client.post(
+        comments, json={"target_type": "design", "body": "消した本文"}
+    ).json()
+    path = f"{comments}/{comment['id']}"
+    edited = client.patch(path, json={"version": 1, "body": "直した本文"})
+    assert edited.status_code == 200
+    assert "消した本文" in client.get(path + "/changes").text
+    assert client.delete(path, params={"version": 2}).status_code == 200
+
+    response = client.get(path + "/changes")
+
+    assert response.status_code == 200
+    assert "本文" not in response.text
+    rows = response.json()
+    assert [row["action"] for row in rows] == ["created", "updated", "deleted"]
+    assert {row["actor_id"] for row in rows} == {author.id}
+    assert rows[1]["new_value"]["body"] == "削除されたコメント"
+
+
+def test_evidence_deletion_records_who_deleted_it(client, db, direct_evidence, context):
+    """他人の証跡も削除できるため、操作者と登録者を監査ログに残す。"""
+    user, project, _, _, _ = context
+    _, url, s3 = direct_evidence
+    plan = evidence_plan(client, url).json()
+    s3.objects[s3.presigned_params["Key"]] = (b"test", "text/plain")
+    row = client.post(
+        url + "/upload-complete", json={"upload_token": plan["upload_token"]}
+    ).json()
+    assert client.delete(f"{url}/{row['id']}").status_code == 204
+    log = db.scalar(
+        select(AuditLog).where(AuditLog.event_type == "test_evidence.deleted")
+    )
+    assert (log.actor_user_id, log.project_id) == (user.id, project.id)
+    assert log.extra_metadata["evidence_id"] == row["id"]
+    assert log.extra_metadata["uploaded_by"] == user.id
+
+
+def test_presigned_uploads_have_daily_total(client, direct_evidence, monkeypatch):
+    """完了しない送信を繰り返しても、1日の合計を超えて発行しない。"""
+    _, url, _ = direct_evidence
+    monkeypatch.setattr("app.services.file_upload.DAILY_UPLOAD_MIB", 3)
+    content = b"x" * (2 * 1024 * 1024)
+    assert evidence_plan(client, url, content).status_code == 200
+    assert evidence_plan(client, url, content).status_code == 429
+    assert evidence_plan(client, url).status_code == 200

@@ -29,7 +29,7 @@ from app.schemas.guest_fixed_approval import (
 )
 from app.services.artifact_publication_access import ArtifactPublicationAccessService
 from app.services.artifact_release_snapshot import canonical_bytes, digest
-from app.services.fixed_approval import FixedApprovalService
+from app.services.fixed_approval_core import FixedApprovalCore
 from app.services.fixed_approval_notification import emit_fixed_approval
 from app.services.guest_approval_scope import (
     POLICY,
@@ -53,7 +53,7 @@ class GuestFixedApprovalService:
         self.context = PublicationAccessContext()
         self.access = PublicationAccessRepository()
         self.repository = GuestFixedApprovalRepository()
-        self.approvals = FixedApprovalService()
+        self.approvals = FixedApprovalCore()
         self.sharing = ArtifactPublicationAccessService()
 
     def permissions(self, db, actor, project_id, release, target_kind):

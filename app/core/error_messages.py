@@ -45,6 +45,9 @@ ACCOUNT_ACTION_INVALID = (
     "リンクが無効、期限切れ、または既に使用されています。再度申請してください"
 )
 ACCOUNT_ACTION_SAME_EMAIL = "現在と異なるメールアドレスを入力してください"
+PASSWORD_CHECK_LOCKED = (
+    "パスワードの確認に続けて失敗したため、しばらく待ってから再度お試しください"
+)
 ACCOUNT_ACTION_RATE_LIMITED = "申請が多すぎます。1分ほど待って再度お試しください"
 
 INVALID_SYSTEM_ROLE_KEY = "Invalid system role key: {role_key}"
@@ -181,6 +184,7 @@ TASK_DEPENDENCY_CYCLE = "Task dependency creates a cycle"
 TASK_DONE_PROGRESS_INVALID = "Done task progress must be 100"
 TASK_PLANNING_DATES_INVALID = "Task start date must not be after due date"
 TASK_PLANNING_ASSIGNEE_INVALID = "Task assignee must be an active project member"
+TASK_REPORTER_INVALID = "Task reporter must be an active project member"
 MILESTONE_NOT_FOUND = "Milestone not found"
 BOARD_NOT_FOUND = "Board not found"
 BOARD_COLUMN_NOT_FOUND = "Board column not found"
@@ -313,6 +317,9 @@ REQUIREMENT_FORMAL_APPROVAL_INVALID_EXCEPTION = (
 )
 
 REQUIREMENT_REVIEW_CLOSED = "このレビューの回答は締め切られています。"
+REQUIREMENT_REVIEW_THREAD_LIMIT = (
+    "未解決の指摘が100件に達しています。解決してから追加してください。"
+)
 REQUIREMENT_REVIEW_BLOCKED = "修正依頼中の要件は確認済みにできません。"
 REQUIREMENT_REVIEW_INCOMPLETE = "未確認の要件があります。確認してから提出してください。"
 REQUIREMENT_REVIEW_INVALID_ANCHOR = "指定の位置と固定版の本文が一致しません。"

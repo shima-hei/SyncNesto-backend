@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -265,3 +266,56 @@ def test_delete_expired_drafts_deletes_only_expired_rows(
     assert deleted_count == 1
     assert db.query(Draft).filter(Draft.scope_key == "expired").first() is None
     assert db.query(Draft).filter(Draft.scope_key == "active").first() is not None
+
+
+def test_conflict_does_not_return_draft_after_leaving_project(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+) -> None:
+    """案件を外れた後は、版の競合を使っても保存済みの内容を取り出せない。"""
+    user = create_test_user(email="left-project@example.com")
+    project = create_test_project()
+    member = assign_project_role(user=user, project=project, role_key="member")
+    authorize_as(client, user)
+    body = {
+        "resource_type": "requirement",
+        "project_id": project.id,
+        "schema_version": 1,
+        "content": {"title": "案件の下書き"},
+    }
+    assert client.put("/drafts/left:1", json=body).status_code == 200
+    db.delete(member)
+    db.commit()
+
+    response = client.put(
+        "/drafts/left:1", json=body | {"project_id": None, "version": 99}
+    )
+
+    assert response.status_code == 403
+    assert "案件の下書き" not in response.text
+
+
+def test_draft_size_and_count_are_limited(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """上限を超える新規保存だけを拒否し、期限切れは件数に含めない。"""
+    monkeypatch.setattr("app.services.draft.MAX_DRAFTS_PER_USER", 2)
+    authorize_as(client, create_test_user(email="many-drafts@example.com"))
+
+    def save(key: str, text: str = "本文") -> int:
+        body = {"resource_type": "requirement", "content": {"text": text}}
+        return client.put(f"/drafts/{key}", json=body).status_code
+
+    assert [save("a"), save("b"), save("c"), save("a")] == [200, 200, 400, 200]
+    assert save("a", "x" * 2_000_000) == 400
+    db.query(Draft).filter(Draft.scope_key == "b").update(
+        {"expires_at": datetime.now(UTC) - timedelta(days=1)}
+    )
+    db.commit()
+    assert save("c") == 200

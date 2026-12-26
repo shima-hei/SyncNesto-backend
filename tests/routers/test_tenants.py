@@ -1135,10 +1135,11 @@ def test_existing_tenant_selection_requires_active_membership(
 
 
 def test_new_user_references_stay_in_tenant_and_historical_references_survive(
-    client, db, tenant_context
+    client, db, tenant_context, assign_project_role
 ):
     """共通IdentityのID指定で他組織の担当者を新規参照せず、所属取消し後の履歴は保持する。"""
     ctx = tenant_context
+    assign_project_role(user=ctx["outsider"], project=ctx["pa"], role_key="member")
     response = client.post(
         f"/projects/{ctx['pa'].id}/tasks",
         json={"title": "Existing assignment", "assignee_id": ctx["outsider"].id},
@@ -1166,7 +1167,7 @@ def test_new_user_references_stay_in_tenant_and_historical_references_survive(
             f"/projects/{ctx['pa'].id}/tasks",
             json={"title": "Foreign identity", field: ctx["outsider"].id},
         )
-        assert response.status_code == 403, response.text
+        assert response.status_code == 400, response.text
     allowed = client.post(
         f"/projects/{ctx['pa'].id}/tasks", json={"title": "Unassigned"}
     )
@@ -1179,5 +1180,5 @@ def test_new_user_references_stay_in_tenant_and_historical_references_survive(
                 "assignee_id": ctx["outsider"].id,
             },
         ).status_code
-        == 403
+        == 400
     )

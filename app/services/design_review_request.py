@@ -70,6 +70,7 @@ class DesignReviewService:
             )
             .where(item.project_id == project_id, item.request_id.in_(identifiers))
             .order_by(item.specification_id)
+            .execution_options(yield_per=50)
         ):
             target = DesignReviewTargetRead.model_validate(row)
             target.pending_api_count, target.unmapped_requirement_count = (
@@ -123,7 +124,14 @@ class DesignReviewService:
         return self._present(db, project_id, actor, found)
 
     @staticmethod
-    def _audit(db: Session, row: DesignReviewRequest, actor: User, action: str):
+    def _audit(
+        db: Session,
+        row: DesignReviewRequest,
+        actor: User,
+        action: str,
+        *,
+        commit: bool = True,
+    ):
         AuditLogService().record(
             db,
             event_type=f"design_review_request.{action}",
@@ -135,6 +143,7 @@ class DesignReviewService:
                 "kind": row.kind,
                 "status": row.status,
             },
+            commit=commit,
         )
 
     def _targets(
@@ -240,6 +249,7 @@ class DesignReviewService:
             self._audit(db, batch, actor, "created")
         else:
             db.flush()
+            self._audit(db, batch, actor, "created", commit=False)
         return self._present(db, project_id, actor, [batch])[0]
 
     def decide(
@@ -314,4 +324,5 @@ class DesignReviewService:
             self._audit(db, batch, actor, data.status)
         else:
             db.flush()
+            self._audit(db, batch, actor, data.status, commit=False)
         return self._present(db, project_id, actor, [batch])[0]

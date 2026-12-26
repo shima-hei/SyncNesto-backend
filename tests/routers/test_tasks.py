@@ -5,7 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from threading import Barrier
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.db.session import session_local
@@ -1476,3 +1478,35 @@ def test_requirement_tasks_return_relation_id(
     requirement_summary = response.json()[0]["requirements"][0]
     assert requirement_summary["id"] == requirement.id
     assert requirement_summary["relation_id"] > 0
+
+
+@pytest.mark.parametrize("field", ["assignee_id", "reporter_id"])
+def test_people_outside_project_cannot_be_newly_selected(
+    client, db, create_test_user, create_test_project, assign_project_role, field
+):
+    """案件外の人は新しく選べず、選択済みの人が残るタスクは編集を続けられる。"""
+    member = create_test_user(email="task-member@example.com")
+    outsider = create_test_user(email="task-outsider@example.com", name="案件外の人")
+    project = create_test_project()
+    assign_project_role(user=member, project=project, role_key="member")
+    authorize_as(client, member)
+    url = f"/projects/{project.id}/tasks"
+    created = client.post(url, json={"title": "作業", field: member.id})
+    assert created.status_code == 201, created.text
+    task = created.json()
+    path = f"/tasks/{task['id']}"
+
+    rejected = [
+        client.post(url, json={"title": "作業", field: outsider.id}),
+        client.patch(path, json={"version": task["version"], field: outsider.id}),
+    ]
+    assert [response.status_code for response in rejected] == [400, 400]
+    assert "案件外の人" not in client.get(path + "/change-logs").text
+
+    db.execute(update(Task).where(Task.id == task["id"]).values({field: outsider.id}))
+    db.commit()
+    kept = client.patch(
+        path,
+        json={"version": task["version"], "title": "変更後", field: outsider.id},
+    )
+    assert kept.status_code == 200, kept.text

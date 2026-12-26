@@ -54,8 +54,28 @@ def consume_request_budget(
         )
 
 
+def consume_daily_budget(
+    scope: str, identifier: str, limit: int, *, amount: int = 1
+) -> None:
+    """識別子を保存せず、1日あたりの合計を制限する。"""
+    digest = hmac.new(
+        settings.secret_key.encode(),
+        client_network(identifier).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    with independent_session("limit") as db:
+        if RequestLimitRepository(db).consume(
+            f"{scope}:{digest}", limit, daily=True, amount=amount
+        ):
+            raise AccountActionRateLimitedError()
+
+
 def consume_email_request_budget(identifier: str, client_ip: str) -> None:
     """送信申請をIPごと5回/分、同じIPから同じ宛先へ2回/分、宛先全体で5回/分に制限する。
+
+    配信サービスの1日の枠を1つの利用元が使い切らないよう、IPごと200回/日、
+    同じIPから同じ宛先へ10回/日でも制限する。宛先全体の日次上限は、第三者が
+    本人の再設定を1日止められるため設けない。
 
     登録有無の検索より前に同じ処理を行い、識別子とIPはHMACだけ保存する。
     IP側で拒否した要求は宛先全体の枠を消費しない。第三者が1つのIPから申請を
@@ -75,6 +95,8 @@ def consume_email_request_budget(identifier: str, client_ip: str) -> None:
         with independent_session("limit") as db:
             if RequestLimitRepository(db).consume(f"{scope}:{digest}", limit):
                 raise AccountActionRateLimitedError()
+    consume_daily_budget("email-ip-day", client_ip, 200)
+    consume_daily_budget("email-pair-day", f"{recipient}\n{client_ip}", 10)
 
 
 def consume_mfa_budget(identifier: str, client_ip: str) -> None:

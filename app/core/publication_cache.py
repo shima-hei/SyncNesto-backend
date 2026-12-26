@@ -7,7 +7,7 @@ from app.core.api_version import unversioned_api_path
 
 
 class PublicationCacheMiddleware:
-    """既存APIのcache契約を変更せず新経路だけを保護する。"""
+    """公開用の経路はno-storeを強制し、ほかの応答は未指定の場合だけ補う。"""
 
     def __init__(self, app: ASGIApp):
         """次のASGI appを保持する。"""
@@ -57,6 +57,11 @@ class PublicationCacheMiddleware:
                 headers = MutableHeaders(scope=message)
                 headers["Cache-Control"] = "private, no-store"
                 headers["Referrer-Policy"] = "no-referrer"
+            elif scope["type"] == "http" and message["type"] == "http.response.start":
+                # 経路ごとの付け忘れで、本人だけの内容が中継などに残るのを防ぐ。
+                MutableHeaders(scope=message).setdefault(
+                    "Cache-Control", "private, no-store"
+                )
             await send(message)
 
         await self.app(scope, receive, private_send)

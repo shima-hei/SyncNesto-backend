@@ -184,6 +184,9 @@ def test_overview_counts_current_entities_and_shows_project_activity(
     assert history.status_code == 200, history.text
     assert len(history.json()["items"]) == 2
     assert history.json()["has_more"] is True
+    activities = f"/projects/{project.id}/activities"
+    assert client.get(activities, params={"page": 100}).json()["items"] == []
+    assert client.get(activities, params={"page": 101}).status_code == 400
 
 
 def test_overview_requires_membership(

@@ -281,6 +281,8 @@ def _dependent_designs(db: Session, row: Specification):
             ),
         )
         .order_by(Specification.id)
+        # 本文が大きいため、判定の済んだ設計から順に手放す。
+        .execution_options(yield_per=20)
     )
 
 

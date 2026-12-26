@@ -41,7 +41,7 @@ def list_task_comments(
     return task_presenter.build_task_comment_responses(
         comments,
         users_by_id=task_comment_service.get_task_comment_users_by_id(db, comments),
-        storage=StorageService().for_demo(db),
+        storage=StorageService().for_session(db),
     )
 
 
@@ -71,7 +71,7 @@ def create_task_comment(
         actor_id=current_user.id,
     )
     return task_presenter.build_task_comment_response(
-        comment, user=current_user, storage=StorageService().for_demo(db)
+        comment, user=current_user, storage=StorageService().for_session(db)
     )
 
 
@@ -98,7 +98,7 @@ def update_task_comment(
         actor_id=current_user.id,
     )
     return task_presenter.build_task_comment_response(
-        comment, user=current_user, storage=StorageService().for_demo(db)
+        comment, user=current_user, storage=StorageService().for_session(db)
     )
 
 
@@ -153,7 +153,7 @@ def resolve_task_comment(
         actor_id=current_user.id,
     )
     return task_presenter.build_task_comment_response(
-        comment, user=current_user, storage=StorageService().for_demo(db)
+        comment, user=current_user, storage=StorageService().for_session(db)
     )
 
 
@@ -180,5 +180,5 @@ def reopen_task_comment(
         actor_id=current_user.id,
     )
     return task_presenter.build_task_comment_response(
-        comment, user=current_user, storage=StorageService().for_demo(db)
+        comment, user=current_user, storage=StorageService().for_session(db)
     )

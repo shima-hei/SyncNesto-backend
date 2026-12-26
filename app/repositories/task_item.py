@@ -650,6 +650,5 @@ class TaskRepository:
         task.deleted_at = datetime.now(UTC)
         task.updated_by = actor_id
         task.version += 1
-        db.commit()
-        db.refresh(task)
+        db.flush()
         return task
