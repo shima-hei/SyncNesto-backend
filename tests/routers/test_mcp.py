@@ -13,7 +13,12 @@ from sqlalchemy import func, select
 from app.core.config import settings
 from app.core.error_messages import MCP_PREVIEW_EXPIRED
 from app.core.mcp import CLAUDE_CODE_CLIENT_ID, CLIENT_ID, PLUGIN_CLIENT_ID
-from app.models.mcp import McpAuthorizationRequest, McpConnection, McpCredential, McpOperationReceipt
+from app.models.mcp import (
+    McpAuthorizationRequest,
+    McpConnection,
+    McpCredential,
+    McpOperationReceipt,
+)
 from app.models.notification import Notification
 from app.models.requirement import RequirementDocument
 from app.models.task import Task

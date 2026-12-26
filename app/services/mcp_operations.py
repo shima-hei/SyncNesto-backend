@@ -45,6 +45,7 @@ from app.services.mcp_catalog import (
 )
 from app.services.mcp_design import read_design, write_design
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS, development_tools
+from app.services.mcp_work_catalog import REQUIREMENT_DESIGN_TOOLS, WORK_TOOLS
 from app.services.open_issue_migration import (
     OPEN_ISSUE_FIELD_LABELS,
     OPEN_ISSUE_FIELD_TO_QA,
@@ -120,6 +121,8 @@ class McpOperationsService:
         permissions: tuple[str, ...],
     ) -> bool:
         """UIやツール一覧の表示を信用せず現在の権限を確認する。"""
+        if "todo:read" in permissions and is_guest(user):
+            return False
         return (
             project_id in connection.project_ids
             and self.auth.eligible(db, user, project_id)
@@ -141,7 +144,12 @@ class McpOperationsService:
             design = DESIGN_TOOLS
         elif settings.mcp_plugin_design_read_tools_enabled:
             design = DESIGN_READ_TOOLS
-        return {**TOOLS, **development_tools(connection), **design}
+        tools = {**TOOLS, **development_tools(connection), **design}
+        if settings.mcp_work_tools_enabled:
+            tools.update(WORK_TOOLS)
+            if settings.mcp_design_tools_enabled:
+                tools.update(REQUIREMENT_DESIGN_TOOLS)
+        return tools
 
     def catalog(self, db: Session, connection: McpConnection, user: User) -> list[dict]:
         """一覧の読み取り内だけ権限を再利用し、次の要求では再取得する。"""
@@ -223,7 +231,16 @@ class McpOperationsService:
                 ]
             }
         try:
-            data = cast(s.WriteInput, tool.schema.model_validate(operation.arguments))
+            extra = (
+                "forbid"
+                if operation.tool in WORK_TOOLS
+                or operation.tool in REQUIREMENT_DESIGN_TOOLS
+                else None
+            )
+            data = cast(
+                s.WriteInput,
+                tool.schema.model_validate(operation.arguments, extra=extra),
+            )
         except ValidationError as exc:
             raise McpInvalidInputError.from_validation(exc) from exc
         project_id = data.project_id
@@ -238,6 +255,10 @@ class McpOperationsService:
         ):
             raise ForbiddenError()
         if not tool.write:
+            if operation.tool in WORK_TOOLS:
+                from app.services.mcp_work import read_work
+
+                return read_work(db, user, operation.tool, data)
             if operation.tool in DESIGN_TOOLS:
                 return read_design(db, user, operation.tool, data)
             if operation.tool in DEVELOPMENT_TOOLS:
@@ -266,6 +287,13 @@ class McpOperationsService:
         if receipt is not None:
             if receipt.request_hash != hashed:
                 raise ConflictError(messages.MCP_KEY_REUSED)
+            if (
+                operation.tool in WORK_TOOLS
+                and "qa:read" in tool.permissions
+                and is_guest(user)
+            ):
+                # 内部メンバーからゲストへ変わった場合、旧権限の結果を再利用しない。
+                raise ForbiddenError()
             if operation.tool == "create_task_comment":
                 from app.services.mcp_task_comments import McpTaskCommentService
 
@@ -552,6 +580,10 @@ class McpOperationsService:
     ) -> dict:
         """操作ごとの業務検証は既存Serviceに委譲する。"""
         project_id, actor_id = data.project_id, user.id
+        if name in WORK_TOOLS or name in REQUIREMENT_DESIGN_TOOLS:
+            from app.services.mcp_work import write_work
+
+            return write_work(db, user, name, data)
         if name in DESIGN_TOOLS:
             return write_design(db, user, name, data)
         if name in DEVELOPMENT_TOOLS:

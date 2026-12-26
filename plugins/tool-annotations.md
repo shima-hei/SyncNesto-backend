@@ -2,7 +2,18 @@
 
 ## 0.1.4 追加分（2026-12-26、未公開）
 
-公開49操作に以下の27操作を加える。権限と案件同意に応じて返すため、76は上限。
+公開49操作に設計27操作と作業管理・関連25操作を加える。権限と案件同意に応じて最大101操作を返す。
+
+### 作業管理・関連の追加25操作
+
+対象は同意済み案件内に限る。外部URLへのアクセスや任意宛先への送信は行わず openWorldHint=false。業務上の通知や顧客公開は発生し得る。参照は状態を変えず、書込みは既存の接続単位の再送キー・入力照合・監査を経由するので idempotentHint=true。
+
+- 参照7操作は readOnlyHint=true、destructiveHint=false。`list_todos`、`get_todo`、`list_qa_items`、`get_qa_item`、`list_qa_comments`、`list_qa_links`、`get_task_phase`。所属・可視性を確認し、削除済みは対象外とする。
+- 追加専用3操作は readOnlyHint=false、destructiveHint=false。`create_todo`、`add_qa_link`、`link_requirement_to_design` は既存の本文を変更せず新規行・関連を追加する。
+- 残り15操作は readOnlyHint=false、destructiveHint=true。`update_todo`、`set_todo_completion`、`promote_todo_to_task` は既存値や完了状態を変更する。`delete_todo`、`delete_qa_item` は利用者確認と版の一致後にごみ箱へ移動する。`remove_qa_link`、`unlink_requirement_from_design` は指定した関連を削除する。
+- `create_qa_item`、`update_qa_item`、`create_qa_comment`、`answer_qa_item`、`accept_qa_answer`、`return_qa_answer`、`withdraw_qa_item`、`reopen_qa_item` は質問や判断を変更したり、取り消せない通知・顧客への情報開示を伴ったりする。既定は社内限定。顧客公開は別途確認する。確認フラグはホストが利用者の意思を確認したことを伝えるもので、会話そのものをサーバーで検証するものではない。
+
+### 設計の追加27操作
 すべて `openWorldHint=false`。同意済み案件内の設計データだけを扱い、HTMLやAPI定義の宛先に接続しない。
 すべて `idempotentHint=true`。参照は業務状態を変更せず、書込みは同じ接続・同じキー・同じ引数での再送時に保存済み結果を返す。別のキーによる再作成まで防ぐものではない。
 

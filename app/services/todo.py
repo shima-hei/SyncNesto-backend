@@ -42,6 +42,7 @@ class TodoFilters:
     assignee_id: int | None = None
     target_kind: str | None = None
     target_id: str | None = None
+    q: str | None = None
 
 
 class TodoPresenter:
@@ -124,6 +125,8 @@ class TodoService:
         base = select(Todo).where(
             Todo.project_id == project_id, Todo.deleted_at.is_(None)
         )
+        if filters.q is not None:
+            base = base.where(Todo.title.icontains(filters.q, autoescape=True))
         if filters.assignee_id is not None:
             base = base.where(Todo.assignee_id == filters.assignee_id)
         if filters.target_kind is not None and filters.target_id is not None:
@@ -340,17 +343,24 @@ class TodoService:
         if not qa._readable(db, user, [reference]):
             raise BadRequestError(error_messages.TODO_LINK_TARGET_INVALID)
 
-    def _get(self, db: Session, project_id: int, todo_id: int) -> Todo:
-        todo = db.scalar(
+    def read(self, db: Session, user: User, project_id: int, todo_id: int) -> TodoRead:
+        """一覧と同じ公開範囲で、参照時には行ロックを取らない。"""
+        self._reject_guest(user)
+        return self.presenter.todo(db, self._get(db, project_id, todo_id, lock=False))
+
+    def _get(
+        self, db: Session, project_id: int, todo_id: int, *, lock: bool = True
+    ) -> Todo:
+        query = (
             select(Todo)
             .where(
                 Todo.id == todo_id,
                 Todo.project_id == project_id,
                 Todo.deleted_at.is_(None),
             )
-            .with_for_update()
             .execution_options(populate_existing=True)
         )
+        todo = db.scalar(query.with_for_update() if lock else query)
         if todo is None:
             raise NotFoundError(error_messages.TODO_NOT_FOUND)
         return todo

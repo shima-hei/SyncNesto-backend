@@ -15,7 +15,23 @@
 | 設計（読取りのみ、下表の8操作） | 8 | `MCP_DESIGN_TOOLS_ENABLED` がOFFで `MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` がON |
 
 文書・情報取得・作業コメントは、さらに `MCP_READ_CONTEXT_ENABLED`・`MCP_TASK_COMMENTS_ENABLED` で絞る。
-全flagがONなら全clientで最大76操作となる。
+| 追加範囲 | 操作数 | 開くflag |
+| --- | --- | --- |
+| ToDo・Q&A・タスク所属工程 | 7 + 15 + 1 | `MCP_WORK_TOOLS_ENABLED` |
+| 要件と設計の関連付け・解除 | 2 | `MCP_WORK_TOOLS_ENABLED` と `MCP_DESIGN_TOOLS_ENABLED` の両方 |
+
+新しい作業管理flagは既定OFF。旧読取りと開発系がすべて有効な場合、設計OFF・作業管理OFFで49、設計ONのみで76、作業管理ONのみで72、両方ONで最大101操作。本人の案件権限と同意により減る。
+
+### 作業管理の呼び出し
+
+操作名と権限は [カタログ](../app/services/mcp_work_catalog.py)、入力は [スキーマ](../app/schemas/mcp_work.py) に定義している。RESTと同じ業務処理を使い、新規のHTTP経路やDB構造は追加しない。すべての操作で project_id を指定する。書込み時は16〜100文字の idempotency_key を付ける。新規操作の未知の項目は拒否する。
+
+- 一覧は page と page_size を使う。ToDoの q は件名の部分一致。Q&Aには状態・公開範囲・質問者・回答者の絞り込みがある。詳細の本文は一覧に含めず、詳細取得で読む。ToDoの関連IDとQ&Aの要件定義書情報は詳細の返却対象から除く。
+- ToDo・Q&Aの更新と回答等は data.version を使う。個別完了操作・コメント・関連変更・削除はトップレベルの version を使う。顧客公開中または顧客公開に変える場合は customer_confirmed=true、削除は confirmed=true も必要。顧客公開中の質問への社内コメントでも確認が必要。ゲストにはToDoを許可せず、Q&Aの再送時は旧権限での結果を返さない。
+- 要件リンクは design_id、version（設計版）、requirement_id を渡す。解除は get_design_links の link_id も必須。設計本文の版は変えない。
+- get_task_phase は task_id を指定する。phase_scope は phase（工程別）、shared（共通）、unclassified（未分類）。工程別の場合はアーカイブ済みを含め phase_id、phase_name、phase_archived を返し、それ以外は3項目ともnullとする。
+
+## 公開フラグの移行
 
 旧公開client専用の `MCP_PLUGIN_EXTENDED_TOOLS_ENABLED` は、統合後は `MCP_DEVELOPMENT_TOOLS_ENABLED`
 の別名として全clientに効く。`MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` も全clientに効く。

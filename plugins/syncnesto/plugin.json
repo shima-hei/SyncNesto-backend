@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "syncnesto",
   "version": "0.1.4",
-  "description": "Create and review requirements, test designs and project documents, edit screen, API and database designs, and manage tasks and schedules.",
+  "description": "Manage requirements, designs, tasks, ToDos and project Q&A in Syncnesto.",
   "author": {
     "name": "shime-hei",
     "email": "syncnesto@gmail.com"
@@ -20,7 +20,7 @@
       "interface": {
         "displayName": "Syncnesto",
         "shortDescription": "Requirements, tests and tasks",
-        "longDescription": "Create and review requirements, test designs and project documents. Create and update screen, API and database drafts, wireframes and HTML mockups. Inspect diagrams and related work in authorized projects. Add passage, cell and task comments, and manage task and schedule proposals in Syncnesto. Document reads and edits can target a version and selected text. A regular Syncnesto account with editing permissions is required. Operations follow the connected user's current permissions and project consent. Apply schedule changes after the user approves the preview.",
+        "longDescription": "Create and review requirements, test designs and project documents. Edit screen, API and database drafts, wireframes and HTML mockups. Link requirements to designs. Check task phases and manage ToDos and Q&A in authorized projects. Confirm customer visibility and moves to trash before acting. Use a regular Syncnesto account with editing permissions. Each operation follows current project permissions and connection consent. Apply schedule changes only after preview approval.",
         "developerName": "shime-hei",
         "category": "Productivity",
         "capabilities": [
@@ -30,7 +30,9 @@
           "Project document editing and linking",
           "Project search and related context",
           "Task comments",
-          "Screen, API and database design creation, editing and lookup"
+          "Screen, API and database design creation, editing and lookup",
+          "ToDo and Q&A management",
+          "Requirement-to-design links and task phase lookup"
         ],
         "websiteURL": "https://syncnesto.vercel.app",
         "defaultPrompt": [
@@ -121,6 +123,24 @@
               "prompt": "In the consented review project, check for a duplicate of Plugin review - parcel pickup. Show me the draft plan and wait for my confirmation. Create a new screen with that title and a Pickup code field. Read it, then replace the full draft with the same field and a static HTML mockup showing Pickup code. Read back the saved field and mockup. Stop if the title already exists.",
               "tools_triggered": "list_design_artifacts, create_design_artifact, get_design_artifact, get_design_items, update_design_artifact",
               "expected_behavior": "After confirmation use fresh UUIDs, the returned design ID and current version, preserve the field ID, and use distinct idempotency keys for distinct writes. Verify the new version and saved values. Stop on conflict. Do not publish or approve the design."
+            },
+            {
+              "description": "P12: Create, edit and trash a fictional ToDo.",
+              "prompt": "In the consented review project check for Plugin review - parcel label. If absent, create that ToDo, read it, change its note to Ready and verify the change. Show its ID and title and wait for my explicit confirmation before moving it to trash.",
+              "tools_triggered": "list_todos, create_todo, get_todo, update_todo, delete_todo",
+              "expected_behavior": "Only use tools available to this account. Stop on a duplicate, missing permission or version conflict. Confirm the target before trashing and verify that it no longer appears."
+            },
+            {
+              "description": "P13: Manage an internal review question.",
+              "prompt": "Check for Plugin review - locker location in the consented review project. If absent, register it as an internal question, read it and change its question text to Which locker? Show the saved code and title and wait for my explicit confirmation before moving it to trash.",
+              "tools_triggered": "list_qa_items, create_qa_item, get_qa_item, update_qa_item, delete_qa_item",
+              "expected_behavior": "Keep the question internal. Use returned IDs and versions. Stop on missing permissions or duplicate. Only a manager may trash the confirmed record. Verify its removal."
+            },
+            {
+              "description": "P14: Read a task phase and verify a reversible design link.",
+              "prompt": "Read the phase of the task from P5. After confirmation, link the requirement from P2 to the screen from P11 if they are not already linked. Verify the link, then ask me before removing only the link created in this test.",
+              "tools_triggered": "get_task_phase, get_design_artifact, get_design_links, link_requirement_to_design, unlink_requirement_from_design",
+              "expected_behavior": "Report the phase scope as returned. Check the design version and both IDs. Preserve existing links and records. Verify removal by reading links again."
             }
           ],
           "negative": [
