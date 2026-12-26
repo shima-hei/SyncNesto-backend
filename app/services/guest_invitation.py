@@ -764,7 +764,8 @@ class GuestInvitationService:
                     project_id=row["project_id"],
                     user_id=actor.id,
                     generation=generation,
-                    display_label=person.name,
+                    # 社内が共有相手を選ぶ手掛かりなので、本人が決める氏名は使わない。
+                    display_label=row["display_label"],
                     status="active",
                     expires_at=row["participation_expires_at"],
                     version=1,

@@ -44,6 +44,8 @@ DELETE /projects/{project_id}/requirements/{requirement_id}         requirement:
 GET    /projects/{project_id}/requirements/{requirement_id}/revisions requirement:read
 ```
 
+個別要件の作成・更新・Q&Aからの要件作成で、`status=approved` への変更と `approved_by`・`approved_at` の新しい設定には `requirement:approve` が必要です。権限がない場合は `403 FORBIDDEN` を返します。保存済みの値をそのまま送り返す更新と、承認の取り下げは `requirement:update` だけで行えます。
+
 `RequirementRead` は `owner_id` に加え、任意の `owner: UserSummary | null` を返します。作成・一覧・取得・更新・未決事項からの昇格、summary内の要件が対象です。`owner` は既存のユーザー要約（id / name / email / avatar_url / user_type / is_active）形式で、担当者未設定またはユーザーが削除済みの場合は `null` です。一覧ではページ内の担当者を一括取得します。画面表示は `owner.name` を利用し、追加のユーザー検索や内部ID表示は不要です。入力には引き続き `owner_id` を使用し、認可・DB構造・履歴形式は変更しません。
 
 要件定義セクション:

@@ -3,7 +3,7 @@
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ForbiddenError, NotFoundError
 from app.models.task import Task, TaskComment
 from app.models.user import User
 from app.repositories.task_change_log import TaskChangeLogRepository
@@ -158,6 +158,9 @@ class TaskCommentService:
     ) -> TaskComment:
         """タスクコメントを更新する。"""
         comment = self.get_comment(db, comment_id)
+        # 投稿者名のまま本文が変わるため、管理者でも他人の発言は編集できない。
+        if comment.created_by is None or comment.created_by != actor_id:
+            raise ForbiddenError()
         db.refresh(comment, with_for_update=True)
         task = self._get_task(db, comment.task_id)
         self._raise_if_comment_version_conflict(comment, comment_in.version)
@@ -208,9 +211,14 @@ class TaskCommentService:
         *,
         comment_id: int,
         actor_id: int | None,
+        can_moderate: bool = False,
     ) -> None:
-        """タスクコメントを論理削除する。"""
+        """投稿者本人または案件の管理者がタスクコメントを論理削除する。"""
         comment = self.get_comment(db, comment_id)
+        if not can_moderate and (
+            comment.created_by is None or comment.created_by != actor_id
+        ):
+            raise ForbiddenError()
         task = self._get_task(db, comment.task_id)
         comment.mention_targets = []
         self.comment_repository.soft_delete(

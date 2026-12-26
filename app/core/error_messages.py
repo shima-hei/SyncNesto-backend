@@ -79,6 +79,9 @@ LAST_TENANT_OWNER_REQUIRED = "最後の有効な組織所有者は変更・停�
 
 REQUIREMENT_DOCUMENT_CODE_ALREADY_EXISTS = "Requirement document code already exists"
 REQUIREMENT_DOCUMENT_NOT_FOUND = "Requirement document not found"
+REQUIREMENT_ITEM_APPROVAL_FORBIDDEN = (
+    "承認済みへの変更と承認者・承認日時の設定には、要件を承認する権限が必要です。"
+)
 REQUIREMENT_APPROVAL_NOT_FOUND = "Requirement approval not found"
 REQUIREMENT_APPROVAL_ALREADY_DECIDED = "Requirement approval already decided"
 REQUIREMENT_SECTION_NOT_FOUND = "Requirement section not found"
@@ -165,6 +168,7 @@ TASK_PHASE_NAME_EXISTS = (
     "同じ名称の工程があります。アーカイブ済みの工程も確認してください"
 )
 TASK_COMMENT_NOT_FOUND = "Task comment not found"
+TASK_TAGS_REQUIRED = "タグを空にする場合は空の配列を指定してください。"
 TASK_PARENT_NOT_FOUND = "Parent task not found"
 TASK_PARENT_FILTER_CONFLICT = "parent_task_id and root_only cannot be used together"
 TASK_PARENT_SELF_REFERENCE = "Task cannot be its own parent"

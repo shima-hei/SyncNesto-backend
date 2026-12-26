@@ -175,6 +175,8 @@ def test_register_login_accept_without_automatic_grants(
         )
     )
     assert part and part.generation == 1 and part.created_by == person.id
+    # 社内が共有相手を選ぶ表示は、本人の氏名でなく招待時の呼び名にする。
+    assert part.display_label == creation["display_label"] != person.name
     assert db.scalar(select(func.count()).select_from(ArtifactPublicationGrant)) == 0
     assert (
         db.scalar(

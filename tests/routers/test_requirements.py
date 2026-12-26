@@ -2380,6 +2380,74 @@ def test_update_requirement_creates_revision(
     assert revisions[0].after_value["title"] == "After"
 
 
+def test_requirement_approval_fields_require_approve_permission(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_requirement_document: Callable[..., RequirementDocument],
+) -> None:
+    """承認権限のない編集者は、作成でも更新でも承認済みにできない。"""
+    project = create_test_project(name="Project")
+    document = create_test_requirement_document(project=project)
+    member = create_test_user(email="member@example.com")
+    admin = create_test_user(email="admin@example.com")
+    assign_project_role(user=member, project=project, role_key="member")
+    assign_project_role(user=admin, project=project, role_key="project_admin")
+    approvals: list[dict] = [
+        {"status": "approved"},
+        {"approved_by": admin.id},
+        {"approved_at": "2026-12-01T00:00:00Z"},
+    ]
+    root = f"/projects/{project.id}/requirements"
+    creation = {
+        "document_id": document.id,
+        "requirement_type": "functional",
+        "title": "要件",
+    }
+
+    authorize_as(client, member)
+    created = client.post(root, json=creation)
+    assert created.status_code == 201
+    url = f"{root}/{created.json()['id']}"
+    for fields in approvals:
+        assert client.post(root, json=creation | fields).status_code == 403
+        assert client.patch(url, json={"version": 1} | fields).status_code == 403
+    assert client.get(url).json()["status"] == "draft"
+
+    authorize_as(client, admin)
+    approval = {
+        "status": "approved",
+        "approved_by": admin.id,
+        "approved_at": "2026-12-01T01:02:03Z",
+    }
+    approved = client.patch(url, json={"version": 1} | approval)
+    assert approved.status_code == 200
+
+    # 編集画面は未変更の項目も送り、承認日時は秒を落とす。本文の編集は止めない。
+    authorize_as(client, member)
+    echoed = approval | {"approved_at": "2026-12-01T01:02"}
+    edited = client.patch(url, json={"version": 2, "title": "改題"} | echoed)
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["title"] == "改題"
+    assert edited.json()["approved_at"] == approved.json()["approved_at"]
+    assert (
+        client.patch(url, json={"version": 3, "approved_by": member.id}).status_code
+        == 403
+    )
+    withdrawn = client.patch(
+        url,
+        json={
+            "version": 3,
+            "status": "draft",
+            "approved_by": None,
+            "approved_at": None,
+        },
+    )
+    assert withdrawn.status_code == 200
+    assert withdrawn.json()["approved_by"] is None
+
+
 def test_update_requirement_rejects_viewer(
     client: TestClient,
     create_test_user: Callable[..., User],

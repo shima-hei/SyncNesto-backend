@@ -24,13 +24,17 @@ def consume_request_budget(client_ip: str, login: bool, demo: bool = False) -> i
 
 
 def consume_email_request_budget(identifier: str, client_ip: str) -> None:
-    """送信申請を宛先ごと2回/分・IPごと5回/分に制限する。
+    """送信申請をIPごと5回/分、同じIPから同じ宛先へ2回/分、宛先全体で5回/分に制限する。
 
     登録有無の検索より前に同じ処理を行い、識別子とIPはHMACだけ保存する。
+    IP側で拒否した要求は宛先全体の枠を消費しない。第三者が1つのIPから申請を
+    繰り返しても、本人の申請が止まらないようにする。
     """
+    recipient = identifier.lower()
     for scope, value, limit in (
-        ("email-recipient", identifier.lower(), 2),
         ("email-ip", client_ip, 5),
+        ("email-pair", f"{recipient}\n{client_ip}", 2),
+        ("email-recipient", recipient, 5),
     ):
         digest = hmac.new(
             settings.secret_key.encode(), value.encode(), hashlib.sha256

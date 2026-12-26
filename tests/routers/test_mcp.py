@@ -1122,7 +1122,14 @@ def test_execution_only_role_cannot_connect_even_with_mcp_permission(
 
 @pytest.mark.parametrize(
     "change",
-    ["disabled", "password", "tenant_removed", "tenant_disabled", "project_removed"],
+    [
+        "disabled",
+        "deleted",
+        "password",
+        "tenant_removed",
+        "tenant_disabled",
+        "project_removed",
+    ],
 )
 def test_identity_and_membership_changes_take_effect_next_call(
     client, db, context, change
@@ -1137,6 +1144,8 @@ def test_identity_and_membership_changes_take_effect_next_call(
     headers = api_headers(direct, tokens["access_token"])
     if change == "disabled":
         user.is_active = False
+    elif change == "deleted":
+        user.deleted_at = datetime.now(UTC)
     elif change == "password":
         user.hashed_password = "changed-password-hash"
     elif change == "tenant_removed":
@@ -1155,7 +1164,7 @@ def test_identity_and_membership_changes_take_effect_next_call(
         direct.get("/integrations/mcp/catalog", headers=headers).status_code
         == expected_status
     )
-    if change in {"tenant_removed", "tenant_disabled"}:
+    if change in {"deleted", "tenant_removed", "tenant_disabled"}:
         response = direct.post(
             "/oauth/token",
             data={
