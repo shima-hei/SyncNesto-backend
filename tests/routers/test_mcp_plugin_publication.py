@@ -59,7 +59,7 @@ def test_public_test_design_page_matches_saved_component(
         if "FROM test_" in statement:
             queries.append(statement)
 
-    bind = db.get_bind()
+    bind = independent_engine(db.get_bind().engine, "mcp")
     event.listen(bind, "before_cursor_execute", collect)
     try:
 
