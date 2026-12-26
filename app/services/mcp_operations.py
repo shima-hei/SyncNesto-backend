@@ -168,7 +168,8 @@ class McpOperationsService:
                 ),
                 "annotations": {
                     "readOnlyHint": not tool.write,
-                    "destructiveHint": tool.write and not tool.preview,
+                    "destructiveHint": tool.write
+                    and not (tool.preview or tool.additive_only),
                     "idempotentHint": True,
                     "openWorldHint": False,
                 },
@@ -435,28 +436,26 @@ class McpOperationsService:
                 ][:100]
             return result
         if name == "list_test_designs":
-            rows = self.designs.list_designs(db, data.project_id)
             start = (data.page - 1) * data.page_size
+            rows, total = self.designs.page_designs(
+                db, data.project_id, start, data.page_size
+            )
             return {
-                "items": [
-                    row.model_dump(mode="json")
-                    for row in rows[start : start + data.page_size]
-                ],
-                "total": len(rows),
+                "items": [row.model_dump(mode="json") for row in rows],
+                "total": total,
             }
         if name == "get_test_design":
             design = self.designs.get(db, data.project_id, data.design_id)
-            graph = self.designs.read(db, design).model_dump(
-                mode="json", include=set(TestDesignUpdate.model_fields)
-            )
             start = (data.page - 1) * data.page_size
-            rows = graph[data.component]
+            rows, total = self.designs.page_component(
+                db, design, data.component, start, data.page_size
+            )
             return {
                 **summary(design),
                 "description": design.description,
                 "component": data.component,
-                "items": rows[start : start + data.page_size],
-                "total": len(rows),
+                "items": rows,
+                "total": total,
             }
         if name == "list_tasks":
             rows, total = self.tasks.list_tasks(db, **data.model_dump())
@@ -692,6 +691,12 @@ class McpOperationsService:
             )
         if name == "update_task":
             task = self.task(db, project_id, data.task_id)
+            if data.expected_task_code is not None:
+                db.refresh(task, with_for_update=True)
+                if task.project_id != project_id or task.deleted_at is not None:
+                    raise NotFoundError()
+                if task.task_code != data.expected_task_code:
+                    raise ConflictError(messages.MCP_TASK_CODE_MISMATCH)
             try:
                 updated = self.tasks.update_task(
                     db,

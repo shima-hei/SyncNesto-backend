@@ -39,13 +39,16 @@ ENTITY_MODELS = {
 class TestDesignRepository:
     """設計書と独立した子エンティティを読み書きする。"""
 
-    def design_counts(self, db: Session, project_id: int) -> dict[int, tuple[int, int]]:
+    def design_counts(
+        self, db: Session, project_id: int, design_ids: list[int] | None = None
+    ) -> dict[int, tuple[int, int]]:
         """有効な組み合わせ数を集計し、生成前のケース数を返す。"""
+        if design_ids == []:
+            return {}
         tables = (
             select(TestPattern.table_id, func.count().label("n"))
             .where(TestPattern.enabled.is_(True), TestPattern.deleted_at.is_(None))
             .group_by(TestPattern.table_id)
-            .subquery()
         )
         legacy = (
             select(
@@ -56,9 +59,13 @@ class TestDesignRepository:
             )
             .join(TestPattern, TestPattern.id == TestItemPattern.pattern_id)
             .group_by(TestItemPattern.item_id)
-            .subquery()
         )
-        rows = db.execute(
+        if design_ids is not None:
+            tables = tables.where(TestPattern.design_id.in_(design_ids))
+            legacy = legacy.where(TestItemPattern.design_id.in_(design_ids))
+        tables = tables.subquery()
+        legacy = legacy.subquery()
+        query = (
             select(
                 TestItem.design_id,
                 func.count(),
@@ -83,18 +90,42 @@ class TestDesignRepository:
             )
             .group_by(TestItem.design_id)
         )
-        return {design_id: (int(items), int(cases)) for design_id, items, cases in rows}
+        if design_ids is not None:
+            query = query.where(TestItem.design_id.in_(design_ids))
+        return {
+            design_id: (int(items), int(cases))
+            for design_id, items, cases in db.execute(query)
+        }
 
-    def list_designs(self, db: Session, project_id: int) -> list[TestDesign]:
+    def list_designs(
+        self,
+        db: Session,
+        project_id: int,
+        *,
+        offset: int = 0,
+        limit: int | None = None,
+    ) -> list[TestDesign]:
         """設計一覧を返す。"""
-        return list(
-            db.scalars(
-                select(TestDesign)
+        query = (
+            select(TestDesign)
+            .where(TestDesign.project_id == project_id, TestDesign.deleted_at.is_(None))
+            .order_by(TestDesign.updated_at.desc(), TestDesign.id)
+        )
+        if limit is not None:
+            query = query.offset(offset).limit(limit)
+        return list(db.scalars(query))
+
+    def count_designs(self, db: Session, project_id: int) -> int:
+        """有効な設計の合計を返す。"""
+        return (
+            db.scalar(
+                select(func.count())
+                .select_from(TestDesign)
                 .where(
                     TestDesign.project_id == project_id, TestDesign.deleted_at.is_(None)
                 )
-                .order_by(TestDesign.updated_at.desc())
             )
+            or 0
         )
 
     def get(
@@ -117,25 +148,33 @@ class TestDesignRepository:
     def graph(self, db: Session, design_id: int) -> dict:
         """一定回数のクエリで設計全体を取得する。"""
         result: dict = {
-            name: list(
-                db.scalars(
-                    select(model)
-                    .where(
-                        model.design_id == design_id,
-                        *(
-                            [model.deleted_at.is_(None)]
-                            if hasattr(model, "deleted_at")
-                            else []
-                        ),
-                    )
-                    .order_by(model.position, model.id)
-                )
-            )
-            for name, model in ENTITY_MODELS.items()
+            name: list(db.scalars(self._entities(name, design_id)))
+            for name in ENTITY_MODELS
         }
         layout = db.get(TestDesignLayout, design_id)
         result["layout"] = layout.data if layout else {}
         return result
+
+    def _entities(self, name: str, design_id: int):
+        """全体取得と構成別ページで削除条件と並び順を共有する。"""
+        model = ENTITY_MODELS[name]
+        query = select(model).where(model.design_id == design_id)
+        if hasattr(model, "deleted_at"):
+            query = query.where(model.deleted_at.is_(None))
+        return query.order_by(model.position, model.id)
+
+    def page_entities(
+        self, db: Session, design_id: int, name: str, offset: int, limit: int
+    ):
+        """指定された構成の該当ページと有効な件数だけを読む。"""
+        query = self._entities(name, design_id)
+        total = (
+            db.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
+            or 0
+        )
+        if offset >= total:
+            return [], total
+        return list(db.scalars(query.offset(offset).limit(limit))), total
 
     def replace_graph(self, db: Session, design_id: int, data: dict) -> None:
         """既存IDを維持し、依存関係順に差分を適用する。"""

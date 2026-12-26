@@ -22,9 +22,14 @@
 統合前の本番設定のままでも公開プラグインから操作が減らないための移行用で、
 本番の環境変数を新flagへ移したあとに削除する。
 
-**公開プラグインの範囲変更はOpenAIの再審査と組み合わせる。** flagを本番でONにすると、
-配信中のChatGPTアプリにも同じ操作が提示される。有効化・再スキャン・審査提出の順序は
-Project5文書14の公開手順に従う。
+**本番への配信前に公開可否を判断する。** [OpenAIの公開手順](https://developers.openai.com/plugins/deploy/submission)
+ではライブサーバーの変更は自動チェック通過後、ZIP公開前にも利用可能になる。
+Project #5 文書14と [再審査・復旧手順](../plugins/review-plan.ja.md) を参照する。
+
+0.1.4では既存49操作のうち `get_design_items`、`search_project_items`、
+`update_project_document`、`update_task` の定義が変わる。タスクコード指定で更新する場合は、
+完全一致を確認した変更前のコードを任意の `expected_task_code` に渡す。不一致は409で更新しない。
+設計ONで増える27操作は参照9・書込み18。設計全35操作の内訳は参照17・書込み18。
 
 ## 設計の読取り8操作
 
@@ -64,7 +69,7 @@ Project5文書14の公開手順に従う。
 ## 文書操作
 
 `MCP_DEVELOPMENT_TOOLS_ENABLED=true` の環境では、全登録clientに文書8操作を追加する。
-既存28件の入力schema・説明・注釈は維持する。新URL・DB構造・permission・role割当・依存追加はない。
+新URL・DB構造・permission・role割当・依存追加はない。
 技術検証は `tests/test_mcp_plugin_catalog.py`。
 
 専用審査Identityには既存の `document:read/create/update` も審査用許可集合に含める。
@@ -78,7 +83,7 @@ Project5文書14の公開手順に従う。
 | get_project_document | document:read | document_id。本文・version・閲覧可能な関連先だけ |
 | get_project_document_content | document:read | 見出し/版指定の本文範囲/文字列検索。本文を上限付きで返す |
 | create_project_document | document:read/create | data.title/body。初版を保存し要約を返す |
-| update_project_document | document:read/update | document_idとdata.version/title/body。旧版を保持 |
+| update_project_document | document:read/update | document_idとdata.version/title。data.body省略は本文保持、空文字は消去。旧版を保持 |
 | patch_project_document | document:read/update | document_id/versionと原文照合付きedits、任意title。全文を応答しない |
 | link_project_document | document:read/update＋参照先read | document_idとdata.target_type/target_id。既存参照を保持 |
 | set_requirement_document_objectives | requirement:read/update | document_id/versionとdataの任意目標3項目 |

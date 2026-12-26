@@ -6,7 +6,7 @@ from zipfile import ZipFile
 import pytest
 
 from app.core.mcp import PLUGIN_CLIENT_ID
-from app.services.mcp_catalog import DESIGN_READ_TOOLS, TOOLS
+from app.services.mcp_catalog import DESIGN_TOOLS, TOOLS
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS
 from scripts.build_codex_plugin import FILES, ROOT, build
 
@@ -77,11 +77,20 @@ def test_submission_requires_real_listing_and_preserves_oauth(tmp_path):
         auth = server["extensions"]["com.openai"]["auth"]
         assert auth["client"]["clientId"] == PLUGIN_CLIENT_ID
         assert auth["client"]["tokenEndpointAuthMethod"] == "none"
-        tools = set(TOOLS) | set(DEVELOPMENT_TOOLS) | set(DESIGN_READ_TOOLS)
+        tools = set(TOOLS) | set(DEVELOPMENT_TOOLS) | set(DESIGN_TOOLS)
+        covered = set()
         for case in manifest["extensions"]["com.openai"]["review"]["test_cases"][
             "positive"
         ]:
-            assert set(case["tools_triggered"].split(", ")) <= tools
+            triggered = set(case["tools_triggered"].split(", "))
+            assert triggered <= tools
+            covered.update(triggered)
+        assert {
+            "create_design_artifact",
+            "update_design_artifact",
+            "get_design_artifact",
+            "get_design_items",
+        } <= covered
 
 
 def test_portable_draft_omits_unconfirmed_urls_and_keeps_authenticated_mcp(tmp_path):
@@ -167,12 +176,19 @@ def test_approved_baseline_keeps_review_material_without_credentials(
         assert "reviewer_password" not in extension["review"]
         assert extension["publication"]["countries"] == ["JP"]
         positive = extension["review"]["test_cases"]["positive"]
-        assert len(positive) == 10
+        assert len(positive) == 11
         assert {
             "list_design_artifacts",
             "get_design_artifact",
             "get_design_items",
         } == set(positive[9]["tools_triggered"].split(", "))
+        assert {
+            "list_design_artifacts",
+            "create_design_artifact",
+            "get_design_artifact",
+            "get_design_items",
+            "update_design_artifact",
+        } == set(positive[10]["tools_triggered"].split(", "))
         assert set(archive.namelist()) == {*FILES, "plugin.json", "mcp.json"}
     with pytest.raises(ValueError):
         build(tmp_path / "invalid-mode.zip", approved_package=baseline)

@@ -1,6 +1,33 @@
 # MCPツールのannotation根拠
 
-2026-10-12更新。公開申請の入力用資料。実際の配布先のtool scan結果との照合記録は末尾を参照する。
+## 0.1.4 追加分（2026-12-26、未公開）
+
+公開49操作に以下の27操作を加える。権限と案件同意に応じて返すため、76は上限。
+すべて `openWorldHint=false`。同意済み案件内の設計データだけを扱い、HTMLやAPI定義の宛先に接続しない。
+すべて `idempotentHint=true`。参照は業務状態を変更せず、書込みは同じ接続・同じキー・同じ引数での再送時に保存済み結果を返す。別のキーによる再作成まで防ぐものではない。
+
+### 参照9操作（readOnlyHint=true、destructiveHint=false）
+
+- `list_design_collections`、`get_design_collection`、`list_design_screens` はグループ・仕様セット・DBモデルや所属画面を返す。
+- `list_design_comments`、`list_screen_diagram_comments`、`list_design_review_requests` は指摘と依頼の状態を返す。
+- `get_design_impact`、`get_design_group_removal_impact`、`preview_design_api_merge` は影響や参照元を計算する。統合プレビューは日程案と異なり保存しない。
+
+### 書込み18操作（readOnlyHint=false）
+
+[MCP仕様](https://modelcontextprotocol.io/specification/2025-11-25/schema#toolannotations)と[OpenAI審査](https://developers.openai.com/plugins/deploy/app-review)を参照し、初版を追加するだけの先頭2操作は destructiveHint=false、上書き・削除・取り消せない投稿などを伴う残り16操作はtrueとする。
+
+- `create_design_artifact`、`create_design_collection` は設計やグループ等の初版を永続化する。既存の設計本文は上書きしない。
+- `update_design_artifact`、`patch_design_artifacts`、`create_related_design_draft` は全文置換、項目変更・削除、関連元の遷移・利用変更を伴う。
+- `save_design_screen_list`、`set_design_memberships`、`update_design_collection`、`save_screen_diagram_route` は一覧、所属、設定、経路を変更する。
+- `create_design_comment`、`create_screen_diagram_comment`、`create_design_review_request` は他の参加者が読める指摘・依頼を記録する。投稿を取り消すMCP操作はない。
+- `update_design_comment`、`resolve_screen_diagram_comment`、`save_design_impact_decision` は解決状態や影響判断を保存する。
+- `decide_design_review_request` は依頼の判断を確定する。承認・差戻しでは対象設計の状態も変わる。レビュー済み・取消では対象の状態を変えない。依頼者による取消とレビュー担当者の判断を区別し、承認時の未確定APIを事前確認する。
+- `remove_design_group` は版一致かつ所属・子がない場合だけグループと図の配置・経路を削除する。影響取得後に利用者が確認する。設計自体は削除しない。
+- `apply_design_api_merge` は仮APIに統合先を記録し、画面の参照を付け替える。利用要求を保留に戻し契約パス・版を消す。手動対応が残る場合やプレビューのfingerprint不一致時は拒否する。実行前に利用者へ影響を提示する。
+
+根拠は `app/services/` の `mcp_operations.py`、`mcp_design.py`、`design_review_request.py`、`design_workspace.py`、`design_api_merge.py`。利用者確認はホストの手順であり、サーバーが会話内容を検証するものではない。
+
+## 旧版の照合記録（2026-10-12、基本28操作）
 定義は `app/services/mcp_catalog.py`、公開値は `McpOperationsService.catalog()` にある。
 利用者の現在の権限と接続で許可したProjectにより、表示されるツールはこの28件の一部になる。
 

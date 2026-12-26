@@ -29,7 +29,8 @@ DEVELOPMENT_TOOLS = {
         r.ProjectSearchInput,
         ("project:read",),
         "同意済みProject内の要件/作業/テスト/文書/画面API設計を既存read権限で横断検索。"
-        "240字の抜粋・ID/版・詳細参照をページ取得。コメント/課題/履歴は検索しない。",
+        "240字の抜粋・ID/版・詳細参照をページ取得。コメント/課題/履歴は検索しない。"
+        "コードで指定されたタスクの更新には完全一致した結果だけを使う。",
         output=r.ProjectSearchRead,
     ),
     "get_requirement_context": McpTool(
@@ -79,7 +80,8 @@ DEVELOPMENT_TOOLS = {
     "update_project_document": McpTool(
         s.ProjectDocumentUpdateInput,
         ("document:read", "document:update"),
-        "取得したversionと本文全体で更新し、旧版を保持。競合時は再取得する。",
+        "取得したversionで更新し、旧版を保持。bodyの省略は本文を保持し、"
+        "明示した空文字は本文を空にする。競合時は再取得する。",
         True,
     ),
     "link_project_document": McpTool(

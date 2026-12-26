@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from copy import deepcopy
 from uuid import uuid4
 
 import pytest
@@ -35,7 +36,7 @@ from tests.routers.test_mcp import remote_context as remote_context
 def test_catalog_preserves_review_contract(
     monkeypatch, enabled, client_id, objectives, count
 ):
-    """既存28件の名前・説明・schema・注釈は元実装のdigestと一致する。"""
+    """コード照合の追加だけを分離し、既存28件を承認済みdigestと照合する。"""
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", enabled)
     monkeypatch.setenv("PROJECT_OBJECTIVES_ENABLED", "true" if objectives else "false")
     service = McpOperationsService()
@@ -45,7 +46,19 @@ def test_catalog_preserves_review_contract(
             db, McpConnection(project_ids=[1], client_id=client_id), User()
         )
     assert len(catalog) == count
-    original = catalog[:28]
+    original = deepcopy(catalog[:28])
+    update = next(tool for tool in original if tool["name"] == "update_task")
+    schema = update["inputSchema"]
+    code = schema["properties"].pop("expected_task_code")
+    assert "expected_task_code" not in schema["required"]
+    assert code["default"] is None
+    assert code["anyOf"] == [
+        {"type": "string", "minLength": 1, "maxLength": 100},
+        {"type": "null"},
+    ]
+    description, guidance = update["description"].split("コードで指定された場合は", 1)
+    assert "get_task" in guidance and "expected_task_code" in guidance
+    update["description"] = description
     digest = hashlib.sha256(
         json.dumps(
             original, sort_keys=True, ensure_ascii=False, separators=(",", ":")

@@ -18,6 +18,7 @@ class McpTool:
     write: bool = False
     preview: bool = False
     output: type[BaseModel] | None = None
+    additive_only: bool = False
 
 
 TOOLS = {
@@ -125,7 +126,10 @@ TOOLS = {
     "update_task": McpTool(
         s.TaskUpdateInput,
         ("task:update",),
-        "タスクをversionで更新。意図するフィールドだけ送信。",
+        "タスクをversionで更新。意図するフィールドだけ送信。"
+        "コードで指定された場合はget_taskで対象のtask_codeを照合する。"
+        "確認したコードをexpected_task_codeに指定する。"
+        "一致しない、または一致を確認できない場合は更新しない。",
         True,
     ),
     "create_task_dependency": McpTool(
@@ -209,7 +213,7 @@ DESIGN_TOOLS = {
     "apply_design_api_merge": McpTool(
         ds.DesignApiMergeApplyInput,
         ("document:update",),
-        "影響を利用者へ提示して統合の確認を得た後、プレビューのfingerprintで仮APIと画面参照を統合する。",
+        "影響を提示し確認後、プレビューのfingerprintで仮APIを統合済みにし、画面参照を移す。利用要求を保留に戻し契約パスと版を消去する。",
         True,
     ),
     "create_design_artifact": McpTool(
@@ -217,6 +221,7 @@ DESIGN_TOOLS = {
         ("document:create",),
         "画面・API・DB設計の下書きを作る。" + DESIGN_WRITE_LIMIT,
         True,
+        additive_only=True,
     ),
     "update_design_artifact": McpTool(
         ds.DesignArtifactUpdate,
@@ -255,7 +260,7 @@ DESIGN_TOOLS = {
     "decide_design_review_request": McpTool(
         ds.DesignReviewDecisionInput,
         ("document:update",),
-        "利用者が確認したレビュー判断を固定対象に反映する。承認前に未確定APIと利用要求を提示し、確認が得られた場合は記録する。",
+        "利用者の確認後に依頼の判断を確定し、承認・差戻しでは対象設計の状態も変更する。承認前に未確定APIと利用要求を提示し確認を得る。",
         True,
     ),
     "list_screen_diagram_comments": McpTool(
@@ -316,6 +321,7 @@ DESIGN_TOOLS = {
         ("document:create",),
         "利用者が確認したグループ・仕様セット・DBモデルの初版を保存する。新規は版0を指定する。",
         True,
+        additive_only=True,
     ),
     "update_design_collection": McpTool(
         ds.DesignCollectionUpdate,
