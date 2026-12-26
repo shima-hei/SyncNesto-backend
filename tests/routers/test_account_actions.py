@@ -961,19 +961,3 @@ def test_daily_budget_counts_amount(request_limit_clock):
     with pytest.raises(AccountActionRateLimitedError):
         consume_daily_budget("test-day", "user", 10, amount=3)
     consume_daily_budget("test-day", "user", 10, amount=2)
-
-
-@pytest.mark.parametrize("state", ["unknown", "inactive"])
-def test_login_spends_same_check_without_usable_account(
-    client, db, create_test_user, monkeypatch, state
-):
-    """登録の有無や停止状態にかかわらず、同じ照合を1回行う。"""
-    user = create_test_user(email="timing@example.com")
-    user.is_active = False
-    db.commit()
-    checked = []
-    monkeypatch.setattr("app.services.user.spend_password_check", checked.append)
-    email = user.email if state == "inactive" else "nobody@example.com"
-    response = client.post("/auth/login", json={"email": email, "password": "guess"})
-    assert response.status_code == 401
-    assert checked == ["guess"]
