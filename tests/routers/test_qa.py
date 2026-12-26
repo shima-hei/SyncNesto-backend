@@ -9,7 +9,7 @@ from app.models.notification import Notification
 from app.models.project import ProjectMember
 from app.models.qa import QaChangeLog, QaItem, QaItemLink
 from app.models.rbac import Role
-from app.models.requirement import Requirement, RequirementOpenIssue
+from app.models.requirement import Requirement
 from app.models.task import Task
 from app.models.user import UserType
 from app.services.qa import QaService
@@ -586,12 +586,6 @@ def test_requirement_role_blocks_formal_approval(
         visibility="customer",
         requirement_document_id=document.id,
     )
-    issue = RequirementOpenIssue(
-        document_id=document.id, issue_code="ISSUE-1", title="既存の未決事項"
-    )
-    db.add(issue)
-    db.commit()
-
     doc_url = base + f"/requirement-documents/{document.id}"
     preview_url = doc_url + "/formal-approval-requests/preview"
     payload = {"document_version": document.version, "participant_ids": [approver.id]}
@@ -602,12 +596,11 @@ def test_requirement_role_blocks_formal_approval(
         return response.json()["blockers"]
 
     assert blockers() == [
-        {"kind": "open_issue", "id": str(issue.id), "title": "既存の未決事項"},
         {"kind": "qa_item", "id": str(blocking["id"]), "title": "QA-1 移行方針"},
     ]
     management = client.get(doc_url + "/review-management").json()
     assert (management["open_qa_count"], management["blocking_qa_count"]) == (3, 1)
-    assert management["open_issue_count"] == 1
+    assert "open_issue_count" not in management
     listed = client.get(
         base + "/qa-items", params={"requirement_document_id": document.id}
     ).json()
@@ -650,13 +643,13 @@ def test_requirement_role_blocks_formal_approval(
     assert cleared["requirement_document_id"] is None
     assert cleared["blocks_approval"] is False
 
-    # 取り下げたQ&Aは承認を止めない。既存の未決事項の判定は変わらない。
+    # 取り下げたQ&Aは承認を止めない。
     withdrawn = client.post(
         base + f"/qa-items/{blocking['id']}/withdraw",
         json={"version": blocking["version"], "reason": "不要になった"},
     )
     assert withdrawn.status_code == 200, withdrawn.text
-    assert [row["kind"] for row in blockers()] == ["open_issue"]
+    assert blockers() == []
 
 
 def test_trash_applies_qa_visibility_to_guest_type(qa, db):

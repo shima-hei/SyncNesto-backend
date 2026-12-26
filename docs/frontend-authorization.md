@@ -444,7 +444,7 @@ viewer
 
 - ごみ箱：ToDoは一覧・復元の対象外。Q&Aは顧客公開のものだけを扱い、社内限定の復元は404。
 - 通知：対象のQ&Aやコメントが顧客公開でなくなった場合は、`target_status: forbidden` とし、件名と本文を返さない。
-- Q&Aへ移行した未決事項：移行先が社内限定または削除済みなら、旧APIの詳細・コメント・コメント画像は404にし、変更履歴・要件の関連先・出力からも除く。MCPでは顧客公開の間も `impact_scope` を `null`、`blocks_approval` を `false` で返す。
+- Q&Aへ移行した旧未決事項：移行先が社内限定または削除済みなら、過去のコメント・コメント画像は404にし、変更履歴・要件の関連先・出力からも除く。MCPでは顧客公開の間も `impact_scope` を `null`、`blocks_approval` を `false` で返す。
 - 要件定義書の紐付け・承認前の対応・影響範囲：ゲスト種別が更新に含めた場合は、値にかかわらず403。
 - `GET /projects/{project_id}/qa-guest-answerers`：ゲスト種別には空の一覧を返す。
 - 投稿の上限：1人につき、案件ごとに解決していない質問（取り下げを含む）100件・質問内容の合計30万文字、質問ごとにコメント200件・本文の合計20万文字。超えると409（`QA_GUEST_QUESTION_LIMIT` / `QA_GUEST_COMMENT_LIMIT`）。
@@ -703,8 +703,8 @@ PATCH /projects/{project_id}/requirement-documents/{document_id}
 PATCH /projects/{project_id}/requirement-documents/{document_id}/sections/sort-order
 PATCH /projects/{project_id}/requirement-sections/{section_id}
 PATCH /projects/{project_id}/requirements/{requirement_id}
-PATCH /projects/{project_id}/open-issues/{issue_id}
-POST  /projects/{project_id}/open-issues/{issue_id}/promote-to-requirement
+PATCH /projects/{project_id}/qa-items/{qa_id}
+POST  /projects/{project_id}/qa-items/{qa_id}/promote-to-requirement
 PATCH /projects/{project_id}/comments/{comment_id}
 POST  /projects/{project_id}/comments/{comment_id}/resolve
 POST  /projects/{project_id}/comments/{comment_id}/reopen

@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import cast
 
 from pydantic import BaseModel, ValidationError
@@ -35,6 +36,12 @@ from app.schemas.task import TaskCreate, TaskUpdate
 from app.schemas.test_collaboration import TestDesignCommentCreate
 from app.schemas.test_design import TestDesignUpdate
 from app.services.audit_log import AuditLogService
+from app.services.legacy_open_issue import (
+    OPEN_ISSUE_FIELD_LABELS,
+    OPEN_ISSUE_FIELD_TO_QA,
+    legacy_qa_item,
+    open_issue_view,
+)
 from app.services.mcp_auth import McpAuthService
 from app.services.mcp_catalog import (
     DESIGN_TOOLS,
@@ -44,12 +51,6 @@ from app.services.mcp_catalog import (
 )
 from app.services.mcp_design import read_design, write_design
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS, development_tools
-from app.services.open_issue_migration import (
-    OPEN_ISSUE_FIELD_LABELS,
-    OPEN_ISSUE_FIELD_TO_QA,
-    migrated_qa_item,
-    open_issue_view,
-)
 from app.services.qa import QaService, is_guest
 from app.services.qa_comment import QaCommentService
 from app.services.requirement_document import RequirementDocumentService
@@ -305,36 +306,35 @@ class McpOperationsService:
             raise NotFoundError()
         return row
 
-    def migrated(
+    def legacy_issue(
         self,
         db: Session,
         user: User | None,
-        target_type: str,
-        row,
+        project_id: int,
+        issue_id: int,
         *,
         lock: bool = False,
-    ) -> QaItem | None:
-        """Q&Aへ移行済みのopen_issueは、移行先のQ&Aを読み書きする（OI-002）。
+    ) -> QaItem:
+        """open_issueは移行先のQ&Aを読み書きする（OI-002・OI-003）。
 
-        ツール名・引数・公開範囲は変えない。Q&Aの閲覧権限がなければ見つからない扱い。
+        ツール名・引数・公開範囲は変えない。旧IDで引き、削除済み・別Projectと、
+        ゲスト種別に対する社内限定のQ&Aは見つからない扱い。
         """
-        if target_type != "open_issue" or user is None:
-            return None
-        item = migrated_qa_item(db, row.id, lock=lock)
-        if item is None:
-            return None
-        if item.deleted_at is not None:
+        item = legacy_qa_item(db, issue_id, lock=lock)
+        if item is None or item.deleted_at is not None or item.project_id != project_id:
             raise NotFoundError()
-        return QaService().get_visible(db, user, item.project_id, item.id)
+        if user is None:
+            return item
+        return QaService().get_visible(db, user, project_id, item.id)
 
-    def comment_migrated(
-        self, db: Session, user: User, row, item: QaItem, data
-    ) -> dict:
-        """移行済みのopen_issueへの指摘は、移行先Q&Aの社内向けコメントにする。"""
+    def comment_migrated(self, db: Session, user: User, item: QaItem, data) -> dict:
+        """open_issueへの指摘は、移行先Q&Aの社内向けコメントにする。"""
         if data.field not in OPEN_ISSUE_FIELD_TO_QA:
             raise BadRequestError(messages.MCP_INVALID_ANCHOR)
         if item.version != data.version:
-            raise VersionConflictError(summary(row))
+            raise VersionConflictError(
+                summary(SimpleNamespace(**open_issue_view(db, item)))
+            )
         value = getattr(item, OPEN_ISSUE_FIELD_TO_QA[data.field], None) or ""
         if value[data.quote_start : data.quote_start + len(data.quote)] != data.quote:
             raise ConflictError(messages.MCP_STALE_QUOTE)
@@ -473,11 +473,17 @@ class McpOperationsService:
                 page_size=data.page_size,
             )
             return self.page(rows, data, total)
+        if name == "get_requirement_target" and data.target_type == "open_issue":
+            from app.schemas.requirement import RequirementOpenIssueRead
+
+            item = self.legacy_issue(db, user, data.project_id, data.target_id)
+            return RequirementOpenIssueRead.model_validate(
+                open_issue_view(db, item, guest=user is not None and is_guest(user))
+            ).model_dump(mode="json")
         if name == "get_requirement_target":
             row = self.target(db, data.project_id, data.target_type, data.target_id)
             from app.schemas.requirement import (
                 RequirementDocumentRead,
-                RequirementOpenIssueRead,
                 RequirementRead,
                 RequirementSectionRead,
             )
@@ -486,16 +492,8 @@ class McpOperationsService:
                 "document": RequirementDocumentRead,
                 "section": RequirementSectionRead,
                 "requirement_item": RequirementRead,
-                "open_issue": RequirementOpenIssueRead,
             }[data.target_type]
-            migrated = self.migrated(db, user, data.target_type, row)
-            result = schema.model_validate(
-                open_issue_view(
-                    row, migrated, guest=user is not None and is_guest(user)
-                )
-                if migrated is not None
-                else row
-            ).model_dump(mode="json")
+            result = schema.model_validate(row).model_dump(mode="json")
             if data.target_type == "document":
                 result["sections"] = [
                     summary(section)
@@ -599,13 +597,13 @@ class McpOperationsService:
                     actor_id=actor_id,
                 )
             )
+        if name == "comment_requirement" and data.target_type == "open_issue":
+            item = self.legacy_issue(db, user, project_id, data.target_id, lock=True)
+            return self.comment_migrated(db, user, item, data)
         if name == "comment_requirement":
             row = self.target(
                 db, project_id, data.target_type, data.target_id, lock=True
             )
-            migrated = self.migrated(db, user, data.target_type, row, lock=True)
-            if migrated is not None:
-                return self.comment_migrated(db, user, row, migrated, data)
             self.version(row, data.version)
             fields = {
                 "document": {
@@ -624,7 +622,6 @@ class McpOperationsService:
                     "category",
                     "source",
                 },
-                "open_issue": {"title", "description", "resolution"},
             }
             if data.field not in fields[data.target_type]:
                 raise BadRequestError(messages.MCP_INVALID_ANCHOR)

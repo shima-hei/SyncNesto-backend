@@ -21,7 +21,7 @@ from app.core.exceptions import (
 from app.models.notification import NotificationTargetType, NotificationType
 from app.models.project import Project
 from app.models.qa import QA_OPEN_STATUSES, QaCategory, QaChangeLog, QaItem, QaItemLink
-from app.models.requirement import RequirementDocument, RequirementOpenIssue
+from app.models.requirement import RequirementDocument
 from app.models.todo import Todo, TodoLink
 from app.models.user import User, UserType
 from app.repositories.comment_mention import CommentMentionRepository
@@ -155,19 +155,6 @@ class QaPresenter:
             if document_ids
             else {}
         )
-        legacy_ids = {
-            item.legacy_open_issue_id
-            for item in items
-            if item.legacy_open_issue_id and not guest
-        }
-        legacy_codes: dict[int, str] = {}
-        if legacy_ids:
-            for issue_id, issue_code in db.execute(
-                select(RequirementOpenIssue.id, RequirementOpenIssue.issue_code).where(
-                    RequirementOpenIssue.id.in_(legacy_ids)
-                )
-            ):
-                legacy_codes[issue_id] = issue_code
         today = date.today()
         return [
             QaItemRead(
@@ -196,7 +183,8 @@ class QaPresenter:
                 requirement_document=documents.get(item.requirement_document_id or 0),
                 blocks_approval=False if guest else item.blocks_approval,
                 impact_scope=None if guest else item.impact_scope,
-                legacy_open_issue_code=legacy_codes.get(item.legacy_open_issue_id or 0),
+                legacy_open_issue_id=None if guest else item.legacy_open_issue_id,
+                legacy_open_issue_code=None if guest else item.legacy_open_issue_code,
                 version=item.version,
                 created_at=item.created_at,
                 updated_at=item.updated_at,

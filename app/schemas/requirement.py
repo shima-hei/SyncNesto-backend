@@ -277,50 +277,8 @@ class RequirementOpenIssueBase(BaseModel):
     blocks_approval: bool = True
 
 
-class RequirementOpenIssueCreate(RequirementOpenIssueBase):
-    """未決事項作成リクエストで受け取るschema。"""
-
-    document_id: int
-    issue_code: str | None = None
-
-
-class RequirementOpenIssueUpdate(BaseModel):
-    """未決事項更新リクエストで受け取るschema。"""
-
-    version: int
-    related_requirement_id: int | None = None
-    title: str | None = None
-    description: str | None = None
-    impact_scope: str | None = None
-    assignee_id: int | None = None
-    due_date: date | None = None
-    status: str | None = None
-    resolution: str | None = None
-    blocks_approval: bool | None = None
-    reason: str | None = None
-
-
-class RequirementOpenIssuePromoteCreate(BaseModel):
-    """未決事項を要件へ昇格するリクエストで受け取るschema。"""
-
-    version: int
-    requirement_type: str = "functional"
-    section_id: int | None = None
-    category: str | None = None
-    title: str | None = None
-    description: str | None = None
-    rationale: str | None = None
-    acceptance_criteria: str | None = None
-    priority: str = "must"
-    status: str = "draft"
-    source: str | None = None
-    owner_id: int | None = None
-    resolution: str | None = None
-    reason: str | None = None
-
-
 class RequirementOpenIssueRead(RequirementOpenIssueBase):
-    """未決事項読み取り時に返すschema。"""
+    """MCPのopen_issue互換で返す形（OI-003）。値は移行先のQ&Aから作る。"""
 
     id: int
     document_id: int
@@ -329,20 +287,11 @@ class RequirementOpenIssueRead(RequirementOpenIssueBase):
     updated_by: int | None = None
     created_at: datetime
     updated_at: datetime
-    # Q&Aへ移行済みの場合だけ持つ（OI-002）。移行済みの未決事項は読み取り専用。
+    # 移行先のQ&A（OI-002）。
     migrated_qa_id: int | None = None
     migrated_qa_code: str | None = None
 
     model_config = {"from_attributes": True}
-
-
-class RequirementOpenIssueListResponse(BaseModel):
-    """未決事項一覧レスポンスschema。"""
-
-    items: list[RequirementOpenIssueRead]
-    total: int
-    page: int
-    page_size: int
 
 
 class RequirementChangeLogRead(BaseModel):

@@ -9,7 +9,7 @@ from app.models.comment_mention import CommentMention
 from app.models.requirement import (
     RequirementTargetComment,
 )
-from app.repositories.requirement_open_issue import guest_hidden_open_issue_ids
+from app.repositories.qa import guest_hidden_open_issue_ids
 from app.schemas.requirement import (
     RequirementTargetCommentCreate,
     RequirementTargetCommentUpdate,

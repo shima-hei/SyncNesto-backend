@@ -48,13 +48,14 @@ def test_people_outside_project_cannot_be_selected(
         "requirement_type": "functional",
         "title": "要件",
     }
-    issue = {"document_id": document.id, "title": "確認事項"}
-    created = client.post(f"{base}/open-issues", json=issue).json()
-    path = f"{base}/open-issues/{created['id']}"
+    question = {"title": "確認事項", "requirement_document_id": document.id}
+    created = client.post(f"{base}/qa-items", json=question)
+    assert created.status_code == 201, created.text
+    path = f"{base}/qa-items/{created.json()['id']}"
     attempts = [
         ("POST", f"{base}/requirements", {**requirement, "owner_id": outsider.id}),
-        ("POST", f"{base}/open-issues", issue | {"assignee_id": 999999}),
-        ("PATCH", path, {"version": 1, "assignee_id": outsider.id}),
+        ("POST", f"{base}/qa-items", question | {"answerer_id": outsider.id}),
+        ("PATCH", path, {"version": 1, "answerer_id": outsider.id}),
         (
             "POST",
             f"{path}/promote-to-requirement",
@@ -94,7 +95,7 @@ def test_people_outside_project_cannot_be_selected(
 def test_manual_code_cannot_stop_auto_numbering(
     client: TestClient, setup, huge: str
 ) -> None:
-    """巨大な番号を手入力した後も、要件・未決事項・タスクを続けて作れる。"""
+    """巨大な番号を手入力した後も、要件とタスクを続けて作れる。"""
     member, _, project, document = setup
     authorize_as(client, member)
     base = f"/projects/{project.id}"
@@ -109,12 +110,6 @@ def test_manual_code_cannot_stop_auto_numbering(
                 "requirement_type": "functional",
                 "title": "要件",
             },
-        ),
-        (
-            f"{base}/open-issues",
-            "issue_code",
-            "ISSUE",
-            {"document_id": document.id, "title": "確認事項"},
         ),
         (f"{base}/tasks", "task_code", "TASK", {"title": "作業"}),
     ]

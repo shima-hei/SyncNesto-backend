@@ -9,7 +9,7 @@ from app.models.qa import QaItem
 from app.models.requirement import (
     RequirementChangeLog,
 )
-from app.repositories.requirement_open_issue import guest_hidden_open_issue_ids
+from app.repositories.qa import guest_hidden_open_issue_ids
 
 
 def of_guest_hidden_open_issue() -> ColumnElement[bool]:

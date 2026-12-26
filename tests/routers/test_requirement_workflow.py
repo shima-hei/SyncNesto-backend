@@ -13,7 +13,8 @@ from app.core.exceptions import BadRequestError
 from app.main import create_app
 from app.models.artifact_release import ArtifactRelease
 from app.models.project import Project
-from app.models.requirement import Requirement, RequirementDetail, RequirementOpenIssue
+from app.models.qa import QaItem
+from app.models.requirement import Requirement, RequirementDetail
 from app.models.requirement_workflow import RequirementWorkflowRequest
 from app.models.user import User
 from app.routers.requirement_workflow import service
@@ -475,16 +476,19 @@ def test_review_blocks_bulk_confirmation_and_preserves_resolution_history(
     missing_threads = client.get(base + "/review-threads", params={"node_id": uuid4()})
     assert missing_threads.status_code == 404
     management = f"{project_url}/requirement-documents/{document.id}/review-management"
+    # 未決事項はQ&Aで数える（OI-003）。
     db.add_all(
         [
-            RequirementOpenIssue(
-                document_id=document.id,
-                issue_code="ISSUE-OPEN",
+            QaItem(
+                project_id=document.project_id,
+                requirement_document_id=document.id,
+                qa_code="QA-1",
                 title="回答を待っている",
             ),
-            RequirementOpenIssue(
-                document_id=document.id,
-                issue_code="ISSUE-DONE",
+            QaItem(
+                project_id=document.project_id,
+                requirement_document_id=document.id,
+                qa_code="QA-2",
                 title="合意済みの論点",
                 status="resolved",
             ),
@@ -498,17 +502,16 @@ def test_review_blocks_bulk_confirmation_and_preserves_resolution_history(
     assert data["current_review"]["id"] == request["id"]
     assert data["current_review"]["participants"][0]["status"] == "pending"
     assert data["formal_approval"] is None
-    assert (data["open_issue_count"], data["resolved_issue_count"]) == (1, 1)
+    assert (data["open_qa_count"], data["resolved_qa_count"]) == (1, 1)
+    assert "open_issue_count" not in data
     assert data["correction_total"] == data["open_correction_count"] == 1
     assert data["corrections"][0]["id"] == thread["id"]
     assert data["corrections"][0]["node_id"] == one
-    for resolved, code in (("false", "ISSUE-OPEN"), ("true", "ISSUE-DONE")):
-        issues = client.get(
-            f"{project_url}/open-issues",
-            params={"document_id": document.id, "resolved": resolved},
-        )
-        assert issues.status_code == 200, issues.text
-        assert [item["issue_code"] for item in issues.json()["items"]] == [code]
+    # 旧APIは廃止した（OI-003）。
+    retired = client.get(
+        f"{project_url}/open-issues", params={"document_id": document.id}
+    )
+    assert retired.status_code == 404
     submitted = client.post(
         base + "/review-result", json={"version": 4, "note": "1件の修正をお願いします"}
     )
@@ -747,9 +750,10 @@ def test_formal_approval_requires_matching_review_and_all_approvers(
     authorize_as(client, issuer)
     preview, payload = _formal_payload(client, path, data)
     assert preview["can_request"] and preview["reviewed_request_id"] == review_id
-    issue = RequirementOpenIssue(
-        document_id=document.id,
-        issue_code="ISSUE-OPTIONAL",
+    issue = QaItem(
+        project_id=document.project_id,
+        requirement_document_id=document.id,
+        qa_code="QA-1",
         title="開発後に追記する",
         blocks_approval=False,
     )
@@ -991,8 +995,12 @@ def test_formal_approval_revalidates_blockers_and_records_exception(
     data = {"document_version": document.version, "participant_ids": [approvers[0].id]}
     preview, payload = _formal_payload(client, path, data)
     assert preview["can_request"] and not preview["review_required"]
-    blocker = RequirementOpenIssue(
-        document_id=document.id, issue_code="ISSUE-REQUIRED", title="移行方針の確認"
+    blocker = QaItem(
+        project_id=document.project_id,
+        requirement_document_id=document.id,
+        qa_code="QA-1",
+        title="移行方針の確認",
+        blocks_approval=True,
     )
     db.add(blocker)
     db.commit()
@@ -1000,11 +1008,11 @@ def test_formal_approval_revalidates_blockers_and_records_exception(
     assert stale.status_code == 409 and stale.json()["code"] == "VERSION_CONFLICT"
     preview, blocked_payload = _formal_payload(client, path, data)
     assert not preview["can_request"] and preview["blockers"] == [
-        {"kind": "open_issue", "id": str(blocker.id), "title": blocker.title}
+        {"kind": "qa_item", "id": str(blocker.id), "title": "QA-1 移行方針の確認"}
     ]
     assert client.post(path, json=blocked_payload).status_code == 409
     exception = {
-        "kind": "open_issue",
+        "kind": "qa_item",
         "id": str(blocker.id),
         "reason": "並行して確認し担当者が追記する",
         "owner_id": issuer.id,
@@ -1018,8 +1026,12 @@ def test_formal_approval_revalidates_blockers_and_records_exception(
     assert issued.status_code == 201, issued.text
     assert issued.json()["approval_basis"]["exceptions"] == [exception]
 
-    new_blocker = RequirementOpenIssue(
-        document_id=document.id, issue_code="ISSUE-NEW", title="承認前に発覚した障害"
+    new_blocker = QaItem(
+        project_id=document.project_id,
+        requirement_document_id=document.id,
+        qa_code="QA-2",
+        title="承認前に発覚した障害",
+        blocks_approval=True,
     )
     db.add(new_blocker)
     db.commit()
@@ -1030,7 +1042,7 @@ def test_formal_approval_revalidates_blockers_and_records_exception(
     assert rejected.status_code == 409, rejected.text
     new_blocker.status = "resolved"
     blocker.version += 1
-    blocker.description = "申請後に判明した条件を追記"
+    blocker.question = "申請後に判明した条件を追記"
     db.commit()
     modified = client.post(decision_url, json=_decision_payload(client, decision_url))
     assert modified.status_code == 409, modified.text
