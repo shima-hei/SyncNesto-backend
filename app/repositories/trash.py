@@ -380,6 +380,7 @@ class TrashRepository:
             ("project_schedule_assumptions", "source_task_id"),
             ("project_schedule_assumptions", "source_document_id"),
             ("project_schedule_assumptions", "source_requirement_id"),
+            ("qa_items", "legacy_document_id"),
             ("qa_items", "requirement_document_id"),
         }
         result = []

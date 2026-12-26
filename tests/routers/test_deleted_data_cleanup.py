@@ -15,6 +15,7 @@ from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project
 from app.models.project_goal_source_event import ProjectGoalSourceEvent
 from app.models.project_schedule import ProjectScheduleAssumption
+from app.models.qa import QaItem
 from app.models.requirement import RequirementDocument
 from app.models.requirement_document_creation import (
     RequirementDocumentCreationReceipt,
@@ -414,3 +415,31 @@ def test_failed_oldest_item_does_not_consume_the_only_slot(
         assert response.json()["has_more"] is has_more
     db.expire_all()
     assert db.get(ProjectDocument, doc_id) is not None
+
+
+def test_migrated_qa_does_not_block_document_purge(
+    client, db, data, monkeypatch, create_test_requirement_document
+):
+    """未決事項から移したQ&Aは残し、元の要件定義書への参照だけを解除する。"""
+    _, projects, _, _, _ = data
+    document = create_test_requirement_document(project=projects[0])
+    document.deleted_at = datetime.now(UTC) - timedelta(days=35)
+    item = QaItem(
+        project_id=projects[0].id,
+        qa_code="QA-1",
+        title="移行した未決事項",
+        legacy_open_issue_id=1,
+        legacy_open_issue_code="ISSUE-1",
+        legacy_document_id=document.id,
+    )
+    db.add(item)
+    db.commit()
+    document_id, item_id = document.id, item.id
+    monkeypatch.setattr(settings, "deleted_data_cleanup_mode", "execute")
+    response = client.get(PATH, headers=HEADERS)
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert db.get(RequirementDocument, document_id) is None
+    kept = db.get(QaItem, item_id)
+    assert kept is not None and kept.legacy_document_id is None
+    assert kept.legacy_open_issue_code == "ISSUE-1"
