@@ -580,7 +580,7 @@ class SpecificationService:
         ]
 
     def links(self, db: Session, project_id: int, specification_id: int, user: User):
-        row = self.get(db, project_id, specification_id)
+        row = self.get(db, project_id, specification_id, include_content=False)
         links = self.repository.links(db, row.id)
         result = []
         for kind, (model, column, *_) in TARGETS.items():

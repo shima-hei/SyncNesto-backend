@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import datetime, timezone
+from typing import get_args
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -115,6 +116,25 @@ class TestDesignService:
         """プロジェクト内の一覧を返す。"""
         self.require_project(db, project_id)
         counts = self.repository.design_counts(db, project_id)
+        return self._summaries(self.repository.list_designs(db, project_id), counts)
+
+    def page_designs(
+        self, db: Session, project_id: int, offset: int, limit: int
+    ) -> tuple[list[TestDesignSummary], int]:
+        """指定されたページの設計だけを取得し、項目と組み合わせ数を集計する。"""
+        self.require_project(db, project_id)
+        total = self.repository.count_designs(db, project_id)
+        if offset >= total:
+            return [], total
+        rows = self.repository.list_designs(db, project_id, offset=offset, limit=limit)
+        counts = self.repository.design_counts(db, project_id, [row.id for row in rows])
+        return self._summaries(rows, counts), total
+
+    @staticmethod
+    def _summaries(
+        rows: list[TestDesign], counts: dict[int, tuple[int, int]]
+    ) -> list[TestDesignSummary]:
+        """設計一覧の表示項目を既存APIと揃える。"""
         return [
             TestDesignSummary.model_validate(row).model_copy(
                 update={
@@ -122,8 +142,20 @@ class TestDesignService:
                     "expanded_case_count": counts.get(row.id, (0, 0))[1],
                 }
             )
-            for row in self.repository.list_designs(db, project_id)
+            for row in rows
         ]
+
+    def page_component(
+        self, db: Session, design: TestDesign, component: str, offset: int, limit: int
+    ) -> tuple[list[dict], int]:
+        """取得ページを既存の構成要素の項目スキーマで検証・変換する。"""
+        rows, total = self.repository.page_entities(
+            db, design.id, component, offset, limit
+        )
+        (schema,) = get_args(TestDesignUpdate.model_fields[component].annotation)
+        return [
+            schema.model_validate(row).model_dump(mode="json") for row in rows
+        ], total
 
     def audit(
         self,

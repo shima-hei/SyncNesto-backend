@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from copy import deepcopy
 from uuid import uuid4
 
 import pytest
@@ -27,7 +28,7 @@ from tests.routers.test_mcp import remote_context as remote_context
     "enabled,client_id,objectives,count",
     [
         (False, CLIENT_ID, True, 28),
-        (True, PLUGIN_CLIENT_ID, True, 28),
+        (True, PLUGIN_CLIENT_ID, True, 36),
         (True, CLIENT_ID, False, 36),
         (True, CLIENT_ID, True, 36),
     ],
@@ -35,7 +36,7 @@ from tests.routers.test_mcp import remote_context as remote_context
 def test_catalog_preserves_review_contract(
     monkeypatch, enabled, client_id, objectives, count
 ):
-    """既存28件の名前・説明・schema・注釈は元実装のdigestと一致する。"""
+    """コード照合の追加だけを分離し、既存28件を承認済みdigestと照合する。"""
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", enabled)
     monkeypatch.setenv("PROJECT_OBJECTIVES_ENABLED", "true" if objectives else "false")
     service = McpOperationsService()
@@ -45,7 +46,19 @@ def test_catalog_preserves_review_contract(
             db, McpConnection(project_ids=[1], client_id=client_id), User()
         )
     assert len(catalog) == count
-    original = catalog[:28]
+    original = deepcopy(catalog[:28])
+    update = next(tool for tool in original if tool["name"] == "update_task")
+    schema = update["inputSchema"]
+    code = schema["properties"].pop("expected_task_code")
+    assert "expected_task_code" not in schema["required"]
+    assert code["default"] is None
+    assert code["anyOf"] == [
+        {"type": "string", "minLength": 1, "maxLength": 100},
+        {"type": "null"},
+    ]
+    description, guidance = update["description"].split("コードで指定された場合は", 1)
+    assert "get_task" in guidance and "expected_task_code" in guidance
+    update["description"] = description
     digest = hashlib.sha256(
         json.dumps(
             original, sort_keys=True, ensure_ascii=False, separators=(",", ":")
@@ -133,7 +146,7 @@ def test_document_roundtrip_revision_and_replay(development, db):
 def test_gate_and_current_permission_are_checked_on_every_operation(
     development, db, monkeypatch
 ):
-    """flag OFF・審査client・read剥奪は一覧を経由せず指定しても拒否する。"""
+    """flag OFF・未登録client・read剥奪は一覧を経由せず指定しても拒否する。"""
     created = create(development)
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", False)
     assert (
@@ -144,7 +157,7 @@ def test_gate_and_current_permission_are_checked_on_every_operation(
     )
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     connection = db.scalar(select(McpConnection))
-    connection.client_id = PLUGIN_CLIENT_ID
+    connection.client_id = "unknown-client"
     db.commit()
     # token自体のclient bindingが無効なら401、認証済みでも追加操作は404。
     assert call(

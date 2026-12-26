@@ -24,6 +24,27 @@ class ReviewAccountRepository:
             absent[user_id] = db.get_transaction()
         return grant
 
+    def is_work_sample(
+        self, db: Session, user_id: int, tenant_id: int, project_id: int
+    ) -> bool:
+        """発行時の専用組織・作成者・同意用サンプルだけを対象にする。"""
+        return (
+            db.scalar(
+                select(Project.id)
+                .join(Tenant, Tenant.id == Project.tenant_id)
+                .where(
+                    Project.id == project_id,
+                    Project.tenant_id == tenant_id,
+                    Tenant.slug.startswith("mcp-review-"),
+                    Project.created_by == user_id,
+                    Project.project_code == "REVIEW-1",
+                    Project.name == "Plugin review - consented",
+                    Project.deleted_at.is_(None),
+                )
+            )
+            is not None
+        )
+
     def isolated(self, db: Session, user_id: int, tenant_id: int) -> bool:
         """単独の組織メンバーであり、運営Roleや他組織のProjectを持たない。"""
         connection = db.connection()

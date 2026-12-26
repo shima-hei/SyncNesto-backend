@@ -58,7 +58,12 @@ class McpDevelopmentService:
         if name == "update_project_document":
             return summary(
                 service.update(
-                    db, data.project_id, data.document_id, data.data, user.id
+                    db,
+                    data.project_id,
+                    data.document_id,
+                    data.data,
+                    user.id,
+                    preserve_omitted_body=True,
                 )
             )
         if name == "patch_project_document":

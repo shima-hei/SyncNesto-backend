@@ -60,6 +60,7 @@ from app.services.authorization import AuthorizationService
 from app.services.conflict import raise_if_version_conflict
 from app.services.notification import NotificationService
 from app.services.qa_guest_notice import QaGuestAccess
+from app.services.review_account import in_review_work_sample
 
 QUESTION_FIELDS = ("title", "question", "answerer_id", "due_date", "category_id")
 LOGGED_FIELDS = (*QUESTION_FIELDS, "visibility", "answer")
@@ -86,7 +87,7 @@ GUEST_QUESTION_CHARS_LIMIT = 300_000
 
 def is_guest(user: User) -> bool:
     """ゲスト種別のユーザーは、案件メンバーでも顧客公開の内容だけを扱う。"""
-    return user.user_type == UserType.GUEST
+    return user.user_type == UserType.GUEST and not in_review_work_sample(user)
 
 
 def now() -> datetime:
@@ -1010,9 +1011,12 @@ class QaService:
             .eligible_users(db, project_id, "qa:read")
             .filter(User.id == answerer_id)
         )
-        if visibility != "customer":
-            query = query.filter(User.user_type == UserType.INTERNAL)
-        if query.first() is None:
+        candidate = query.first()
+        if candidate is None or (
+            visibility != "customer"
+            and candidate.user_type != UserType.INTERNAL
+            and not in_review_work_sample(candidate, project_id)
+        ):
             raise BadRequestError(error_messages.QA_ANSWERER_INVALID)
 
     def _validate_category(

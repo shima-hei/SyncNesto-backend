@@ -388,3 +388,83 @@ def test_extended_mcp_actor_guard_keeps_review_boundaries(
         db.commit()
     with pytest.raises(ForbiddenError):
         ReviewAccountService().require_mcp_actor(db, user)
+
+
+def test_review_work_public_sample_only(client, db, review, monkeypatch):
+    """公開OAuthの同意用サンプルでのみ、全定義と作業管理の実行を許す。"""
+    from app.models.project import Project
+    from app.services.mcp_work_catalog import WORK_TOOLS
+
+    for flag in (
+        "work_tools",
+        "design_tools",
+        "development_tools",
+        "task_comments",
+        "read_context",
+    ):
+        monkeypatch.setattr(settings, "mcp_" + flag + "_enabled", True)
+    pid = review["consented_project_id"]
+    other = review["unconsented_project_id"]
+    direct, tokens, _ = connect(client, pid, client_id=PLUGIN_CLIENT_ID)
+    headers = api_headers(direct, tokens["access_token"])
+
+    def catalog():
+        return {
+            t["name"]
+            for t in direct.get("/integrations/mcp/catalog", headers=headers).json()[
+                "tools"
+            ]
+        }
+
+    def call(name, **args):
+        resp = operate(direct, headers, name, pid, **args)
+        assert resp.status_code == 200, (name, resp.text)
+        return resp.json()
+
+    names = catalog()
+    assert len(names) == 101 and set(WORK_TOOLS) <= names
+    item = call("create_todo", data={"title": "Sample"})
+    call("update_todo", todo_id=item["id"], data={"version": 1, "title": "Pickup"})
+    assert call("get_todo", todo_id=item["id"], key=False)["title"] == "Pickup"
+    call("delete_todo", todo_id=item["id"], version=2, confirmed=True)
+    qa = call("create_qa_item", data={"title": "Question"}, key="review-qa-create")
+    assert (
+        call("create_qa_item", data={"title": "Question"}, key="review-qa-create") == qa
+    )
+    call("update_qa_item", qa_id=qa["id"], data={"version": 1, "title": "Updated"})
+    current = call("get_qa_item", qa_id=qa["id"], key=False)
+    assert current["visibility"] == "internal" and current["title"] == "Updated"
+    call("delete_qa_item", qa_id=qa["id"], version=2, confirmed=True)
+    for name in ("list_todos", "list_qa_items"):
+        assert operate(direct, headers, name, other, key=False).status_code == 403
+    assert client.get(f"/projects/{pid}/qa-items").status_code == 403
+    local, local_tokens, _ = connect(client, pid)
+    assert (
+        operate(
+            local,
+            api_headers(local, local_tokens["access_token"]),
+            "list_qa_items",
+            pid,
+            key=False,
+        ).status_code
+        == 403
+    )
+    # 同じ管理者Roleで別サンプルに同意しても、例外を拡張しない。
+    other_client, other_tokens, _ = connect(client, other, client_id=PLUGIN_CLIENT_ID)
+    for name in ("list_todos", "list_qa_items"):
+        assert (
+            operate(
+                other_client,
+                api_headers(other_client, other_tokens["access_token"]),
+                name,
+                other,
+                key=False,
+            ).status_code
+            == 403
+        )
+    project = db.get(Project, pid)
+    assert project
+    project.name = "Outside sample"
+    db.commit()
+    assert catalog().intersection(WORK_TOOLS) == {"get_task_phase"}
+    assert operate(direct, headers, "list_todos", pid, key=False).status_code == 403
