@@ -14,6 +14,22 @@ class DraftRepository:
         """idに一致する下書きを取得する。"""
         return db.query(Draft).filter(Draft.id == draft_id).first()
 
+    def lock_owned(
+        self, db: Session, *, owner_user_id: int, draft_id: int
+    ) -> Draft | None:
+        """現在の組織・本人の行だけをロックし、待機後の版で判定する。"""
+        return (
+            db.query(Draft)
+            .filter(
+                Draft.tenant_id == db.info["tenant_id"],
+                Draft.owner_user_id == owner_user_id,
+                Draft.id == draft_id,
+            )
+            .populate_existing()
+            .with_for_update()
+            .one_or_none()
+        )
+
     def get_by_owner_scope(
         self,
         db: Session,
@@ -28,6 +44,8 @@ class DraftRepository:
                 Draft.owner_user_id == owner_user_id,
                 Draft.scope_key == scope_key,
             )
+            .populate_existing()
+            .with_for_update()
             .first()
         )
 
@@ -49,8 +67,12 @@ class DraftRepository:
 
     def delete_expired(self, db: Session, *, now: datetime) -> int:
         """期限切れ下書きを削除する。"""
-        deleted_count = db.query(Draft).filter(Draft.expires_at <= now).delete(
-            synchronize_session=False,
+        deleted_count = (
+            db.query(Draft)
+            .filter(Draft.expires_at <= now)
+            .delete(
+                synchronize_session=False,
+            )
         )
         db.commit()
         return deleted_count
