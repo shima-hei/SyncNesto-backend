@@ -16,6 +16,7 @@ from app.core.config import settings
 from app.core.exceptions import ForbiddenError, NotFoundError
 from app.core.mcp import (
     CLIENT_IDS,
+    CLIENT_NAMES,
     SCOPES,
     McpOAuthError,
     api_audience,
@@ -162,7 +163,7 @@ class McpAuthService:
         choices = self.available_projects(db, user)
         return McpConsentRead(
             request_id=request.id,
-            client_name="Codex",
+            client_name=CLIENT_NAMES[request.client_id],
             redirect_uri=request.redirect_uri,
             scopes=request.scopes,
             projects=choices,

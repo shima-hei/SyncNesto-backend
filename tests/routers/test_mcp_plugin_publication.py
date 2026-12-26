@@ -1,13 +1,132 @@
 """実際の公開OAuth clientでも既存の文書・同意・停止の境界を通る。"""
 
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from sqlalchemy import event
 
 from app.core.config import settings
 from app.core.mcp import PLUGIN_CLIENT_ID
+from app.models.test_design import PatternTable
+from app.models.test_design import TestDesign as Design
+from app.models.test_design import TestItem as Item
+from app.services.test_design import TestDesignService as DesignService
 from tests.routers.test_mcp import api_headers, connect, operate
 from tests.routers.test_mcp import context as context
+
+
+def test_public_test_design_page_matches_saved_component(
+    client, context, db, create_test_project
+):
+    """ページの順序・総件数・ID・JSON形式を保ち、構成外のテーブルを読まない。"""
+    user, project, _ = context
+    other_project = create_test_project()
+    design, other = [
+        Design(
+            project_id=pid,
+            name="Fixture design",
+            created_by=user.id,
+            updated_by=user.id,
+        )
+        for pid in (project.id, other_project.id)
+    ]
+    db.add_all([design, other])
+    db.flush()
+    table = PatternTable(design_id=design.id, name="検証用")
+    db.add(table)
+    db.flush()
+    db.add_all(
+        [
+            Item(
+                design_id=design.id,
+                pattern_table_id=table.id,
+                position=pos,
+                code=code,
+                deleted_at=datetime.now(UTC) if deleted else None,
+            )
+            for pos, code, deleted in [(2, "B", False), (1, "A", False), (0, "Z", True)]
+        ]
+    )
+    db.commit()
+    whole = DesignService().read(db, design).model_dump(mode="json")
+    direct, tokens, _ = connect(client, project.id, client_id=PLUGIN_CLIENT_ID)
+    headers = api_headers(direct, tokens["access_token"])
+    project_id, design_id, other_id = project.id, design.id, other.id
+    queries = []
+
+    def collect(_, cursor, statement, parameters, context, executemany):
+        if "FROM test_" in statement:
+            queries.append(statement)
+
+    bind = db.get_bind()
+    event.listen(bind, "before_cursor_execute", collect)
+    try:
+
+        def component(name, **fields):
+            return operate(
+                direct,
+                headers,
+                "get_test_design",
+                project_id,
+                key=False,
+                component=name,
+                **fields,
+            )
+
+        page = component("items", design_id=design_id, page=2, page_size=1)
+        assert page.status_code == 200, page.text
+        assert page.json()["items"] == whole["items"][1:2]
+        assert page.json()["total"] == 2
+        assert len([query for query in queries if "FROM test_items" in query]) == 2
+        assert not any("test_pattern_tables" in query for query in queries)
+        assert any("LIMIT" in query and "FROM test_items" in query for query in queries)
+        beyond = component("items", design_id=design_id, page=3, page_size=1).json()
+        assert beyond["items"] == [] and beyond["total"] == 2
+        assert (
+            component("pattern_tables", design_id=design_id).json()["items"]
+            == whole["pattern_tables"]
+        )
+        assert component("items", design_id=other_id).status_code == 404
+    finally:
+        event.remove(bind, "before_cursor_execute", collect)
+
+
+def test_public_document_update_distinguishes_omitted_and_empty_body(
+    client, context, monkeypatch
+):
+    """タイトルだけの変更で本文を保持し、明示した空文字は保存する。"""
+    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", True)
+    project = context[1]
+    direct, tokens, _ = connect(client, project.id, client_id=PLUGIN_CLIENT_ID)
+    headers = api_headers(direct, tokens["access_token"])
+    created = operate(
+        direct,
+        headers,
+        "create_project_document",
+        project.id,
+        data={"title": "初版", "body": "合意済みの本文😀"},
+    )
+    assert created.status_code == 200, created.text
+    document_id = created.json()["id"]
+
+    def call(name, **arguments):
+        return operate(
+            direct, headers, name, project.id, document_id=document_id, **arguments
+        )
+
+    renamed = call("update_project_document", data={"title": "改題", "version": 1})
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["version"] == 2
+    current = call("get_project_document", key=False).json()
+    assert current["title"] == "改題"
+    assert current["body"] == "合意済みの本文😀"
+
+    cleared = call(
+        "update_project_document", data={"title": "改題", "version": 2, "body": ""}
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["version"] == 3
+    assert call("get_project_document", key=False).json()["body"] == ""
 
 
 def test_public_client_document_patch_replay_and_flag_rollback(
@@ -88,10 +207,10 @@ def test_public_client_document_patch_replay_and_flag_rollback(
     )
 
 
-def test_public_design_reads_reuse_web_permissions_and_leave_writes_closed(
+def test_public_design_reads_reuse_web_permissions_and_share_write_flag(
     client, context, db, monkeypatch, create_test_project, assign_project_role
 ):
-    """公開用flag、同意範囲、同一案件の設計ID、応答とSQLの互換性を検証する。"""
+    """読取り専用flag、同意範囲、設計ID、SQL互換と共通の書込みflagを検証する。"""
     user, project, _ = context
     other_project = create_test_project()
     assign_project_role(user=user, project=other_project, role_key="member")
@@ -111,7 +230,7 @@ def test_public_design_reads_reuse_web_permissions_and_leave_writes_closed(
     headers = api_headers(direct, tokens["access_token"])
     args = {"key": False, "design_id": design_id}
 
-    monkeypatch.setattr(settings, "mcp_design_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_design_tools_enabled", False)
     assert (
         operate(direct, headers, "get_design_artifact", project.id, **args).status_code
         == 404
@@ -187,3 +306,11 @@ def test_public_design_reads_reuse_web_permissions_and_leave_writes_closed(
         operate(direct, headers, "get_design_artifact", project.id, **args).status_code
         == 404
     )
+    monkeypatch.setattr(settings, "mcp_design_tools_enabled", True)
+    names = {
+        row["name"]
+        for row in direct.get("/integrations/mcp/catalog", headers=headers).json()[
+            "tools"
+        ]
+    }
+    assert {"get_design_artifact", "patch_design_artifacts"} <= names
