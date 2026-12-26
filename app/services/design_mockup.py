@@ -1,7 +1,6 @@
 """HTML原本を隔離プレビューで描画できる範囲へ変換する。"""
 
 import base64
-import binascii
 import html
 import re
 from collections.abc import Mapping
@@ -9,7 +8,7 @@ from html.parser import HTMLParser
 from io import BytesIO
 from uuid import UUID
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 from app.schemas.design_content import HtmlMockup
 
@@ -53,14 +52,8 @@ def safe_raster_url(value: str) -> bool:
             ):
                 return False
             image.verify()
-    except (
-        UnidentifiedImageError,
-        binascii.Error,
-        OSError,
-        SyntaxError,
-        ValueError,
-        Image.DecompressionBombError,
-    ):
+    except Exception:
+        # Pillowは壊れた画像でIndexErrorなども出す。1件で一覧全体を失敗させない。
         return False
     return True
 

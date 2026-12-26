@@ -29,30 +29,49 @@ def expression(value: str) -> str:
     """設計で指定した式を文として連結しない。"""
     if any(token in value for token in (";", "--", "/*", "*/", "\x00")):
         raise ValueError("式には文区切りやSQLコメントを含められません")
+    if not balanced(value):
+        raise ValueError("式の括弧・引用符を確認してください")
     return value
 
 
-def generation_expression(value: str) -> str:
-    """生成式の外側にSQLを続けられないよう、引用符と括弧を照合する。"""
-    value = expression(value.strip())
-    if not value or any(token in value for token in ("\\", "$")):
-        raise ValueError("生成式を確認してください")
+def balanced(value: str) -> bool:
+    """引用符か括弧が閉じず、後続のSQLを取り込む式を見分ける。"""
     quote = ""
+    escaped = False  # E'...' の中だけ、バックスラッシュが次の文字を打ち消す。
     depth = 0
-    for character in value:
+    position = 0
+    while position < len(value):
+        character = value[position]
         if quote:
-            if character == quote:
+            if character == "\\":
+                if escaped:
+                    position += 1
+                elif value[position + 1 : position + 2] == quote:
+                    # DBの設定で閉じ位置が変わる書き方は受け付けない。
+                    return False
+            elif character == quote:
                 quote = ""
         elif character in {"'", '"'}:
             quote = character
+            escaped = character == "'" and value[position - 1 : position] in {"e", "E"}
+        elif character == "$":
+            # ドル引用符も文字列を開始する。
+            return False
         elif character == "(":
             depth += 1
         elif character == ")":
             depth -= 1
             if depth < 0:
-                break
-    if depth or quote:
-        raise ValueError("生成式の括弧・引用符を確認してください")
+                return False
+        position += 1
+    return not depth and not quote
+
+
+def generation_expression(value: str) -> str:
+    """参照できる値が限られる生成列では、エスケープも受け付けない。"""
+    value = expression(value.strip())
+    if not value or any(token in value for token in ("\\", "$")):
+        raise ValueError("生成式を確認してください")
     return value
 
 

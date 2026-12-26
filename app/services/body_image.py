@@ -70,7 +70,10 @@ class BodyImageService(CommentImageService):
                 image.verify()
             with Image.open(BytesIO(content)) as image:
                 image.load()
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        except BadRequestError:
+            raise
+        except Exception:
+            # Pillowは壊れた画像でIndexErrorなども出す。
             raise BadRequestError("画像を読み込めませんでした。") from None
         return name
 

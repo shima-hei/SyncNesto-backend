@@ -29,6 +29,7 @@ from app.repositories.account_action import AccountActionRepository
 from app.schemas.account_action import AccountActionInspection
 from app.services.audit_log import AuditLogService
 from app.services.email import EmailService, OutgoingEmail
+from app.services.login_attempt import LoginAttemptService
 from app.services.review_account import ReviewAccountService
 
 logger = logging.getLogger(__name__)
@@ -385,6 +386,9 @@ class AccountActionService:
         self.repository.clear_login_lock(db, action.old_email)
         if user.email != action.old_email:
             self.repository.clear_login_lock(db, user.email)
+        self.repository.clear_login_lock(
+            db, LoginAttemptService.confirmation_key(user.id)
+        )
         db.commit()
 
     def _audit(

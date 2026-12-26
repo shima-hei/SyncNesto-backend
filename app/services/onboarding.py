@@ -14,6 +14,7 @@ from app.core.security import get_password_hash, verify_password
 from app.models.user import User
 from app.repositories.account_action import AccountActionRepository
 from app.services.audit_log import AuditLogService
+from app.services.login_attempt import LoginAttemptService
 
 INITIAL_PASSWORD_LIFETIME = timedelta(days=7)
 
@@ -42,10 +43,13 @@ class OnboardingService:
         """Identityをロックして初回パスワードを再検証し、本人の設定を保存する。"""
         repository = AccountActionRepository()
         user = repository.get_user(db, user_id)
-        if user is None or not verify_password(current_password, user.hashed_password):
+        if user is None:
             raise InvalidCredentialsError()
+        # 設定済みの利用者へ、現在のパスワードの正否を返さない。
         if not user.password_change_required:
             raise BadRequestError("初回パスワードの設定は完了しています")
+        if not LoginAttemptService().confirm_password(db, user, current_password):
+            raise InvalidCredentialsError()
         check_initial_password_expiry(user)
         if verify_password(password, user.hashed_password):
             raise InitialPasswordReuseError()

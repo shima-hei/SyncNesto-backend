@@ -183,3 +183,33 @@ def test_delete_expired_drafts_deletes_only_expired_rows(
     assert deleted_count == 1
     assert db.query(Draft).filter(Draft.scope_key == "expired").first() is None
     assert db.query(Draft).filter(Draft.scope_key == "active").first() is not None
+
+
+def test_conflict_does_not_return_draft_after_leaving_project(
+    client: TestClient,
+    db: Session,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+) -> None:
+    """案件を外れた後は、版の競合を使っても保存済みの内容を取り出せない。"""
+    user = create_test_user(email="left-project@example.com")
+    project = create_test_project()
+    member = assign_project_role(user=user, project=project, role_key="member")
+    authorize_as(client, user)
+    body = {
+        "resource_type": "requirement",
+        "project_id": project.id,
+        "schema_version": 1,
+        "content": {"title": "案件の下書き"},
+    }
+    assert client.put("/drafts/left:1", json=body).status_code == 200
+    db.delete(member)
+    db.commit()
+
+    response = client.put(
+        "/drafts/left:1", json=body | {"project_id": None, "version": 99}
+    )
+
+    assert response.status_code == 403
+    assert "案件の下書き" not in response.text

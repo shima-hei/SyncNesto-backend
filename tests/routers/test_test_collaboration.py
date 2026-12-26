@@ -471,3 +471,26 @@ def test_matrix_comment_detects_selected_level_rename(client, context):
     payload["levels"][0]["name"] = "Edge"
     assert client.put(url, json=payload).status_code == 200
     assert client.get(url + "/comments").json()[0]["target_status"] == "changed"
+
+
+def test_deleted_comment_history_hides_body(client, context):
+    """削除したコメントは、履歴からも本文と相手を読めない。"""
+    author, _, url, _, _ = context
+    comments = url + "/comments"
+    comment = client.post(
+        comments, json={"target_type": "design", "body": "消した本文"}
+    ).json()
+    path = f"{comments}/{comment['id']}"
+    edited = client.patch(path, json={"version": 1, "body": "直した本文"})
+    assert edited.status_code == 200
+    assert "消した本文" in client.get(path + "/changes").text
+    assert client.delete(path, params={"version": 2}).status_code == 200
+
+    response = client.get(path + "/changes")
+
+    assert response.status_code == 200
+    assert "本文" not in response.text
+    rows = response.json()
+    assert [row["action"] for row in rows] == ["created", "updated", "deleted"]
+    assert {row["actor_id"] for row in rows} == {author.id}
+    assert rows[1]["new_value"]["body"] == "削除されたコメント"

@@ -307,6 +307,7 @@ class TaskService:
         self._validate_parent_task(db, project_id, task_in.parent_task_id)
         self._validate_task_state(task_in.status, task_in.progress_percent)
         self._validate_planned_date_range(task_in.start_date, task_in.due_date)
+        self._validate_task_people(db, project_id, task_in)
         if task_in.status == "returned":
             raise BadRequestError(error_messages.TASK_RETURN_CREATE_INVALID)
         TaskTypeService().validate(db, project_id, task_in.task_type)
@@ -604,6 +605,7 @@ class TaskService:
             self.validate_task_planning_change(db, task, task_in)
         else:
             self._validate_updated_planned_dates(task, task_in)
+            self._validate_task_people(db, task.project_id, task_in, task)
         if (
             task.task_type == "bug"
             and task_in.task_type is not None
@@ -1248,17 +1250,30 @@ class TaskService:
         self, db: Session, task: Task, task_in: TaskUpdate
     ) -> None:
         """変更後の予定日と、新しく選択された担当だけを検証する。"""
-        fields = task_in.model_fields_set
         self._validate_updated_planned_dates(task, task_in)
-        if (
-            "assignee_id" in fields
-            and task_in.assignee_id is not None
-            and task_in.assignee_id != task.assignee_id
-            and not ProjectMemberRepository().is_active_member_user(
-                db, project_id=task.project_id, user_id=task_in.assignee_id
-            )
+        self._validate_task_people(db, task.project_id, task_in, task)
+
+    def _validate_task_people(
+        self,
+        db: Session,
+        project_id: int,
+        task_in: TaskCreate | TaskUpdate,
+        task: Task | None = None,
+    ) -> None:
+        """新しく選ばれた担当者・報告者だけ、案件の参加者か確認する。"""
+        for field, message in (
+            ("assignee_id", error_messages.TASK_PLANNING_ASSIGNEE_INVALID),
+            ("reporter_id", error_messages.TASK_REPORTER_INVALID),
         ):
-            raise BadRequestError(error_messages.TASK_PLANNING_ASSIGNEE_INVALID)
+            user_id = getattr(task_in, field)
+            if (
+                user_id is not None
+                and user_id != getattr(task, field, None)
+                and not ProjectMemberRepository().is_active_member_user(
+                    db, project_id=project_id, user_id=user_id
+                )
+            ):
+                raise BadRequestError(message)
 
     def _validate_updated_planned_dates(self, task: Task, task_in: TaskUpdate) -> None:
         fields = task_in.model_fields_set

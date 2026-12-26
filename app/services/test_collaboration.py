@@ -50,6 +50,7 @@ from app.services.notification import NotificationService
 from app.services.storage import StorageService
 from app.services.test_design import TestDesignService
 
+DELETED_COMMENT_BODY = "削除されたコメント"
 TARGET_MODELS = {
     "test_item": TestItem,
     "pattern_table": PatternTable,
@@ -337,12 +338,22 @@ class TestCollaborationService:
     ) -> list[TestDesignCommentChangeRead]:
         """所属する設計書のコメント変更履歴を返す。"""
         self.designs.get(db, project_id, design_id)
-        if self.repository.comment(db, design_id, comment_id) is None:
+        comment = self.repository.comment(db, design_id, comment_id)
+        if comment is None:
             raise NotFoundError()
-        return [
+        changes = [
             TestDesignCommentChangeRead.model_validate(row)
             for row in self.repository.comment_changes(db, comment_id)
         ]
+        if comment.deleted_at is not None:
+            # 一覧と同じく、削除後は操作の経緯だけを残して本文を返さない。
+            for change in changes:
+                for name in ("old_value", "new_value"):
+                    value = getattr(change, name)
+                    if value is not None:
+                        hidden = {"body": DELETED_COMMENT_BODY, "mentions": []}
+                        setattr(change, name, value | hidden)
+        return changes
 
     def _comment_read(
         self,
@@ -382,7 +393,7 @@ class TestCollaborationService:
             target_snapshot=comment.target_snapshot,
             target_status=status,
             parent_comment_id=comment.parent_comment_id,
-            body="削除されたコメント" if comment.deleted_at else comment.body,
+            body=DELETED_COMMENT_BODY if comment.deleted_at else comment.body,
             mentions=[]
             if comment.deleted_at
             else [
