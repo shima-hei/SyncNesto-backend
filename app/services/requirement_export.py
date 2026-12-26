@@ -243,7 +243,10 @@ class RequirementExportService:
             "include_change_logs": export_in.include_change_logs,
         }
         if export_in.section_ids is not None:
-            change_log_new_value["section_ids"] = export_in.section_ids
+            # 同じIDの繰り返しで履歴を際限なく大きくできないよう、1件ずつ残す。
+            change_log_new_value["section_ids"] = list(
+                dict.fromkeys(export_in.section_ids)
+            )
         self.change_log_service.record(
             db,
             document_id=document.id,

@@ -20,6 +20,7 @@ from app.core.exceptions import (
     NotFoundError,
     VersionConflictError,
 )
+from app.db.session import independent_engine
 from app.models.artifact_preservation import (
     ArtifactPreservation,
     ArtifactPreservationObject,
@@ -492,7 +493,7 @@ class ArtifactPreservationService:
         """開始済み処理の失敗記録だけを、同じtenantの内部transactionで行う。"""
         with (
             Session(
-                bind=original.get_bind().engine,
+                bind=independent_engine(original.get_bind().engine),
                 info={"tenant_id": original.info["tenant_id"]},
             ) as db,
             db.begin(),

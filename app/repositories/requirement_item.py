@@ -3,13 +3,14 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, text
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.requirement import (
     Requirement,
     RequirementSection,
 )
+from app.repositories.auto_number import last_auto_number
 from app.schemas.requirement import (
     RequirementCreate,
     RequirementUpdate,
@@ -132,23 +133,13 @@ class RequirementRepository:
         Returns:
             `REQ-001` 形式の最大番号。存在しない場合は0。
         """
-        result = db.execute(
-            text(
-                """
-                SELECT COALESCE(
-                    MAX(CAST(
-                        substring(requirement_code from '^REQ-(\\d+)$') AS INTEGER
-                    )),
-                    0
-                )
-                FROM requirements
-                WHERE document_id = :document_id
-                  AND requirement_code ~ '^REQ-[0-9]+$'
-                """
-            ),
-            {"document_id": document_id},
-        ).scalar_one()
-        return int(result)
+        return last_auto_number(
+            db,
+            code=Requirement.__table__.c.requirement_code,
+            scope=Requirement.__table__.c.document_id,
+            scope_id=document_id,
+            prefix="REQ",
+        )
 
     def list_paginated(
         self,

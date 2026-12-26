@@ -38,6 +38,7 @@ from app.services.conflict import (
     raise_if_version_conflict,
 )
 from app.services.notification import NotificationService
+from app.services.project_user import ensure_project_users
 from app.services.requirement_change_log import (
     RequirementChangeLogAction,
     RequirementChangeLogService,
@@ -197,6 +198,9 @@ class RequirementService:
                 document_id=requirement_in.document_id,
                 section_id=requirement_in.section_id,
             )
+        ensure_project_users(
+            db, project_id, requirement_in, ("owner_id", "approved_by")
+        )
         requested_requirement_code = self._normalize_requirement_code(
             requirement_in.requirement_code,
         )
@@ -457,6 +461,13 @@ class RequirementService:
                 section_id=requirement_in.section_id,
             )
 
+        ensure_project_users(
+            db,
+            project_id,
+            requirement_in,
+            ("owner_id", "approved_by"),
+            current=requirement,
+        )
         before_value = self._build_revision_snapshot(requirement)
         previous_owner_id = requirement.owner_id
         try:

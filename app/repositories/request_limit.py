@@ -14,8 +14,14 @@ class RequestLimitRepository:
         """独立した短いトランザクションで使用するSessionを受け取る。"""
         self.db = db
 
-    def consume(self, key: str, limit: int, global_limit: int = 6000) -> int:
-        """上限内なら0、超過なら再試行までの秒数を返す。"""
+    def consume(
+        self, key: str, limit: int, *, group: str | None = None, group_limit: int = 6000
+    ) -> int:
+        """上限内なら0、超過なら再試行までの秒数を返す。
+
+        groupを指定すると、同じ種類の要求全体の上限も確認する。個別の上限で
+        拒否した要求は全体の回数に含めず、1つの利用元が全体の枠を使い切れない。
+        """
         now = self.db.scalar(
             select(
                 cast(func.floor(func.extract("epoch", func.clock_timestamp())), Integer)
@@ -24,9 +30,25 @@ class RequestLimitRepository:
         assert now is not None
         window = now // 60 * 60
         self.db.execute(delete(RequestLimit).where(RequestLimit.window_start < window))
-        # 全体上限がIPを増やす攻撃時のカウンター数も制限する。
-        global_allowed = self._increment("global", window, global_limit)
-        allowed = global_allowed and self._increment(key, window, limit)
+        shared = f"global:{group}" if group else None
+        # 全体上限の到達後は個別の行を作らず、IPを増やす攻撃時の行数も制限する。
+        full = (
+            shared is not None
+            and (
+                self.db.scalar(
+                    select(RequestLimit.count).where(
+                        RequestLimit.key == shared, RequestLimit.window_start == window
+                    )
+                )
+                or 0
+            )
+            >= group_limit
+        )
+        allowed = (
+            not full
+            and self._increment(key, window, limit)
+            and (shared is None or self._increment(shared, window, group_limit))
+        )
         self.db.commit()
         return 0 if allowed else 60 - (now - window)
 

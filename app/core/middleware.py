@@ -1,4 +1,5 @@
 import logging
+import re
 from time import perf_counter
 from uuid import uuid4
 
@@ -79,11 +80,17 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         Returns:
             X-Request-IDヘッダーを付与したHTTPレスポンス。
         """
-        request_id = request.headers.get("X-Request-ID", str(uuid4()))
+        # 監査ログの列に保存できない値で、操作の記録だけを失敗させない。
+        supplied = request.headers.get("X-Request-ID", "")
+        request_id = (
+            supplied
+            if re.fullmatch(r"[A-Za-z0-9._-]{1,100}", supplied)
+            else str(uuid4())
+        )
         request_id_token = set_request_id(request_id)
         client_ip_token, user_agent_token = set_request_metadata(
             client_ip=trusted_client_ip(request),
-            user_agent=request.headers.get("User-Agent"),
+            user_agent=request.headers.get("User-Agent", "")[:1000] or None,
         )
 
         try:

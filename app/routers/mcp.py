@@ -11,7 +11,6 @@ from app.core.auth import get_current_user
 from app.core.config import settings
 from app.core.exceptions import NotFoundError
 from app.core.mcp import SCOPES, McpOAuthError, oauth_issuer, require_mcp_enabled
-from app.db.mcp import get_mcp_db
 from app.db.session import get_db, get_normal_db
 from app.models.user import User
 from app.schemas.mcp import (
@@ -36,38 +35,41 @@ def no_cookie(request: Request) -> None:
         raise McpOAuthError("invalid_request")
 
 
-def api_identity(request: Request, db: Session = Depends(get_mcp_db)):
+def api_credential(request: Request) -> str:
     """Cookieや通常ログインJWTでは業務連携APIを利用できない。"""
     no_cookie(request)
     scheme, _, credential = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not credential:
         raise McpOAuthError("invalid_token", 401)
-    return service.authenticate_api(db, credential)
+    return credential
+
+
+async def oauth_form(request: Request) -> dict[str, str]:
+    """フォームの受信を待つ間、DBの処理と接続を持たない。"""
+    params = await request.form(max_fields=10)
+    if any(len(params.getlist(key)) != 1 for key in params):
+        raise McpOAuthError("invalid_request")
+    return {key: str(value) for key, value in params.items()}
 
 
 @router.get("/integrations/mcp/catalog", include_in_schema=False)
-def catalog(
-    response: Response,
-    identity=Depends(api_identity),
-    db: Session = Depends(get_mcp_db),
-):
+def catalog(response: Response, credential: str = Depends(api_credential)):
     """ローカルMCPへ現在の権限に対応するツール契約を返す。"""
     response.headers["Cache-Control"] = "no-store"
-    connection, user = identity
-    return {"tools": McpOperationsService().catalog(db, connection, user)}
+    with service.api_session(credential) as (db, connection, user):
+        return {"tools": McpOperationsService().catalog(db, connection, user)}
 
 
 @router.post("/integrations/mcp/operations", include_in_schema=False)
 def operate(
     data: McpOperation,
     response: Response,
-    identity=Depends(api_identity),
-    db: Session = Depends(get_mcp_db),
+    credential: str = Depends(api_credential),
 ):
     """業務操作とreceiptを一つのtransactionで実行する。"""
     response.headers["Cache-Control"] = "no-store"
-    connection, user = identity
-    return McpOperationsService().execute(db, connection, user, data)
+    with service.api_session(credential) as (db, connection, user):
+        return McpOperationsService().execute(db, connection, user, data)
 
 
 @router.get("/.well-known/openai-apps-challenge", include_in_schema=False)
@@ -110,15 +112,14 @@ def authorize(request: Request, db: Session = Depends(get_normal_db)):
 
 
 @router.post("/oauth/token", include_in_schema=False, dependencies=[Depends(no_cookie)])
-async def token(
-    request: Request, response: Response, db: Session = Depends(get_normal_db)
+def token(
+    response: Response,
+    params: dict[str, str] = Depends(oauth_form),
+    db: Session = Depends(get_normal_db),
 ):
     """コード/refreshだけをフォームで交換する。"""
-    params = await request.form(max_fields=10)
-    if any(len(params.getlist(key)) != 1 for key in params):
-        raise McpOAuthError("invalid_request")
     response.headers.update({"Cache-Control": "no-store", "Pragma": "no-cache"})
-    return service.token(db, {key: str(value) for key, value in params.items()})
+    return service.token(db, params)
 
 
 @router.post(
@@ -138,14 +139,11 @@ def exchange(
 @router.post(
     "/oauth/revoke", include_in_schema=False, dependencies=[Depends(no_cookie)]
 )
-async def revoke_token(request: Request, db: Session = Depends(get_normal_db)):
+def revoke_token(
+    params: dict[str, str] = Depends(oauth_form), db: Session = Depends(get_normal_db)
+):
     """OAuth logoutで委任全体を失効する。存在は応答で漏らさない。"""
-    params = await request.form(max_fields=5)
-    if any(len(params.getlist(key)) != 1 for key in params):
-        raise McpOAuthError("invalid_request")
-    service.revoke_token(
-        db, str(params.get("client_id", "")), str(params.get("token", ""))
-    )
+    service.revoke_token(db, params.get("client_id", ""), params.get("token", ""))
     return Response(status_code=200, headers={"Cache-Control": "no-store"})
 
 

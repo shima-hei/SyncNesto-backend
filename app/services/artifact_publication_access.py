@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     VersionConflictError,
 )
+from app.db.session import independent_engine
 from app.models.user import User
 from app.repositories.artifact_publication_access import PublicationAccessRepository
 from app.repositories.guest_activity import PUBLICATION_SHARED, GuestActivityRepository
@@ -340,7 +341,7 @@ class ArtifactPublicationAccessService:
                     ),
                 )
             )
-        with original.get_bind().engine.connect() as connection:
+        with independent_engine(original.get_bind().engine).connect() as connection:
             return tuple(connection.scalars(query))
 
     def _validate_share(self, publication, data, expected):

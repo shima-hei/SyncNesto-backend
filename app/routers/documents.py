@@ -175,7 +175,7 @@ def complete_document_attachment(
 @router.post(
     "/{document_id}/attachments", response_model=DocumentAttachmentRead, status_code=201
 )
-async def upload_document_attachment(
+def upload_document_attachment(
     project_id: int,
     document_id: int,
     file: UploadFile = File(...),
@@ -189,7 +189,7 @@ async def upload_document_attachment(
         document_id,
         file.filename or "",
         file.content_type or "",
-        await file.read(MAX_DOCUMENT_BYTES + 1),
+        file.file.read(MAX_DOCUMENT_BYTES + 1),
         user.id,
     )
 

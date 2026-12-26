@@ -9,7 +9,7 @@ from datetime import date
 from typing import Any
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from app.core.exceptions import BadRequestError
 from app.db.session import session_local
@@ -80,15 +80,22 @@ def setup(
         assert response.status_code == 201, response.text
         issues[status] = response.json()
     # 担当者が案件外の人。移行先では回答者を外して警告する。
+    # 新しく選ぶことはできないため、制限より前に保存されたデータをDBで再現する。
     orphan = client.post(
         base + "/open-issues",
         json={
             "document_id": document.id,
             "title": "部外者の論点",
-            "assignee_id": outsider.id,
             "blocks_approval": False,
         },
     ).json()
+    db.execute(
+        update(RequirementOpenIssue)
+        .where(RequirementOpenIssue.id == orphan["id"])
+        .values(assignee_id=outsider.id)
+    )
+    db.commit()
+    orphan["assignee_id"] = outsider.id
     deleted = client.post(
         base + "/open-issues",
         json={"document_id": document.id, "title": "削除済み"},
