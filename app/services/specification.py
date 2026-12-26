@@ -16,6 +16,7 @@ from app.core.exceptions import (
     SpecificationReviewFieldsError,
     SpecificationUnresolvedCommentsError,
 )
+from app.db.read_cache import read_cache
 from app.models.specification import (
     Specification,
     SpecificationComment,
@@ -129,6 +130,23 @@ class SpecificationService:
             current=SpecificationRead.model_validate(row).model_dump(mode="json"),
         )
 
+    def lock_for_change(
+        self,
+        db: Session,
+        project_id: int,
+        specification_id: int,
+        user: User,
+        permission: str = "document:update",
+    ):
+        """設計をロックした時点で案件の操作権限を照合する。"""
+        row = self.get(db, project_id, specification_id, lock=True)
+        with read_cache(db):
+            if not self.authorization.has_project_permission(
+                db, user=user, project_id=project_id, permission_code=permission
+            ):
+                raise ForbiddenError()
+        return row
+
     def audit(
         self,
         db: Session,
@@ -147,8 +165,10 @@ class SpecificationService:
             resource_type="specification",
             resource_id=row.id,
             metadata={"version": row.version, "kind": row.kind},
-            commit=commit,
+            commit=False,
         )
+        if commit:
+            db.commit()
 
     def revision(
         self, db: Session, project_id: int, specification_id: int, number: int
@@ -180,7 +200,6 @@ class SpecificationService:
         self, db: Session, project_id: int, data: SpecificationCreate, user: User
     ):
         row = self.stage_create(db, project_id, data, user)
-        db.commit()
         self.audit(db, row, user.id, "created")
         return row
 
@@ -220,10 +239,9 @@ class SpecificationService:
         data: SpecificationUpdate,
         user: User,
     ):
-        row = self.get(db, project_id, specification_id, lock=True)
+        row = self.lock_for_change(db, project_id, specification_id, user)
         self.check_version(row, data.version)
         self.stage_update(db, row, data, user)
-        db.commit()
         self.audit(db, row, user.id, "updated")
         return row
 
@@ -279,12 +297,11 @@ class SpecificationService:
         *,
         pending_api_acknowledged: bool = False,
     ):
-        row = self.get(db, project_id, specification_id, lock=True)
+        row = self.lock_for_change(db, project_id, specification_id, user)
         self.check_version(row, version)
         self.stage_status(
             db, row, status, user, pending_api_acknowledged=pending_api_acknowledged
         )
-        db.commit()
         self.audit(db, row, user.id, "status_changed")
         return row
 
@@ -361,11 +378,12 @@ class SpecificationService:
         version: int,
         user: User,
     ):
-        row = self.get(db, project_id, specification_id, lock=True)
+        row = self.lock_for_change(
+            db, project_id, specification_id, user, "document:delete"
+        )
         self.check_version(row, version)
         row.deleted_at = datetime.now(UTC)
         row.version += 1
-        db.commit()
         self.audit(db, row, user.id, "deleted")
 
     def review_thread_count(
@@ -426,7 +444,7 @@ class SpecificationService:
         *,
         commit: bool = True,
     ):
-        row = self.get(db, project_id, specification_id, lock=True)
+        row = self.lock_for_change(db, project_id, specification_id, user)
         self.check_version(row, data.specification_version)
         snapshot = review_snapshot(row, data.field_path)
         if snapshot is None or not data.body.strip():
@@ -486,12 +504,8 @@ class SpecificationService:
             actor_id=user.id,
             image_ids=data.image_ids,
         )
-        if commit:
-            db.commit()
-            self.audit(db, row, user.id, "commented")
-        else:
-            db.flush()
-            self.audit(db, row, user.id, "commented", commit=False)
+        db.flush()
+        self.audit(db, row, user.id, "commented", commit=commit)
         return SpecificationCommentRead.model_validate(comment)
 
     def resolve(
@@ -506,7 +520,7 @@ class SpecificationService:
         *,
         commit: bool = True,
     ):
-        row = self.get(db, project_id, specification_id, lock=True)
+        row = self.lock_for_change(db, project_id, specification_id, user)
         comment = self.repository.comment(db, row.id, comment_id)
         if comment is None:
             raise NotFoundError(error_messages.SPECIFICATION_COMMENT_NOT_FOUND)
@@ -521,12 +535,8 @@ class SpecificationService:
         )
         comment.is_resolved, comment.version = resolved, comment.version + 1
         action = "comment_resolved" if resolved else "comment_reopened"
-        if commit:
-            db.commit()
-            self.audit(db, row, user.id, action)
-        else:
-            db.flush()
-            self.audit(db, row, user.id, action, commit=False)
+        db.flush()
+        self.audit(db, row, user.id, action, commit=commit)
         return SpecificationCommentRead.model_validate(comment).model_copy(
             update={
                 "anchor_changed": anchor_digest(row, comment.field_path)
@@ -606,7 +616,7 @@ class SpecificationService:
         data: SpecificationLinkCreate,
         user: User,
     ):
-        row = self.get(db, project_id, specification_id, lock=True)
+        row = self.lock_for_change(db, project_id, specification_id, user)
         if not self.can_read_target(db, user, project_id, data.target_type):
             raise ForbiddenError()
         target = self.repository.target(
@@ -622,7 +632,6 @@ class SpecificationService:
             if len(links) >= 200:
                 raise BadRequestError(error_messages.SPECIFICATION_LINK_LIMIT)
             db.add(SpecificationLink(specification_id=row.id, **{column: target["id"]}))
-            db.commit()
             self.audit(db, row, user.id, "linked")
         return self.links(db, project_id, specification_id, user)
 
@@ -634,7 +643,7 @@ class SpecificationService:
         link_id: int,
         user: User,
     ):
-        row = self.get(db, project_id, specification_id, lock=True)
+        row = self.lock_for_change(db, project_id, specification_id, user)
         link = next(
             (item for item in self.repository.links(db, row.id) if item.id == link_id),
             None,
@@ -642,7 +651,6 @@ class SpecificationService:
         if link is None:
             raise NotFoundError(error_messages.SPECIFICATION_LINK_NOT_FOUND)
         db.delete(link)
-        db.commit()
         self.audit(db, row, user.id, "unlinked")
 
     def related(

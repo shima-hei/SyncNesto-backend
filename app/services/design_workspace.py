@@ -308,7 +308,9 @@ class DesignWorkspaceService:
     ):
         """設計書と所属を同じ版として保存する。"""
         lock_project(db, project_id)
-        row = self.specifications.get(db, project_id, specification_id, lock=True)
+        row = self.specifications.lock_for_change(
+            db, project_id, specification_id, user
+        )
         self.specifications.check_version(row, data.version)
         legal_groups = set(
             db.scalars(
@@ -326,14 +328,10 @@ class DesignWorkspaceService:
         row.version += 1
         row.updated_by = user.id
         self.specifications.repository.revision(db, row, user.id)
-        if commit:
-            db.commit()
-            self.specifications.audit(db, row, user.id, "memberships_updated")
-        else:
-            db.flush()
-            self.specifications.audit(
-                db, row, user.id, "memberships_updated", commit=False
-            )
+        db.flush()
+        self.specifications.audit(
+            db, row, user.id, "memberships_updated", commit=commit
+        )
         return row
 
     def place(

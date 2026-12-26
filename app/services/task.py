@@ -17,6 +17,7 @@ from app.core.exceptions import (
 )
 from app.core.task_types import DEFAULT_TASK_CODE_PREFIX, TASK_CODE_PREFIX_BY_TYPE
 from app.db.demo_scope import lock_active_demo
+from app.db.read_cache import read_cache
 from app.models.notification import NotificationTargetType, NotificationType
 from app.models.task import (
     Milestone,
@@ -382,7 +383,6 @@ class TaskService:
                 action=TaskChangeLogAction.CREATED,
                 new_value={"task_code": task.task_code, "title": task.title},
                 changed_by=actor_id,
-                commit=commit,
             )
             self._record_audit(
                 db,
@@ -391,7 +391,6 @@ class TaskService:
                 project_id=project_id,
                 resource_id=task.id,
                 metadata={"task_code": task.task_code},
-                commit=commit,
             )
             if task_in.requirement_id is not None:
                 self.create_requirement_task_relation(
@@ -400,7 +399,10 @@ class TaskService:
                     task_id=task.id,
                     relation_type=task_in.relation_type,
                     actor_id=actor_id,
+                    commit=False,
                 )
+            if commit:
+                db.commit()
             return task
         raise DuplicateResourceError(error_messages.TASK_CODE_ALREADY_EXISTS)
 
@@ -576,6 +578,20 @@ class TaskService:
             planning_only=True,
         )
 
+    def _check_locked_permission(
+        self, db: Session, project_id: int, actor_id: int | None, permission: str
+    ) -> None:
+        """ロック待ちより前の権限キャッシュを使わずに再確認する。"""
+        if actor_id is None:
+            return
+        actor = db.get(User, actor_id)
+        if actor is None:
+            raise ForbiddenError()
+        with read_cache(db):
+            self.ensure_user_can_access_project_resource(
+                db, user=actor, project_id=project_id, permission_code=permission
+            )
+
     def _update_task(
         self,
         db: Session,
@@ -598,6 +614,7 @@ class TaskService:
             if current_task is None:
                 raise NotFoundError(error_messages.TASK_NOT_FOUND)
             task = current_task
+            self._check_locked_permission(db, task.project_id, actor_id, "task:update")
         else:
             task = locked_task
         raise_if_version_conflict(
@@ -768,7 +785,6 @@ class TaskService:
                 project_id=task.project_id,
                 resource_id=task.id,
                 metadata={"updated_fields": updated_fields},
-                commit=False,
                 defer_flush=defer_flush,
             )
         if locked_task is None:
@@ -810,6 +826,7 @@ class TaskService:
                 db, project_id, [target.id for target in data.tasks]
             )
         }
+        self._check_locked_permission(db, project_id, actor_id, "task:update")
         changes = data.changes.model_dump(exclude_unset=True)
         saved: list[Task] = []
         failed: list[TaskBulkUpdateFailure] = []
@@ -842,7 +859,10 @@ class TaskService:
 
     def delete_task(self, db: Session, *, task_id: int, actor_id: int | None) -> None:
         """タスクを論理削除する。"""
-        task = self.get_task(db, task_id)
+        task = self.task_repository.get_by_id(db, task_id, for_update=True)
+        if task is None:
+            raise NotFoundError(error_messages.TASK_NOT_FOUND)
+        self._check_locked_permission(db, task.project_id, actor_id, "task:delete")
         self.task_repository.soft_delete(db, task=task, actor_id=actor_id)
         self._record_change(
             db,
@@ -861,6 +881,7 @@ class TaskService:
             resource_id=task.id,
             metadata={"task_code": task.task_code},
         )
+        db.commit()
 
     def create_requirement_task(
         self,
@@ -892,6 +913,7 @@ class TaskService:
         task_id: int,
         relation_type: str,
         actor_id: int | None,
+        commit: bool = True,
     ) -> RequirementTaskRelation:
         """要件タスク関連を作成する。"""
         project_id = self._get_requirement_project_id(db, requirement_id)
@@ -925,6 +947,8 @@ class TaskService:
             },
             changed_by=actor_id,
         )
+        if commit:
+            db.commit()
         return relation
 
     def delete_requirement_task_relation(
@@ -950,6 +974,7 @@ class TaskService:
             old_value={"task_id": relation.task_id},
             changed_by=actor_id,
         )
+        db.commit()
 
     def get_requirement_progress(
         self,
@@ -1400,7 +1425,6 @@ class TaskService:
             new_value=change_log_entry.new_value,
             reason=reason,
             changed_by=actor_id,
-            commit=False,
         )
 
     def _record_change(
@@ -1416,7 +1440,6 @@ class TaskService:
         new_value: dict | None = None,
         reason: str | None = None,
         changed_by: int | None = None,
-        commit: bool = True,
     ) -> None:
         """タスク変更履歴を記録する。"""
         self.change_log_repository.create(
@@ -1430,7 +1453,7 @@ class TaskService:
             new_value=new_value,
             reason=reason,
             changed_by=changed_by,
-            commit=commit,
+            commit=False,
         )
 
     def _record_audit(
@@ -1442,7 +1465,6 @@ class TaskService:
         project_id: int,
         resource_id: int,
         metadata: dict[str, Any],
-        commit: bool = True,
         defer_flush: bool = False,
     ) -> None:
         """タスク操作の監査ログを記録する。"""
@@ -1454,6 +1476,6 @@ class TaskService:
             resource_type="task",
             resource_id=resource_id,
             metadata=metadata,
-            commit=commit,
+            commit=False,
             defer_flush=defer_flush,
         )

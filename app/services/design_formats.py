@@ -218,9 +218,9 @@ def import_specification(
         kind="api_set", name=target.name, configuration=target.configuration
     )
     target.version += 1
-    db.commit()
     for row in updated:
-        service.audit(db, row, user.id, "openapi_imported")
+        service.audit(db, row, user.id, "openapi_imported", commit=False)
+    db.commit()
     return OpenApiResult(changes=report, applied=len(updated))
 
 
