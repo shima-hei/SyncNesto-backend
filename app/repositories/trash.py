@@ -21,6 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 
 from app.db.base import Base
+from app.db.like import escape_like
 from app.db.tenant_scope import MENTION_OWNERS, OWNERS
 from app.models.demo import DemoSession
 from app.models.document import DocumentAttachment, ProjectDocument
@@ -197,9 +198,7 @@ class TrashRepository:
                     parent, getattr(model, spec.parent_key or "") == parent.id
                 )
             if q:
-                escaped = (
-                    q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                )
+                escaped = escape_like(q)
                 statement = statement.where(
                     getattr(model, spec.title).ilike(f"%{escaped}%", escape="\\")
                 )

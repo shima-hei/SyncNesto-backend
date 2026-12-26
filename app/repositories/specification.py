@@ -6,6 +6,7 @@ from sqlalchemy import Select, String, Text, cast, func, or_, select
 from sqlalchemy.orm import Session, defer, load_only
 
 from app.core.exceptions import BadRequestError
+from app.db.like import escape_like
 from app.models.design_workspace import (
     DesignCollection,
     DesignMembership,
@@ -134,7 +135,7 @@ class SpecificationRepository:
         if kind:
             query = query.where(Specification.kind == kind)
         if q:
-            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            escaped = escape_like(q)
             query = query.where(
                 or_(
                     Specification.title.ilike(f"%{escaped}%", escape="\\"),
@@ -488,7 +489,7 @@ class SpecificationRepository:
         if kind == "specification" and artifact_kind:
             query = query.where(Specification.kind == artifact_kind)
         if q:
-            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            escaped = escape_like(q)
             query = query.where(
                 or_(
                     title.ilike(f"%{escaped}%", escape="\\"),

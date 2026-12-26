@@ -21,6 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import Subquery
 
+from app.db.like import escape_like
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project, ProjectMember
 from app.models.rbac import Permission, Role, RolePermission
@@ -41,7 +42,7 @@ READ_PERMISSIONS = (
 
 def escaped_pattern(q: str) -> str:
     """LIKEの特殊文字も検索語そのものとして扱う。"""
-    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    return "%" + escape_like(q) + "%"
 
 
 class SearchRepository:

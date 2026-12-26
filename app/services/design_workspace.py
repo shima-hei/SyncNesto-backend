@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, load_only
 from sqlalchemy.sql.expression import cast as sql_cast
 
 from app.core.exceptions import BadRequestError, NotFoundError
+from app.db.like import escape_like
 from app.models.design_workspace import (
     DesignCollection,
     DesignImpactDecision,
@@ -866,7 +867,7 @@ class DesignWorkspaceService:
         if state is not None:
             requested = requested.where(Specification.status == state)
         if q:
-            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            escaped = escape_like(q)
             pattern = f"%{escaped}%"
             code_prefix = {"api": "API", "screen": "SCR", "database": "DB"}[kind]
             code = re.fullmatch(

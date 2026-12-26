@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session, aliased
 
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
+from app.db.like import escape_like
 from app.models.design_workspace import (
     DesignCollection,
     DesignMembership,
@@ -382,9 +383,7 @@ def search_apis(
         query = query.where(contract if maturity == "contract" else ~contract)
     order = []
     if q := q.strip():
-        escaped = (
-            "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        )
+        escaped = "%" + escape_like(q) + "%"
         form = q.removeprefix("API-").removeprefix("api-")
         exact_id = (
             spec.id == int(form)
