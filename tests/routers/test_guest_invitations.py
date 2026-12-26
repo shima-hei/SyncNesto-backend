@@ -876,7 +876,7 @@ def test_registration_password_is_checked_only_against_stored_hash(
     assert first.status_code == 200, first.text
     other = data | {"password": "dummy-register-password-456"}
     digests = [
-        input_digest("registered", InvitationRegister(**value))
+        input_digest("registered", InvitationRegister.model_validate(value))
         for value in (data, other)
     ]
     assert digests[0] == digests[1]
