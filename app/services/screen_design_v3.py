@@ -209,8 +209,10 @@ def create_related_draft(
     )
     if commit:
         db.commit()
-        SERVICE.audit(db, created, actor.id, "created")
-        SERVICE.audit(db, source, actor.id, "updated")
+    else:
+        db.flush()
+    SERVICE.audit(db, created, actor.id, "created", commit=commit)
+    SERVICE.audit(db, source, actor.id, "updated", commit=commit)
     return result
 
 

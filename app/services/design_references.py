@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BadRequestError
 from app.models.design_workspace import DesignCollection
 from app.models.specification import Specification, SpecificationRevision
+from app.repositories.specification import check_content_load
 from app.schemas.design_content import DatabaseSpecification, ProcessingStep
 from app.schemas.specification import (
     ApiSpecification,
@@ -148,6 +149,14 @@ def check_design_references(
         for identifier in values
         if identifier != source_id
     }
+    if len(ids) > 50:
+        # 通常の保存で照会を増やさず、参照先が多いときだけ合計を確認する。
+        check_content_load(
+            db,
+            select(Specification.id).where(
+                Specification.project_id == project_id, Specification.id.in_(ids)
+            ),
+        )
     rows = (
         {
             row.id: (row.kind, row.content)

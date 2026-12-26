@@ -6,14 +6,23 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import ForbiddenError, NotFoundError, VersionConflictError
+from app.core.exceptions import (
+    BadRequestError,
+    ForbiddenError,
+    NotFoundError,
+    VersionConflictError,
+)
 from app.models.draft import Draft
 from app.models.user import User
 from app.repositories.draft import DraftRepository
+from app.schemas.design_content import json_size
 from app.schemas.draft import ConditionalDraftWrite, DraftFields, DraftRead, DraftUpsert
 from app.services.authorization import AuthorizationService
 
 DRAFT_TTL_DAYS = 30
+# 設計本文1件の上限（500KB）を十分に超える大きさにする。
+MAX_DRAFT_BYTES = 2_000_000
+MAX_DRAFTS_PER_USER = 300
 
 
 class DraftService:
@@ -112,6 +121,17 @@ class DraftService:
     def _new_draft(
         self, db: Session, user: User, scope_key: str, draft_in: DraftFields
     ) -> Draft:
+        """期限切れを片付けてから、本人の件数を確認する。"""
+        self._validate(scope_key, draft_in)
+        if (
+            self.repository.count_active(
+                db, owner_user_id=user.id, now=datetime.now(UTC)
+            )
+            >= MAX_DRAFTS_PER_USER
+        ):
+            raise BadRequestError(
+                "保存できる下書きは300件までです。不要な下書きを削除してください"
+            )
         return Draft(
             tenant_id=db.info["tenant_id"],
             owner_user_id=user.id,
@@ -124,7 +144,16 @@ class DraftService:
             expires_at=datetime.now(UTC) + timedelta(days=DRAFT_TTL_DAYS),
         )
 
+    @staticmethod
+    def _validate(scope_key: str, draft_in: DraftFields) -> None:
+        """列の長さと、保存する内容の大きさを確認する。"""
+        if len(scope_key) > 255 or len(draft_in.resource_type) > 100:
+            raise BadRequestError("下書きの対象を確認してください")
+        if json_size(draft_in.content) > MAX_DRAFT_BYTES:
+            raise BadRequestError("下書きは2MB以内にしてください")
+
     def _apply(self, draft: Draft, draft_in: DraftFields) -> None:
+        self._validate(draft.scope_key, draft_in)
         draft.resource_type = draft_in.resource_type
         draft.resource_id = draft_in.resource_id
         draft.project_id = draft_in.project_id

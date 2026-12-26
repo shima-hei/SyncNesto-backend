@@ -71,6 +71,47 @@ class FixedApprovalHistoryService:
             migrated_to=migrated.id if migrated else None,
         )
 
+    @staticmethod
+    def _native_item(row):
+        """固定版の依頼を一覧の形にする。"""
+        return FixedApprovalHistoryItem(
+            scheme="fixed",
+            id=str(row.id),
+            title=row.scope_manifest["title"],
+            target_kind=row.target_kind,
+            source_id=row.source_id,
+            status=row.status,
+            requester_id=row.requester_id,
+            approver_id=row.approver_id,
+            created_at=row.created_at,
+            finalized_at=row.finalized_at,
+            audience="guest"
+            if row.policy_version == "fixed-approval-guest-v1"
+            else "internal",
+        )
+
+    def _legacy_row(self, db, actor, project_id, row, native_visible):
+        """残っている従来承認に、最後の取込結果を添える。"""
+        imported = db.scalar(
+            select(LegacyApprovalImport)
+            .where(
+                LegacyApprovalImport.project_id == project_id,
+                LegacyApprovalImport.legacy_approval_id == row.id,
+            )
+            .order_by(
+                LegacyApprovalImport.created_at.desc(), LegacyApprovalImport.id.desc()
+            )
+            .limit(1)
+        )
+        return self.legacy_item(
+            db, actor, project_id, record_json(row), imported, native_visible
+        )
+
+    def _archived_row(self, db, actor, project_id, identity, native_visible):
+        """元行がない従来承認を、取込時の控えから組み立てる。"""
+        row = db.get(LegacyApprovalImport, identity)
+        return self.legacy_item(db, actor, project_id, row.source, row, native_visible)
+
     def list(
         self,
         original,
@@ -185,35 +226,22 @@ class FixedApprovalHistoryService:
                         archive_model.source["approver_id"].as_integer() == actor.id,
                     )
                 )
-            total, items = 0, []
+            # 並べ替えに使う値だけを読み、本文と証跡は表示するページの分だけ組み立てる。
+            total, entries = 0, []
             limit = page * page_size
+            fixed = FixedApprovalRequest
             if scheme != "legacy":
                 total += (
                     db.scalar(select(func.count()).select_from(native.subquery())) or 0
                 )
-                for row in db.scalars(
-                    native.order_by(
-                        FixedApprovalRequest.created_at.desc(),
-                        FixedApprovalRequest.id.desc(),
-                    ).limit(limit)
-                ):
-                    items.append(
-                        FixedApprovalHistoryItem(
-                            scheme="fixed",
-                            id=str(row.id),
-                            title=row.scope_manifest["title"],
-                            target_kind=row.target_kind,
-                            source_id=row.source_id,
-                            status=row.status,
-                            requester_id=row.requester_id,
-                            approver_id=row.approver_id,
-                            created_at=row.created_at,
-                            finalized_at=row.finalized_at,
-                            audience="guest"
-                            if row.policy_version == "fixed-approval-guest-v1"
-                            else "internal",
-                        )
+                entries += [
+                    (created_at, "fixed", str(identity), identity, "fixed")
+                    for identity, created_at in db.execute(
+                        native.with_only_columns(fixed.id, fixed.created_at)
+                        .order_by(fixed.created_at.desc(), fixed.id.desc())
+                        .limit(limit)
                     )
+                ]
             if scheme != "fixed":
                 total += (
                     db.scalar(select(func.count()).select_from(legacy.subquery())) or 0
@@ -221,51 +249,47 @@ class FixedApprovalHistoryService:
                 total += (
                     db.scalar(select(func.count()).select_from(archive.subquery())) or 0
                 )
-                for row in db.scalars(
-                    legacy.order_by(
-                        RequirementApproval.requested_at.desc(),
-                        RequirementApproval.id.desc(),
-                    ).limit(limit)
-                ):
-                    imported = db.scalar(
-                        select(LegacyApprovalImport)
-                        .where(
-                            LegacyApprovalImport.project_id == project_id,
-                            LegacyApprovalImport.legacy_approval_id == row.id,
-                        )
-                        .order_by(
-                            LegacyApprovalImport.created_at.desc(),
-                            LegacyApprovalImport.id.desc(),
-                        )
-                        .limit(1)
+                entries += [
+                    (row.requested_at, "legacy", str(row.id), row, "legacy")
+                    for row in db.scalars(
+                        legacy.order_by(
+                            RequirementApproval.requested_at.desc(),
+                            RequirementApproval.id.desc(),
+                        ).limit(limit)
                     )
-                    items.append(
-                        self.legacy_item(
-                            db,
-                            actor,
-                            project_id,
-                            record_json(row),
-                            imported,
-                            native_visible,
+                ]
+                requested_at = (
+                    archive_model.source["requested_at"]
+                    .as_string()
+                    .cast(DateTime(timezone=True))
+                )
+                entries += [
+                    (created_at, "legacy", str(legacy_id), identity, "archive")
+                    for identity, legacy_id, created_at in db.execute(
+                        archive.with_only_columns(
+                            archive_model.id,
+                            archive_model.legacy_approval_id,
+                            requested_at,
                         )
+                        .order_by(requested_at.desc())
+                        .limit(limit)
                     )
-                for row in db.scalars(
-                    archive.order_by(
-                        archive_model.source["requested_at"]
-                        .as_string()
-                        .cast(DateTime(timezone=True))
-                        .desc()
-                    ).limit(limit)
-                ):
-                    items.append(
-                        self.legacy_item(
-                            db, actor, project_id, row.source, row, native_visible
-                        )
-                    )
-            items.sort(
-                key=lambda item: (item.created_at, item.scheme, item.id), reverse=True
-            )
-            visible_items = items[(page - 1) * page_size : page * page_size]
+                ]
+            entries.sort(key=lambda entry: entry[:3], reverse=True)
+            visible = entries[(page - 1) * page_size : page * page_size]
+            shown = [item[3] for item in visible if item[4] == "fixed"]
+            natives = {
+                row.id: row
+                for row in db.scalars(select(fixed).where(fixed.id.in_(shown)))
+            }
+            visible_items = [
+                self._native_item(natives[target])
+                if origin == "fixed"
+                else self._legacy_row(db, actor, project_id, target, native_visible)
+                if origin == "legacy"
+                else self._archived_row(db, actor, project_id, target, native_visible)
+                for *_, target, origin in visible
+            ]
             user_ids = {
                 identity
                 for item in visible_items

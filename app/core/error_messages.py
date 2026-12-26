@@ -324,6 +324,9 @@ REQUIREMENT_FORMAL_APPROVAL_INVALID_EXCEPTION = (
 )
 
 REQUIREMENT_REVIEW_CLOSED = "このレビューの回答は締め切られています。"
+REQUIREMENT_REVIEW_THREAD_LIMIT = (
+    "未解決の指摘が100件に達しています。解決してから追加してください。"
+)
 REQUIREMENT_REVIEW_BLOCKED = "修正依頼中の要件は確認済みにできません。"
 REQUIREMENT_REVIEW_INCOMPLETE = "未確認の要件があります。確認してから提出してください。"
 REQUIREMENT_REVIEW_INVALID_ANCHOR = "指定の位置と固定版の本文が一致しません。"

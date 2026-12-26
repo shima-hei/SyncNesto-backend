@@ -308,6 +308,7 @@ def build_projection(
                     key: placement[key] for key in ("x", "y", "hidden")
                 }
             content.pop("collection_id", None)
+            content.pop("superseded_by_id", None)
             content.pop("mappings", None)
             content.pop("shared_layouts", None)
             content.pop("layout_images", None)

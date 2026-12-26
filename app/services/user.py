@@ -19,7 +19,11 @@ from app.core.exceptions import (
     InvalidCredentialsError,
     NotFoundError,
 )
-from app.core.security import get_password_hash, verify_password
+from app.core.security import (
+    get_password_hash,
+    spend_password_check,
+    verify_password,
+)
 from app.models.rbac import Role
 from app.models.user import User, UserType
 from app.repositories.account_action import AccountActionRepository
@@ -643,6 +647,7 @@ class UserService:
         user = self.repository.get_by_email(db, email, lock=True)
         if user is None:
             db.rollback()
+            spend_password_check(password)
             self.login_attempt_service.record_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
                 db,
@@ -654,6 +659,7 @@ class UserService:
 
         if not user.is_active:
             db.rollback()
+            spend_password_check(password)
             self.login_attempt_service.record_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
                 db,

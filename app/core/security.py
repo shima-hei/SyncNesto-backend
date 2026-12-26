@@ -3,6 +3,8 @@
 """
 
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
+from secrets import token_urlsafe
 from typing import Any
 from uuid import UUID
 
@@ -38,6 +40,17 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         パスワードが一致する場合はTrue、一致しない場合はFalse。
     """
     return password_hash.verify(plain_password, hashed_password)
+
+
+@lru_cache(maxsize=1)
+def _unused_password_hash() -> str:
+    """どの利用者にも使わない、計算量をそろえるためのハッシュ。"""
+    return get_password_hash(token_urlsafe(32))
+
+
+def spend_password_check(plain_password: str) -> None:
+    """照合先がない場合も同じ計算を行い、応答時間で登録の有無を判別させない。"""
+    verify_password(plain_password, _unused_password_hash())
 
 
 def create_access_token(

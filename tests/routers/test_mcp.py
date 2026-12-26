@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
@@ -11,7 +12,7 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
-from app.models.mcp import McpConnection, McpCredential
+from app.models.mcp import McpAuthorizationRequest, McpConnection, McpCredential
 from app.models.task import Task
 from tests.helpers.auth import authorize_as
 
@@ -1367,3 +1368,20 @@ def test_demo_account_cannot_authorize_mcp(client, context, demo_settings, monke
     )
     assert client.get("/integrations/mcp/connections").status_code == 403
     assert client.get("/integrations/mcp/availability").status_code == 403
+
+
+def test_abandoned_authorization_requests_are_removed(client, db, context):
+    """同意されずに期限を過ぎた要求だけを、次の開始時に片付ける。"""
+    begin(client)
+    begin(client)
+    old, recent = db.scalars(
+        select(McpAuthorizationRequest).order_by(McpAuthorizationRequest.expires_at)
+    ).all()
+    kept, removed = recent.id, old.id
+    old.expires_at = datetime.now(UTC) - timedelta(hours=2)
+    db.commit()
+    begin(client)
+    db.expire_all()
+    remaining = set(db.scalars(select(McpAuthorizationRequest.id)))
+    assert kept in remaining and removed not in remaining
+    assert len(remaining) == 2

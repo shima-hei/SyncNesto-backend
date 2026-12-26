@@ -243,17 +243,16 @@ class FixedApprovalService:
             for row in db.scalars(self.repository.legacy_visible(project_id))
             if row.target_type == "requirement_item"
         }
+        details = {}
+        for child in nodes:
+            if child.node_kind == "requirement_detail":
+                details.setdefault(child.parent_id, []).append(child)
+        last_events = self.repository.last_event_ids(
+            db, [row.id for row in previous if row.status == "approved"]
+        )
         result = []
         for node in reqs:
-            subject = requirement_digest(
-                node,
-                [
-                    child
-                    for child in nodes
-                    if child.parent_id == node.id
-                    and child.node_kind == "requirement_detail"
-                ],
-            )
+            subject = requirement_digest(node, details.get(node.id, []))
             histories = by_source.get(node.source_id, [])
             same = [
                 row
@@ -267,7 +266,7 @@ class FixedApprovalService:
                 state = "conflicting"
             elif approved:
                 agreed = approved[0].id
-                event = self.repository.events(db, agreed)[-1].id
+                event = last_events[agreed]
                 state = "agreed"
             elif rejected:
                 state = "rejected"

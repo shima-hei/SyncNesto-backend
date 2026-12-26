@@ -1842,3 +1842,14 @@ def test_openapi_project_export_rejects_conflicts_and_partial_inspection_is_opt_
     result = client.get(f"{base}/openapi", params={**params, "inspect": True})
     assert result.status_code == 200, result.text
     assert reference in result.text
+
+
+def test_exports_check_total_size_before_loading(client, context, monkeypatch):
+    """本文の合計が上限を超えるモデルは、読み込む前に拒否する。"""
+    _, project, specs = context
+    created = client.post(specs, json={"title": "表", "content": {"type": "database"}})
+    assert created.status_code == 201, created.text
+    path = f"{workspace(project)}/ddl"
+    assert client.get(path).status_code == 200
+    monkeypatch.setattr("app.repositories.specification.MAX_CONTENT_LOAD_BYTES", 10)
+    assert client.get(path).status_code == 400

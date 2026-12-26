@@ -517,8 +517,10 @@ class ScreenListService:
         )
         if commit:
             db.commit()
-            for row, action in changed:
-                self.specifications.audit(db, row, actor.id, action)
+        else:
+            db.flush()
+        for row, action in changed:
+            self.specifications.audit(db, row, actor.id, action, commit=commit)
         return edited
 
     @staticmethod

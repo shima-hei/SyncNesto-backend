@@ -11,6 +11,7 @@ from app.models.test_design import TestEvidence, TestExecution
 from app.repositories.test_collaboration import TestCollaborationRepository
 from app.schemas.file_upload import FileUploadPlan, FileUploadRequest
 from app.schemas.test_collaboration import TestEvidenceRead, TestExecutionRead
+from app.services.audit_log import AuditLogService
 from app.services.file_upload import FileUploadService
 from app.services.storage import StorageService
 from app.services.test_design import TestDesignService
@@ -307,10 +308,26 @@ class TestEvidenceService:
         case_id: UUID,
         execution_id: UUID,
         evidence_id: UUID,
+        actor_id: int,
     ) -> None:
-        """明示的な削除要求で証跡を論理削除する。"""
+        """明示的な削除要求で証跡を論理削除し、操作者を記録する。"""
         evidence = self.get_evidence(
             db, project_id, design_id, case_id, execution_id, evidence_id
         )
         evidence.deleted_at = datetime.now(timezone.utc)
+        AuditLogService().record(
+            db,
+            event_type="test_evidence.deleted",
+            actor_user_id=actor_id,
+            project_id=project_id,
+            resource_type="test_design",
+            resource_id=design_id,
+            metadata={
+                "case_id": str(case_id),
+                "execution_id": str(execution_id),
+                "evidence_id": str(evidence_id),
+                "uploaded_by": evidence.uploaded_by,
+            },
+            commit=False,
+        )
         db.commit()

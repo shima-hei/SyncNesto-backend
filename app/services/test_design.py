@@ -48,6 +48,7 @@ from app.services.test_design_cases import (
     case_key,
     case_sources,
     case_targets,
+    check_sources_size,
     present_case,
     source_hash,
     source_without_item_code,
@@ -411,6 +412,7 @@ class TestDesignService:
         cases: list[TestCase],
     ) -> None:
         """実行結果と前回確認済みの内容を維持し、差があるケースだけを更新する。"""
+        check_sources_size(sources)
         existing = {case_key(row): row for row in cases}
         for position, (key, source) in enumerate(sources.items()):
             row = existing.get(key)
@@ -476,6 +478,7 @@ class TestDesignService:
         design = self.get(db, project_id, design_id, lock=True)
         self.check_version(db, design, version)
         sources = case_sources(self.read(db, design))
+        check_sources_size(sources)
         cases = self.repository.cases(db, design_id)
         existing = {case_key(row) for row in cases}
         for link_id, source in sources.items():

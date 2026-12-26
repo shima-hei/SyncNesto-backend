@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import BadRequestError
 from app.models.specification import Specification, SpecificationRevision
 from app.models.user import User
+from app.repositories.specification import check_content_load
 from app.schemas.design_content import DatabaseSpecification
 from app.schemas.design_workspace import (
     DdlScope,
@@ -42,21 +43,21 @@ from app.services.specification import SpecificationService
 
 def format_rows(db: Session, project_id: int, kind: str, collection_id: UUID | None):
     """対象セット・モデルの設計だけを読み出す。"""
-    return list(
-        db.scalars(
-            select(Specification)
-            .where(
-                Specification.project_id == project_id,
-                Specification.kind == kind,
-                Specification.deleted_at.is_(None),
-                Specification.content["collection_id"].as_string() == str(collection_id)
-                if collection_id is not None
-                else Specification.content["collection_id"].as_string().is_(None),
-            )
-            .order_by(Specification.id)
-            .limit(501)
+    query = (
+        select(Specification)
+        .where(
+            Specification.project_id == project_id,
+            Specification.kind == kind,
+            Specification.deleted_at.is_(None),
+            Specification.content["collection_id"].as_string() == str(collection_id)
+            if collection_id is not None
+            else Specification.content["collection_id"].as_string().is_(None),
         )
+        .order_by(Specification.id)
+        .limit(501)
     )
+    check_content_load(db, query.with_only_columns(Specification.id))
+    return list(db.scalars(query))
 
 
 def import_specification(
@@ -411,18 +412,22 @@ def _foreign_key_targets(tables):
 
 
 def _read_ddl_tables(db, project_id, identifiers):
+    if not identifiers:
+        return {}
+    query = (
+        select(Specification)
+        .where(
+            Specification.project_id == project_id,
+            Specification.kind == "database",
+            Specification.deleted_at.is_(None),
+            Specification.id.in_(identifiers),
+        )
+        .order_by(Specification.id)
+    )
+    check_content_load(db, query.with_only_columns(Specification.id))
     return {
         row.id: DatabaseSpecification.model_validate(row.content)
-        for row in db.scalars(
-            select(Specification)
-            .where(
-                Specification.project_id == project_id,
-                Specification.kind == "database",
-                Specification.deleted_at.is_(None),
-                Specification.id.in_(identifiers),
-            )
-            .order_by(Specification.id)
-        )
+        for row in db.scalars(query)
     }
 
 

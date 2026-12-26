@@ -489,6 +489,10 @@ class OpenIssueMigration:
             .where(QaComment.qa_item_id.in_(ids))
             .group_by(QaComment.qa_item_id),
         )
+        for item in items:
+            if item.visibility == "internal":
+                # 未決事項には公開範囲がなく、戻すと社内限定の指定が失われる。
+                found[item.id].append("社内限定の指定")
         add(
             "履歴",
             select(QaChangeLog.qa_item_id, func.count() - 1)

@@ -115,6 +115,7 @@ class McpAuthService:
             code_challenge=params["code_challenge"],
             expires_at=datetime.now(UTC) + timedelta(minutes=10),
         )
+        self.repository.purge_requests(db, datetime.now(UTC) - timedelta(hours=1))
         db.add(request)
         db.commit()
         return (

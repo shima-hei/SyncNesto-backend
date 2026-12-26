@@ -80,18 +80,16 @@ def external_bases(db, project_id, nodes, target):
             )
         )
     )
+    details, by_source = {}, {}
+    for child in nodes:
+        if child.node_kind == "requirement_detail":
+            details.setdefault(child.parent_id, []).append(child)
+    for row in previous:
+        by_source.setdefault(row.source_id, []).append(row)
     result = []
     for node in reqs:
-        subject = requirement_digest(
-            node,
-            [
-                child
-                for child in nodes
-                if child.parent_id == node.id
-                and child.node_kind == "requirement_detail"
-            ],
-        )
-        histories = [row for row in previous if row.source_id == node.source_id]
+        subject = requirement_digest(node, details.get(node.id, []))
+        histories = by_source.get(node.source_id, [])
         same = [
             row
             for row in histories

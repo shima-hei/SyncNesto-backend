@@ -5,6 +5,7 @@ import json
 from collections.abc import Iterable
 from uuid import UUID
 
+from app.core.exceptions import BadRequestError
 from app.models.test_design import TestCase
 from app.schemas.test_design import (
     TestCaseRead,
@@ -110,6 +111,21 @@ def target_sources(
                     for row in selected
                 ]
     return result
+
+
+MAX_SOURCES_LENGTH = 50_000_000
+
+
+def check_sources_size(sources: dict[str, dict]) -> None:
+    """長い項目が全ケースへ複製され、少ない入力で巨大な保存になるのを防ぐ。"""
+    total = 0
+    for source in sources.values():
+        total += len(json.dumps(source, ensure_ascii=False))
+        if total > MAX_SOURCES_LENGTH:
+            raise BadRequestError(
+                "展開後のケースの内容が大きすぎます。"
+                "項目の文章を短くするか、設計を分けてください"
+            )
 
 
 def source_hash(source: dict) -> str:

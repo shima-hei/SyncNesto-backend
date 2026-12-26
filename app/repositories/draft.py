@@ -77,6 +77,12 @@ class DraftRepository:
         db.commit()
         return deleted_count
 
+    def count_active(self, db: Session, *, owner_user_id: int, now: datetime) -> int:
+        """本人の期限切れを同じtransactionで削除し、残りを数える。"""
+        own = db.query(Draft).filter(Draft.owner_user_id == owner_user_id)
+        own.filter(Draft.expires_at <= now).delete(synchronize_session=False)
+        return own.count()
+
     def create(self, db: Session, *, draft: Draft) -> Draft:
         """下書きを作成する。"""
         db.add(draft)

@@ -588,3 +588,22 @@ def test_mcp_hides_internal_fields_and_records_from_guest_type(setup, db):
     db.commit()
     assert read("get_requirement_target").status_code == 404
     assert read("list_requirement_comments").status_code == 404
+
+
+def test_rollback_reports_internal_visibility_as_conflict(setup, db):
+    """社内限定のQ&Aは、公開範囲が失われることを示してから止める。"""
+    project = setup["project"]
+    run(project, "migrate", dry_run=False)
+    item = db.scalar(
+        select(QaItem).where(
+            QaItem.legacy_open_issue_id == setup["issues"]["open"]["id"]
+        )
+    )
+    db.execute(update(QaItem).where(QaItem.id == item.id).values(visibility="internal"))
+    db.commit()
+    with pytest.raises(BadRequestError):
+        run(project, "rollback", force=False, dry_run=False)
+    trial = run(project, "rollback", force=True, dry_run=True)
+    assert [(row["qa_id"], row["activity"]) for row in trial.conflicts] == [
+        (item.id, ["社内限定の指定"])
+    ]

@@ -6,6 +6,7 @@ from datetime import date, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import BadRequestError
 from app.models.audit_log import AuditLog
 from app.models.qa import QaItem
 from app.models.requirement import (
@@ -43,6 +44,7 @@ from app.services.test_design_cases import case_key, case_sources
 
 ATTENTION_LIMIT = 10
 ACTIVITY_PREVIEW_LIMIT = 8
+MAX_ACTIVITY_PAGE = 100
 DONE_STATUSES = ("done", "cancelled")
 QA_STATE_LABELS = {
     "awaiting_answer": "回答待ち",
@@ -439,6 +441,8 @@ class ProjectOverviewService:
     ) -> ProjectActivityListRead:
         """既存履歴を権限別に読み、日時順に統合する。"""
         ProjectService().get_project(db, project_id)
+        if page > MAX_ACTIVITY_PAGE:
+            raise BadRequestError("古い履歴は、各画面の変更履歴で確認してください")
         fetch_limit = page * page_size + 1
         items: list[ProjectActivity] = []
 

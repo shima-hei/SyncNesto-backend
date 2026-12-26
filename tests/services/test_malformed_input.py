@@ -4,18 +4,23 @@ import base64
 import struct
 import time
 import zlib
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from PIL import Image
 
-from app.core.exceptions import BadRequestError
+from app.core.exceptions import BadRequestError, RequirementPdfExportError
 from app.services.body_image import BodyImageService
 from app.services.design_ddl import expression, generation_expression
 from app.services.design_mockup import safe_raster_url
+from app.services.design_openapi import operations
 from app.services.gantt_workbook import _wbs
 from app.services.mcp_document_content import headings
+from app.services.requirement_export_rich_pdf import PdfBuilder
 from app.services.storage import StorageService
+from app.services.test_design_cases import check_sources_size
 from tests.fakes.storage import MemoryS3Client
 
 
@@ -87,3 +92,56 @@ def test_ddl_rejects_expressions_that_swallow_following_sql(value: str) -> None:
     for check in (expression, generation_expression):
         with pytest.raises(ValueError):
             check(value)
+
+
+def test_jpeg_with_excessive_scans_is_rejected_before_decoding() -> None:
+    buffer = BytesIO()
+    Image.new("RGB", (8, 8)).save(buffer, "JPEG", progressive=True)
+    content = buffer.getvalue()
+    service, storage = BodyImageService(), StorageService(MemoryS3Client())
+    assert service.validate_content(storage, "a.jpg", "image/jpeg", content) == "a.jpg"
+    with pytest.raises(BadRequestError):
+        service.validate_content(
+            storage, "a.jpg", "image/jpeg", content + b"\xff\xda" * 100
+        )
+
+
+def test_openapi_import_limits_references_and_operations_before_checking() -> None:
+    parameters: dict[str, Any] = {
+        f"p{i}": {"$ref": f"#/components/parameters/p{i + 1}"} for i in range(11)
+    }
+    parameters["p11"] = {"name": "q", "in": "query"}
+
+    def document(start: int, paths: int = 1) -> dict[str, Any]:
+        operation = {
+            "parameters": [{"$ref": f"#/components/parameters/p{start}"}],
+            "responses": {"200": {"description": "ok"}},
+        }
+        return {
+            "openapi": "3.1.0",
+            "info": {"title": "t", "version": "1"},
+            "paths": {f"/a{i}": {"get": operation} for i in range(paths)},
+            "components": {"parameters": parameters},
+        }
+
+    assert len(operations(document(2, 100))) == 100
+    with pytest.raises(BadRequestError, match="深すぎます"):
+        operations(document(0))
+    # 件数の超過は、参照を1件ずつ確かめる前に判定する。
+    with pytest.raises(BadRequestError, match="100件まで"):
+        operations(document(0, 101))
+
+
+def test_repeated_long_text_is_rejected_before_saving_cases() -> None:
+    source = {"item": {"name": "x" * 1_000_000}}
+    check_sources_size({str(index): source for index in range(49)})
+    with pytest.raises(BadRequestError):
+        check_sources_size({str(index): source for index in range(51)})
+
+
+def test_pdf_rejects_text_that_takes_too_long_to_wrap() -> None:
+    assert PdfBuilder().markdown("あ" * 1000, "本文")
+    with pytest.raises(RequirementPdfExportError, match="段落"):
+        PdfBuilder().markdown("あ" * 50_001, "本文")
+    with pytest.raises(RequirementPdfExportError, match="本文が長すぎます"):
+        PdfBuilder().markdown(("あ" * 1000 + "\n\n") * 1000, "本文")

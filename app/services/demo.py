@@ -29,6 +29,7 @@ from app.models.test_design import TestDesign
 from app.models.user import User
 from app.repositories.demo import DemoRepository
 from app.schemas.demo import DemoCleanupResult, DemoStatus
+from app.services.request_limit import client_network
 from app.services.storage import StorageService
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,9 @@ class DemoService:
         now = datetime.now(UTC)
         self.repository.lock_admission(db)
         digest = hmac.new(
-            settings.demo_secret_key.encode(), client_ip.encode(), hashlib.sha256
+            settings.demo_secret_key.encode(),
+            client_network(client_ip).encode(),
+            hashlib.sha256,
         ).hexdigest()
         if not self.repository.consume_start(db, digest, now):
             db.rollback()

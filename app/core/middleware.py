@@ -10,6 +10,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
 from starlette.responses import Response
 
+from app.core.body_limit import McpBodyLimitMiddleware
 from app.core.config import settings
 from app.core.csrf import (
     build_csrf_error_response,
@@ -181,6 +182,7 @@ def register_middleware(app: FastAPI) -> None:
     app.add_middleware(RequestLoggingMiddleware)
     app.add_middleware(RequestIdMiddleware)
     app.add_middleware(PublicationCacheMiddleware)
+    app.add_middleware(McpBodyLimitMiddleware)
     app.add_middleware(IngressMiddleware)
     if settings.is_public_environment:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts)

@@ -243,6 +243,10 @@ def _wbs(tasks: list[GanttWorkbookTask]) -> list[tuple[str, GanttWorkbookTask]]:
     return result
 
 
+MAX_WORKBOOK_TASKS = 10_000
+MAX_WORKBOOK_CELLS = 500_000
+
+
 def generate_gantt_workbook(
     db: Session, project_id: int, request: GanttWorkbookRequest, actor: User
 ) -> bytes:
@@ -256,7 +260,12 @@ def generate_gantt_workbook(
     tasks, edges, milestones = TaskService().get_gantt_workbook(
         db, project_id, task_ids
     )
+    if len(tasks) > MAX_WORKBOOK_TASKS:
+        raise BadRequestError(
+            "Excelへ出力できるタスクは10,000件までです。対象を絞ってください。"
+        )
     selected = {task.id: task for task in tasks}
+    filled = 0
     gantt, wbs, relations, holidays = (Sheet() for _ in range(4))
     date_columns = [request.start + timedelta(days=i) for i in range(span)]
     gantt.row(
@@ -313,6 +322,11 @@ def generate_gantt_workbook(
             fills = range(
                 7 + (first - request.start).days, 8 + (last - request.start).days
             )
+            filled += len(fills)
+            if filled > MAX_WORKBOOK_CELLS:
+                raise BadRequestError(
+                    "Excelの出力量が上限を超えます。表示期間を短くしてください。"
+                )
         gantt.row(
             [
                 number,

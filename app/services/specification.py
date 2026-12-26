@@ -129,7 +129,16 @@ class SpecificationService:
             current=SpecificationRead.model_validate(row).model_dump(mode="json"),
         )
 
-    def audit(self, db: Session, row: Specification, user_id: int, action: str):
+    def audit(
+        self,
+        db: Session,
+        row: Specification,
+        user_id: int,
+        action: str,
+        *,
+        commit: bool = True,
+    ):
+        """MCPからの操作も画面と同じ種別で残す。commitしない場合は失敗も伝える。"""
         AuditLogService().record(
             db,
             event_type=f"specification.{action}",
@@ -138,6 +147,7 @@ class SpecificationService:
             resource_type="specification",
             resource_id=row.id,
             metadata={"version": row.version, "kind": row.kind},
+            commit=commit,
         )
 
     def revision(
@@ -481,6 +491,7 @@ class SpecificationService:
             self.audit(db, row, user.id, "commented")
         else:
             db.flush()
+            self.audit(db, row, user.id, "commented", commit=False)
         return SpecificationCommentRead.model_validate(comment)
 
     def resolve(
@@ -509,13 +520,13 @@ class SpecificationService:
             ),
         )
         comment.is_resolved, comment.version = resolved, comment.version + 1
+        action = "comment_resolved" if resolved else "comment_reopened"
         if commit:
             db.commit()
-            self.audit(
-                db, row, user.id, "comment_resolved" if resolved else "comment_reopened"
-            )
+            self.audit(db, row, user.id, action)
         else:
             db.flush()
+            self.audit(db, row, user.id, action, commit=False)
         return SpecificationCommentRead.model_validate(comment).model_copy(
             update={
                 "anchor_changed": anchor_digest(row, comment.field_path)

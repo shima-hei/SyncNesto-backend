@@ -32,6 +32,8 @@ from app.services.file_upload import FileUploadService
 from app.services.publication_access_context import retry_publication_operation
 from app.services.storage import StorageService
 
+MAX_FILES_PER_USER = 500
+
 
 @dataclass(frozen=True)
 class SharedCommentAccess:
@@ -246,6 +248,18 @@ class SharedCommentFiles:
                     db.scalar(select(func.count()).select_from(drafts.subquery())) or 0
                 ) >= MAX_DRAFT_IMAGES_PER_USER:
                     raise BadRequestError("未送信の添付ファイルが上限に達しています。")
+                stored = db.scalar(
+                    select(func.count())
+                    .select_from(SharedCommentFile)
+                    .where(
+                        SharedCommentFile.publication_id == publication_id,
+                        SharedCommentFile.uploaded_by == actor.id,
+                    )
+                )
+                if (stored or 0) >= MAX_FILES_PER_USER:
+                    raise BadRequestError(
+                        "この公開版に添付できるファイルの上限に達しています。"
+                    )
                 row = SharedCommentFile(
                     id=identity,
                     publication_id=publication_id,

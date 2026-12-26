@@ -6,6 +6,7 @@ from uuid import UUID, uuid5
 
 from sqlalchemy import and_, exists, func, insert, or_, select, text
 
+from app.core import error_messages
 from app.core.exceptions import (
     BadRequestError,
     ConflictError,
@@ -20,6 +21,7 @@ from app.models.artifact_release import ArtifactReleaseNode
 from app.models.project import Project
 from app.models.requirement import Requirement
 from app.models.requirement_workflow import (
+    RequirementReviewThread,
     RequirementReviewThreadEvent,
     RequirementWorkflowGuestBinding,
     RequirementWorkflowParticipant,
@@ -70,6 +72,8 @@ from app.services.requirement_workflow import RequirementWorkflowService
 from app.services.requirement_workflow_review import RequirementWorkflowReviewService
 from app.services.shared_fixed_approval import SharedFixedApprovalService
 from app.services.shared_publication import SharedPublicationService
+
+MAX_OPEN_THREADS = 100
 
 REVIEW_TARGETS = ("requirement_document", "section", "requirement")
 ATTACHMENT_ROOTS = ("specification", "test_design")
@@ -1124,6 +1128,22 @@ class GuestRequirementWorkflowService:
                 total=total,
             )
 
+    @staticmethod
+    def _check_open_threads(db, actor, request):
+        """未解決の指摘は承認を止めるため、1人が積み上げられる件数を限る。"""
+        thread = RequirementReviewThread
+        count = db.scalar(
+            select(func.count())
+            .select_from(thread)
+            .where(
+                thread.request_id == request.id,
+                thread.author_id == actor.id,
+                thread.status != "resolved",
+            )
+        )
+        if count >= MAX_OPEN_THREADS:
+            raise BadRequestError(error_messages.REQUIREMENT_REVIEW_THREAD_LIMIT)
+
     @retry_publication_operation
     def add_thread(self, original, user, publication_id, request_id, data):
         with self._request(original, user, publication_id, request_id, write=True) as (
@@ -1135,6 +1155,7 @@ class GuestRequirementWorkflowService:
             _,
         ):
             node = self._internal_node(publication, data.node_id)
+            self._check_open_threads(db, actor, request)
             thread = self.review._store_thread(
                 db, actor, request, data.model_copy(update={"node_id": node})
             )
@@ -1153,6 +1174,8 @@ class GuestRequirementWorkflowService:
             thread = self._own_thread(db, actor, request, identity)
             if data.action not in {"reply", "resolve", "reopen"}:
                 raise ForbiddenError()
+            if data.action == "reopen":
+                self._check_open_threads(db, actor, request)
             updated = self.review._act_on_thread(db, actor, request, thread, data)
             return self._public_thread(db, actor, request, publication_id, updated)
 

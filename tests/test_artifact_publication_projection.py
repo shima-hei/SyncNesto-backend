@@ -245,3 +245,31 @@ def test_public_design_diagrams_only_link_approved_nodes_in_same_fixed_bundle():
         build_projection(release, nodes, identity=uuid4()).public_digest
         == value.public_digest
     )
+
+
+def test_public_api_does_not_contain_merged_design_id():
+    """仮APIの統合先を示す内部IDを、公開用の内容へ残さない。"""
+    release, nodes = fixture()
+    release.node_count += 1
+    content = {"type": "api", "method": "GET", "path": "/a", "superseded_by_id": 99}
+    nodes.append(
+        SimpleNamespace(
+            id=uuid4(),
+            parent_id=None,
+            node_kind="specification",
+            position=1,
+            source_id=10,
+            source_version=3,
+            payload={
+                "title": "統合済みAPI",
+                "kind": "api",
+                "summary": "",
+                "status": "approved",
+                "content": content,
+            },
+        )
+    )
+    projected = build_projection(release, nodes, identity=uuid4()).nodes[-1]
+    assert projected["payload"]["content"] == {
+        key: value for key, value in content.items() if key != "superseded_by_id"
+    }

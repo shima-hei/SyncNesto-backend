@@ -6,7 +6,7 @@ from typing import cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import case, delete, false, func, or_, select
-from sqlalchemy.dialects.postgresql import JSONPATH
+from sqlalchemy.dialects.postgresql import JSONPATH, aggregate_order_by
 from sqlalchemy.orm import Session, load_only
 from sqlalchemy.sql.expression import cast as sql_cast
 
@@ -161,7 +161,13 @@ class DesignWorkspaceService:
         """版と祖先を確認し、循環しない機能グループを保存する。"""
         lock_project(db, project_id)
         parents = {
-            row.id: row.parent_id for row in self.collections(db, project_id, "group")
+            row.id: row.parent_id
+            for row in db.execute(
+                select(DesignCollection.id, DesignCollection.parent_id).where(
+                    DesignCollection.project_id == project_id,
+                    DesignCollection.kind == "group",
+                )
+            )
         }
         if data.parent_id is not None and data.parent_id not in parents:
             raise BadRequestError("親グループは同じ案件内から選択してください")
@@ -303,7 +309,14 @@ class DesignWorkspaceService:
         lock_project(db, project_id)
         row = self.specifications.get(db, project_id, specification_id, lock=True)
         self.specifications.check_version(row, data.version)
-        legal_groups = {item.id for item in self.collections(db, project_id, "group")}
+        legal_groups = set(
+            db.scalars(
+                select(DesignCollection.id).where(
+                    DesignCollection.project_id == project_id,
+                    DesignCollection.kind == "group",
+                )
+            )
+        )
         if not data.group_ids <= legal_groups:
             raise BadRequestError("機能グループは同じ案件内から選択してください")
         replace_memberships(db, project_id, specification_id, data.group_ids)
@@ -315,6 +328,11 @@ class DesignWorkspaceService:
         if commit:
             db.commit()
             self.specifications.audit(db, row, user.id, "memberships_updated")
+        else:
+            db.flush()
+            self.specifications.audit(
+                db, row, user.id, "memberships_updated", commit=False
+            )
         return row
 
     def place(
@@ -663,33 +681,35 @@ class DesignWorkspaceService:
             projection = projection.where(subtype == namespace)
 
         scope = projection.subquery()
-        rows = db.execute(
-            select(scope, DesignMembership.group_id)
-            .outerjoin(
-                DesignMembership,
-                (DesignMembership.project_id == project_id)
-                & (DesignMembership.specification_id == scope.c.id),
-            )
-            .order_by(scope.c.id, DesignMembership.group_id)
-        )
-        nodes: dict[int, DesignExplorerNode] = {}
-        for row in rows:
-            node = nodes.get(row.id)
-            if node is None:
-                node = DesignExplorerNode(
-                    id=row.id,
-                    kind=kind,
-                    title=row.title,
-                    identifier=row.identifier or "",
-                    subtype=row.subtype or "",
-                    collection_id=row.collection_id,
-                    group_ids=[],
-                    tags=[tag for tag in (row.tags or []) if isinstance(tag, str)],
+        # 所属の数だけタグなどを重複して読まないよう、所属はIDの配列で受け取る。
+        groups = (
+            select(
+                func.array_agg(
+                    aggregate_order_by(
+                        DesignMembership.group_id, DesignMembership.group_id
+                    )
                 )
-                nodes[row.id] = node
-            if row.group_id is not None:
-                node.group_ids.append(row.group_id)
-        return list(nodes.values())
+            )
+            .where(
+                DesignMembership.project_id == project_id,
+                DesignMembership.specification_id == scope.c.id,
+            )
+            .scalar_subquery()
+        )
+        rows = db.execute(select(scope, groups.label("groups")).order_by(scope.c.id))
+        return [
+            DesignExplorerNode(
+                id=row.id,
+                kind=kind,
+                title=row.title,
+                identifier=row.identifier or "",
+                subtype=row.subtype or "",
+                collection_id=row.collection_id,
+                group_ids=row.groups or [],
+                tags=[tag for tag in (row.tags or []) if isinstance(tag, str)],
+            )
+            for row in rows
+        ]
 
     def diagram(
         self,

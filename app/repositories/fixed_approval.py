@@ -71,6 +71,19 @@ class FixedApprovalRepository:
             )
         )
 
+    def last_event_ids(self, db, approval_ids):
+        """複数の申請について、最後の判断だけを一度に読む。"""
+        event = FixedApprovalEvent
+        return {
+            approval_id: identity
+            for approval_id, identity in db.execute(
+                select(event.approval_id, event.id)
+                .where(event.approval_id.in_(approval_ids))
+                .distinct(event.approval_id)
+                .order_by(event.approval_id, event.seq.desc())
+            )
+        }
+
     def bases(self, db, approval_id):
         """文書の固定した合意・例外根拠を読む。"""
         return list(

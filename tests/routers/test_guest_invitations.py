@@ -28,7 +28,9 @@ from app.models.project import ProjectMember
 from app.models.session import UserSession
 from app.models.tenant import TenantMember
 from app.models.user import User
+from app.schemas.guest_invitation import InvitationRegister
 from app.services.email import EmailService
+from app.services.guest_invitation import input_digest
 from tests.helpers.auth import authorize_as
 from tests.routers.test_artifact_releases import context as context  # noqa: F401
 from tests.routers.test_mfa import enroll_totp
@@ -859,3 +861,37 @@ def test_revoked_guest_cannot_return_with_remaining_invitation(
         )
     )
     assert (event.actor_id, event.reason) == (admin.id, "担当終了")
+
+
+def test_registration_password_is_checked_only_against_stored_hash(
+    client, context, invitation_settings
+):
+    """記録用の値にパスワードを含めず、同じ要求IDの別パスワードは拒否する。"""
+    row, token, _ = create(client, context, invitation_settings)
+    client.cookies.clear()
+    info, _ = inspect(client, row, token)
+    path = f"/guest-invitations/{row['id']}/register"
+    data = command(info, name="お客様", password="dummy-register-password-123")
+    first = client.post(path, json=data, headers=ORIGIN)
+    assert first.status_code == 200, first.text
+    other = data | {"password": "dummy-register-password-456"}
+    digests = [
+        input_digest("registered", InvitationRegister(**value))
+        for value in (data, other)
+    ]
+    assert digests[0] == digests[1]
+    assert client.post(path, json=other, headers=ORIGIN).status_code == 409
+    assert client.post(path, json=data, headers=ORIGIN).json() == first.json()
+
+
+def test_names_in_invitation_mail_cannot_pose_as_links(
+    client, db, context, invitation_settings
+):
+    """招待元が付けた名称は、本物のリンクより後ろに短い1行で載せる。"""
+    context["project"].name = "至急\nhttps://evil.example/login 」" + "あ" * 80
+    db.commit()
+    create(client, context, invitation_settings)
+    text = invitation_settings[-1].text
+    assert "https://evil" not in text and "あ" * 60 not in text
+    assert text.index("#token=") < text.index("evil.example")
+    assert "プロジェクト: 「至急 https evil.example/login )" in text
