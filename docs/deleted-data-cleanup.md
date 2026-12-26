@@ -17,6 +17,7 @@ Demoはログアウト・セッション期限で全破棄する既存回収を�
 1. 通常環境のDB・非公開バケットと、対象組織IDを確認する。
 2. 既存CLIで候補の種類・ID・削除日時を確認する。
    `uv run python -m scripts.cleanup_deleted_data --tenant-id <ID>`
+   `--execute`で回収に失敗した対象は残して次へ進み、1件でも失敗があれば最後に異常終了する。
 3. `DELETED_DATA_CLEANUP_TENANT_IDS` に対象IDをカンマ区切りで設定する（1〜20件）。
 4. `DELETED_DATA_CLEANUP_MODE=dry_run` にしてデプロイし、回収候補と監査ログを確認する。
 5. 対象が正しいことを確認して `execute` へ変更する。停止は `disabled` と再デプロイ。

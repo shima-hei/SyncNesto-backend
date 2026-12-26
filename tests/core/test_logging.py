@@ -41,3 +41,15 @@ def test_json_formatter_includes_structured_log_fields() -> None:
     assert payload["client_ip"] == "127.0.0.1"
     assert payload["user_agent"] == "test-client"
     assert payload["is_slow"] is False
+
+
+def test_database_errors_do_not_contain_bound_values() -> None:
+    """DBの例外を記録しても、SQLへ渡した本文や秘密をログへ残さない。"""
+    from app.db import session as sessions
+
+    primary = sessions.engine
+    engines = [primary, sessions.independent_engine(primary, "limit")]
+    engines.append(
+        sessions._demo_factory("postgresql://app@127.0.0.1/unused").kw["bind"]
+    )
+    assert all(engine.hide_parameters for engine in engines)

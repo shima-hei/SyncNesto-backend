@@ -265,7 +265,7 @@ class TestEvidenceService:
             db.commit()
         except Exception:
             db.rollback()
-            self.storage.delete_object(key)
+            storage.delete_object(key)
             raise
         names = self.repository.user_names(db, {actor_id})
         return TestEvidenceRead.model_validate(evidence).model_copy(

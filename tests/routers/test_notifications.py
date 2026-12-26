@@ -10,6 +10,7 @@ from app.models.notification import Notification, NotificationTargetType
 from app.models.project import ProjectMember
 from app.models.requirement import RequirementDocument
 from app.models.task import Task
+from app.repositories.guest_activity import SHARED_QA_TARGET
 from app.repositories.notification import NotificationRepository
 from app.services.notification import NotificationService
 from tests.helpers.auth import authorize_as
@@ -518,3 +519,34 @@ def test_project_scope_and_csrf(
     assert client.post("/notifications/read-all").status_code == 403
     assert client.post(f"/notifications/{rows(db)[-1].id}/read").status_code == 403
     assert client.get("/notifications/unread-count").json()["count"] == 1
+
+
+def test_guest_qa_notification_stays_out_of_internal_list(
+    client, db, assignment_context
+):
+    """ゲスト向けのQ&A通知が残る利用者も、社内の通知一覧を開ける。"""
+    ctx = assignment_context
+    created = client.post(
+        ctx["url"], json={**ctx["data"], ctx["field"]: ctx["first"].id}
+    )
+    assert created.status_code == 201, created.text
+    source = rows(db)[0]
+    db.add(
+        Notification(
+            tenant_id=source.tenant_id,
+            recipient_user_id=source.recipient_user_id,
+            type="qa_answered",
+            project_id=source.project_id,
+            target_type=SHARED_QA_TARGET,
+            target_id="1",
+            event_key="guest-qa",
+            snapshot={},
+            context={},
+        )
+    )
+    db.commit()
+    authorize_as(client, ctx["first"])
+    response = client.get("/notifications")
+    assert response.status_code == 200, response.text
+    assert [item["id"] for item in response.json()["items"]] == [source.id]
+    assert response.json()["total"] == 1

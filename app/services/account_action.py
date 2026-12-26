@@ -27,6 +27,7 @@ from app.db.session import session_local
 from app.models.account_action import AccountAction, AccountActionPurpose
 from app.models.user import User
 from app.repositories.account_action import AccountActionRepository
+from app.repositories.mfa import MfaRepository
 from app.schemas.account_action import AccountActionInspection
 from app.services.audit_log import AuditLogService
 from app.services.email import EmailService, OutgoingEmail
@@ -442,6 +443,8 @@ class AccountActionService:
         action.consumed_at = now
         self.repository.revoke_actions(db, user.id, now)
         self.repository.revoke_sessions(db, user.id, now)
+        # メールを受け取れることだけで、本人確認を前提とした復旧まで進めない。
+        MfaRepository().consume_recovery_requests(db, user.id)
         self.repository.clear_login_lock(db, action.old_email)
         if user.email != action.old_email:
             self.repository.clear_login_lock(db, user.email)

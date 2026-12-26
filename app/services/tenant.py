@@ -21,6 +21,7 @@ from app.models.project import Project, ProjectMember
 from app.models.rbac import Role
 from app.models.tenant import Tenant, TenantMember
 from app.models.user import User
+from app.repositories.mcp import McpRepository
 from app.repositories.tenant import TenantRepository
 from app.schemas.tenant import (
     TenantChoice,
@@ -243,6 +244,8 @@ class TenantService:
             setattr(member, key, value)
         member.version += 1
         if remove:
+            now = datetime.now(UTC)
+            McpRepository().revoke_tenant_connections(db, user_id, tenant_id, now)
             project_ids = db.query(Project.id).filter(Project.tenant_id == tenant_id)
             db.query(ProjectMember).filter(
                 ProjectMember.project_id.in_(project_ids),
@@ -250,7 +253,7 @@ class TenantService:
                 ProjectMember.deleted_at.is_(None),
             ).update(
                 {
-                    ProjectMember.deleted_at: datetime.now(UTC),
+                    ProjectMember.deleted_at: now,
                     ProjectMember.version: ProjectMember.version + 1,
                 },
                 synchronize_session=False,

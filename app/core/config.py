@@ -538,6 +538,8 @@ class Settings:
             raise RuntimeError("Production requires a strong SECRET_KEY")
         if not self.auth_cookie_secure or not self.csrf_cookie_secure:
             raise RuntimeError("Production requires Secure auth and CSRF cookies")
+        if not self.mfa_required:
+            raise RuntimeError("Production requires MFA_REQUIRED=true")
         if self.allow_bearer_token_response or self.allow_authorization_header:
             raise RuntimeError("Production requires Cookie-only authentication")
         if not self.allowed_hosts or any("*" in host for host in self.allowed_hosts):
