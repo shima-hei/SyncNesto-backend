@@ -477,6 +477,64 @@ def test_login_user_rejects_wrong_password(
     }
 
 
+def test_login_user_treats_unencodable_password_as_wrong_password(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    db: Session,
+) -> None:
+    """文字コードに変換できないpasswordも、通常の誤りと同じ応答と記録にする。"""
+    create_test_user(email="registered@example.com", name="Registered User")
+
+    responses = [
+        client.post(
+            "/auth/login",
+            content=f'{{"email": "{email}", "password": "\\ud800"}}',
+            headers={"Content-Type": "application/json"},
+        )
+        for email in ("registered@example.com", "unregistered@example.com")
+    ]
+
+    assert [response.status_code for response in responses] == [401, 401]
+    assert responses[0].json() == responses[1].json()
+    for email in ("registered@example.com", "unregistered@example.com"):
+        login_attempt = LoginAttemptRepository().get_by_email(db, email)
+        assert login_attempt is not None
+        assert login_attempt.failed_count == 1
+    audit_logs = db.query(AuditLog).filter_by(event_type="auth.login.failure").all()
+    assert {log.extra_metadata["reason"] for log in audit_logs} == {
+        "wrong_password",
+        "unknown_email",
+    }
+
+
+def test_login_user_checks_password_once_for_every_failure(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """未登録・停止中・誤りのどの失敗でも、同じ重さの照合を1回だけ行う。"""
+    create_test_user(email="active@example.com", name="Active User")
+    inactive = create_test_user(email="stopped@example.com", name="Stopped User")
+    inactive.is_active = False
+    db.commit()
+    parameters: list[str] = []
+
+    def record(plain_password: str, hashed_password: str) -> bool:
+        parameters.append(hashed_password.split("$")[3])
+        return verify_password(plain_password, hashed_password)
+
+    monkeypatch.setattr("app.services.user.verify_password", record)
+    for email in ("active@example.com", "stopped@example.com", "none@example.com"):
+        response = client.post(
+            "/auth/login", json={"email": email, "password": "wrong-password"}
+        )
+        assert response.status_code == 401
+
+    assert len(parameters) == 3
+    assert len(set(parameters)) == 1
+
+
 def test_login_user_records_failed_attempt_for_wrong_password(
     client: TestClient,
     create_test_user: Callable[..., User],

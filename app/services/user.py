@@ -19,7 +19,11 @@ from app.core.exceptions import (
     InvalidCredentialsError,
     NotFoundError,
 )
-from app.core.security import get_password_hash, verify_password
+from app.core.security import (
+    get_password_hash,
+    get_placeholder_password_hash,
+    verify_password,
+)
 from app.models.rbac import Role
 from app.models.user import User, UserType
 from app.repositories.account_action import AccountActionRepository
@@ -640,7 +644,12 @@ class UserService:
             logger.warning("Locked login attempt: email=%s", normalized_email)
             raise InvalidCredentialsError()
 
+        # 失敗の理由によらず同じ重さの照合を行い、応答時間に差を付けない。
+        placeholder_hash = get_placeholder_password_hash()
         user = self.repository.get_by_email(db, email, lock=True)
+        password_matches = verify_password(
+            password, user.hashed_password if user else placeholder_hash
+        )
         if user is None:
             db.rollback()
             self.login_attempt_service.record_failure(db, normalized_email)
@@ -668,7 +677,7 @@ class UserService:
             )
             raise InvalidCredentialsError()
 
-        if not verify_password(password, user.hashed_password):
+        if not password_matches:
             db.rollback()
             self.login_attempt_service.record_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
