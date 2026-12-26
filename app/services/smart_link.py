@@ -58,7 +58,7 @@ class SmartLinkService:
         ids = {row["assignee_id"] for row in rows if row["assignee_id"] is not None}
         people = {}
         if ids:
-            storage = StorageService().for_demo(db)
+            storage = StorageService().for_session(db)
             people = {
                 person.id: SmartLinkPerson(
                     name=person.name,

@@ -8,7 +8,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.config import settings
 from app.core.exceptions import (
     BadRequestError,
     ForbiddenError,
@@ -23,7 +22,10 @@ from app.models.specification import (
     SpecificationLink,
 )
 from app.models.user import User
-from app.presenters.user import build_comment_author_avatar_url
+from app.presenters.user import (
+    build_avatar_storage,
+    build_comment_author_avatar_url,
+)
 from app.repositories.specification import TARGETS, SpecificationRepository
 from app.schemas.specification import (
     ApiSpecification,
@@ -48,7 +50,6 @@ from app.services.conflict import raise_if_version_conflict
 from app.services.design_mockup import mockup_image_references
 from app.services.design_paths import review_snapshot
 from app.services.design_references import check_design_references
-from app.services.storage import StorageService
 
 TARGET_PERMISSIONS = {
     "requirement": "requirement:read",
@@ -419,12 +420,7 @@ class SpecificationService:
                 )
             )
         }
-        storage = None
-        if any(
-            author.avatar_key not in (None, settings.default_avatar_key)
-            for author in authors.values()
-        ):
-            storage = StorageService().for_demo(db)
+        storage = build_avatar_storage(db, authors.values())
         return [
             SpecificationCommentRead.model_validate(comment).model_copy(
                 update={

@@ -21,7 +21,6 @@ from app.models.test_design import (
     TestPatternExpectedValue,
     TestPatternValue,
 )
-from app.models.user import User
 
 ENTITY_MODELS = {
     "pattern_tables": PatternTable,
@@ -378,17 +377,6 @@ class TestDesignRepository:
         if ids is not None:
             query = query.where(TestCase.id.in_(ids))
         return list(db.scalars(query.order_by(TestCase.position, TestCase.id)))
-
-    def executor_names(self, db: Session, user_ids: set[int]) -> dict[int, str]:
-        """ケース一覧に表示する実行者名を一括取得する。"""
-        if not user_ids:
-            return {}
-        return {
-            user_id: name
-            for user_id, name in db.execute(
-                select(User.id, User.name).where(User.id.in_(user_ids))
-            ).all()
-        }
 
     def case(self, db: Session, design_id: int, case_id: UUID) -> TestCase | None:
         """設計内のケースを取得する。"""

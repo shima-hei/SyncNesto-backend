@@ -109,6 +109,7 @@ PUTは`name`、`description`、`version`、`items`、`factors`、`levels`、`pat
 - `status`: `not_run` / `in_progress` / `passed` / `failed` / `blocked` / `not_applicable`。
 - `actual_result`、`notes`: ケースごとの実行記録。
 - `executed_by`、`executed_by_name`、`executed_at`: 最後に結果を保存した認証ユーザーと日時。設計変更確認の`refresh`では更新しない。
+- ケースと実行履歴の `executed_by_avatar_url` には、実行者が現在設定している画像の署名付きURLが入る。実行者なし・画像未設定・既定画像の場合は `null`。デモでは専用ストレージの短期URLを返す。
 
 書式・表示順だけの変更ではstaleにならない。項目・関連・パターンを削除しても、ケースのスナップショットと実行結果は残る。関連削除時の`item_pattern_id`はnullとなる。項目や設計書を削除しても関連、コメント、ケース、実行履歴、証跡メタデータを保持し、有効な一覧とカバレッジからは除く。
 

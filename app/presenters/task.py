@@ -215,6 +215,7 @@ class TaskPresenter:
         page: int,
         page_size: int,
         presentation_data: TaskChangeLogPresentationData,
+        storage: StorageService,
     ) -> TaskChangeLogListResponse:
         """タスク変更履歴一覧レスポンスを組み立てる。
 
@@ -224,6 +225,7 @@ class TaskPresenter:
             page: ページ番号。
             page_size: 1ページあたりの件数。
             presentation_data: 表示補助に使う関連モデル一式。
+            storage: 操作者のアバターURL生成に使うストレージ。
 
         Returns:
             タスク変更履歴一覧レスポンス。
@@ -232,6 +234,7 @@ class TaskPresenter:
             items=self.build_task_change_log_responses(
                 change_logs,
                 presentation_data,
+                storage=storage,
             ),
             total=total,
             page=page,
@@ -242,18 +245,24 @@ class TaskPresenter:
         self,
         change_logs: list[TaskChangeLog],
         presentation_data: TaskChangeLogPresentationData,
+        *,
+        storage: StorageService,
     ) -> list[TaskChangeLogRead]:
         """タスク変更履歴レスポンス一覧を組み立てる。
 
         Args:
             change_logs: タスク変更履歴モデル一覧。
             presentation_data: 表示補助に使う関連モデル一式。
+            storage: 操作者のアバターURL生成に使うストレージ。
 
         Returns:
             タスク変更履歴レスポンス一覧。
         """
+        actor_ids = {change_log.changed_by for change_log in change_logs}
         users_by_id = {
-            user_id: self._build_change_log_user(user)
+            user_id: self._build_change_log_user(
+                user, storage if user_id in actor_ids else None
+            )
             for user_id, user in presentation_data.users_by_id.items()
         }
         return [
