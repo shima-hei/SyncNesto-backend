@@ -16,7 +16,7 @@ from app.models.requirement import (
 )
 from app.models.task import Task, TaskComment
 from app.models.test_design import TestDesign, TestDesignComment
-from app.models.user import User
+from app.models.user import User, UserType
 from app.repositories.comment_mention import CommentMentionRepository
 from app.repositories.fixed_approval_notification import (
     FixedApprovalNotificationRepository,
@@ -252,6 +252,11 @@ class NotificationService:
             if shared_ids
             else {}
         )
+        hidden = (
+            self.repository.guest_hidden_targets(db, items)
+            if user.user_type == UserType.GUEST
+            else set()
+        )
         permissions = {}
         result = []
         for item in items:
@@ -327,11 +332,13 @@ class NotificationService:
                     )
                 )
             status = "available"
-            if not permissions[key]:
+            readable = (
+                permissions[key] and (item.target_type, item.target_id) not in hidden
+            )
+            if not readable:
                 status = "forbidden"
             elif (item.target_type, item.target_id) not in available:
                 status = "deleted"
-            readable = permissions[key]
             result.append(
                 NotificationRead(
                     id=item.id,

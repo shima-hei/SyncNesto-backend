@@ -468,3 +468,116 @@ def test_include_deleted_maps_every_row_as_deleted_qa(setup, db):
         base + "/qa-items", params={"requirement_document_id": setup["document"].id}
     ).json()
     assert setup["deleted"]["title"] not in {row["title"] for row in listed["items"]}
+
+
+def test_guest_type_follows_qa_visibility_in_old_apis(setup, db):
+    """移行先のQ&Aを社内限定・削除にした未決事項は、過去の記録からもゲスト種別に出ない。"""
+    project, base, client = setup["project"], setup["base"], setup["client"]
+    users, issues = setup["users"], setup["issues"]
+    issue, other = issues["open"], issues["in_review"]
+    relation = client.post(
+        base + f"/requirements/{setup['requirement'].id}/relations",
+        json={
+            "target_type": "open_issue",
+            "target_id": str(issue["id"]),
+            "relation_type": "related",
+        },
+    )
+    assert relation.status_code == 201, relation.text
+    run(project, "migrate", dry_run=False)
+
+    def item(legacy_id):
+        db.expire_all()
+        return db.scalar(select(QaItem).where(QaItem.legacy_open_issue_id == legacy_id))
+
+    def seen():
+        """旧APIの読み取り経路ごとに、対象の未決事項の内容が見えるかを返す。"""
+        logs = client.get(base + "/change-logs", params={"page_size": 100})
+        assert logs.status_code == 200, logs.text
+        exported = client.post(
+            setup["doc_url"] + "/exports",
+            json={
+                "format": "markdown",
+                "include_comments": True,
+                "include_change_logs": True,
+            },
+        )
+        assert exported.status_code == 200, exported.text
+        params = {"target_type": "open_issue", "target_id": issue["id"]}
+        relations = client.get(
+            base + f"/requirements/{setup['requirement'].id}/relations"
+        )
+        assert relations.status_code == 200, relations.text
+        return {
+            "detail": client.get(base + f"/open-issues/{issue['id']}").status_code
+            == 200,
+            "comments": client.get(base + "/comments", params=params).status_code
+            == 200,
+            "issue_logs": any(
+                row["target_type"] == "requirement_open_issue"
+                and str(row["target_id"]) == str(issue["id"])
+                for row in logs.json()["items"]
+            ),
+            "comment_logs": "移行前のレビューコメント" in logs.text,
+            "export": "論点1" in exported.text
+            or "移行前のレビューコメント" in exported.text,
+            "relation": "論点1" in relations.text,
+        }
+
+    authorize_as(client, users["guest"])
+    assert all(seen().values()), seen()
+
+    authorize_as(client, users["admin"])
+    current = item(issue["id"])
+    changed = client.patch(
+        base + f"/qa-items/{current.id}",
+        json={
+            "version": current.version,
+            "visibility": "internal",
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    assert all(seen().values()), seen()
+    authorize_as(client, users["guest"])
+    assert not any(seen().values()), seen()
+    # 顧客公開のままの未決事項は、引き続き見える。
+    assert client.get(base + f"/open-issues/{other['id']}").status_code == 200
+
+    authorize_as(client, users["admin"])
+    current = item(other["id"])
+    deleted = client.delete(
+        base + f"/qa-items/{current.id}", params={"version": current.version}
+    )
+    assert deleted.status_code == 204, deleted.text
+    authorize_as(client, users["guest"])
+    assert client.get(base + f"/open-issues/{other['id']}").status_code == 404
+
+
+def test_mcp_hides_internal_fields_and_records_from_guest_type(setup, db):
+    """MCPでも、ゲスト種別には社内向けの項目と、社内限定にした後の記録を返さない。"""
+    project, client = setup["project"], setup["client"]
+    issue = setup["issues"]["open"]
+    run(project, "migrate", dry_run=False)
+    authorize_as(client, setup["users"]["guest"])
+    direct, tokens, _ = connect(client, project.id)
+    headers = api_headers(direct, tokens["access_token"])
+    target = {"target_type": "open_issue", "target_id": issue["id"]}
+
+    def read(tool, **data):
+        return operate(direct, headers, tool, project.id, key=False, **target, **data)
+
+    shown = read("get_requirement_target")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["title"] == "論点1"
+    assert shown.json()["impact_scope"] is None
+    assert shown.json()["blocks_approval"] is False
+    assert read("list_requirement_comments").json()["total"] == 1
+
+    db.expire_all()
+    current = db.scalar(
+        select(QaItem).where(QaItem.legacy_open_issue_id == issue["id"])
+    )
+    current.visibility = "internal"
+    db.commit()
+    assert read("get_requirement_target").status_code == 404
+    assert read("list_requirement_comments").status_code == 404

@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import ColumnElement, exists, or_, select, text
+from sqlalchemy import ColumnElement, Select, exists, or_, select, text, true
 from sqlalchemy.orm import Session
 
 from app.models.qa import QaItem
@@ -22,6 +22,21 @@ def unmigrated_open_issue() -> ColumnElement[bool]:
     出力では移行先のQ&Aとして数える。移行先のQ&Aを削除しても元の未決事項は戻さない。
     """
     return ~exists().where(QaItem.legacy_open_issue_id == RequirementOpenIssue.id)
+
+
+def guest_hidden_open_issue_ids() -> Select[tuple[int | None]]:
+    """移行先のQ&Aが社内限定か削除済みで、ゲスト種別に見せない未決事項のID。"""
+    return select(QaItem.legacy_open_issue_id).where(
+        QaItem.legacy_open_issue_id.is_not(None),
+        or_(QaItem.visibility != "customer", QaItem.deleted_at.is_not(None)),
+    )
+
+
+def visible_open_issue(db: Session) -> ColumnElement[bool]:
+    """ゲスト種別の閲覧者には、移行先のQ&Aと同じ公開範囲を適用する。"""
+    if not db.info.get("viewer_is_guest"):
+        return true()
+    return RequirementOpenIssue.id.not_in(guest_hidden_open_issue_ids())
 
 
 class RequirementOpenIssueRepository:
@@ -78,6 +93,7 @@ class RequirementOpenIssueRepository:
             .filter(
                 RequirementOpenIssue.id == issue_id,
                 RequirementOpenIssue.deleted_at.is_(None),
+                visible_open_issue(db),
             )
             .first()
         )
@@ -96,6 +112,7 @@ class RequirementOpenIssueRepository:
             .filter(
                 RequirementOpenIssue.id.in_(issue_ids),
                 RequirementOpenIssue.deleted_at.is_(None),
+                visible_open_issue(db),
             )
             .order_by(RequirementOpenIssue.id)
             .all()

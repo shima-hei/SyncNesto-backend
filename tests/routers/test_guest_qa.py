@@ -459,3 +459,61 @@ def test_history_recorded_while_internal_stays_hidden_from_guests(guest_qa):
     everything = ok(as_("admin").get(f"{url}/{item['id']}/change-logs"))["items"]
     assert any(log["old_value"] == "社内の下書き" for log in everything)
     assert any(log["reason"] == "社内の理由" for log in everything)
+
+
+def test_guest_posts_are_bounded(guest_qa, monkeypatch):
+    """ゲスト1人の質問とコメントは件数・文字数で止め、社内の操作は止めない。"""
+    from app.services import qa, qa_comment
+
+    monkeypatch.setattr(qa, "GUEST_QUESTION_LIMIT", 2)
+    monkeypatch.setattr(qa, "GUEST_QUESTION_CHARS_LIMIT", 10)
+    monkeypatch.setattr(qa_comment, "GUEST_COMMENT_LIMIT", 2)
+    monkeypatch.setattr(qa_comment, "GUEST_COMMENT_CHARS_LIMIT", 10)
+    project, _, parts, as_ = guest_qa
+    part = parts["guest"]
+    base = f"/projects/{project.id}/qa-items"
+
+    client = as_("guest")
+    first = ok(
+        client.post(shared(part), json={"title": "1", "question": "あ" * 6}), 201
+    )
+    too_long = client.post(shared(part), json={"title": "2", "question": "あ" * 5})
+    assert too_long.status_code == 409
+    assert too_long.json()["code"] == "QA_GUEST_QUESTION_LIMIT"
+    second = ok(client.post(shared(part), json={"title": "2"}), 201)
+    assert client.post(shared(part), json={"title": "3"}).status_code == 409
+    # 自分で取り下げても枠は空かない。
+    ok(
+        client.post(
+            shared(part, f"/{second['id']}/withdraw"),
+            json={"version": second["version"], "reason": "不要"},
+        )
+    )
+    assert client.post(shared(part), json={"title": "3"}).status_code == 409
+
+    comments = shared(part, f"/{first['id']}/comments")
+    ok(client.post(comments, json={"body": "い" * 6}), 201)
+    assert client.post(comments, json={"body": "い" * 5}).status_code == 409
+    ok(client.post(comments, json={"body": "2件目"}), 201)
+    refused = client.post(comments, json={"body": "3"})
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "QA_GUEST_COMMENT_LIMIT"
+
+    client = as_("member")
+    ok(client.post(base, json={"title": "社内の質問", "question": "う" * 20}), 201)
+    ok(client.post(f"{base}/{first['id']}/comments", json={"body": "う" * 20}), 201)
+
+
+def test_guest_type_member_does_not_receive_guest_answerers(
+    guest_qa, db, create_test_user, assign_project_role
+):
+    """案件メンバーのゲスト種別に、ほかの招待ゲストの氏名を返さない。"""
+    project, users, _, as_ = guest_qa
+    member = create_test_user(email="guest-member@example.com", name="別の顧客")
+    assign_project_role(user=member, project=project, role_key="member")
+    member.user_type = "guest"
+    db.commit()
+    users["guest_member"] = member
+    url = f"/projects/{project.id}/qa-guest-answerers"
+    assert len(ok(as_("member").get(url))["items"]) == 1
+    assert ok(as_("guest_member").get(url))["items"] == []

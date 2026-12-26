@@ -50,7 +50,7 @@ from app.services.open_issue_migration import (
     migrated_qa_item,
     open_issue_view,
 )
-from app.services.qa import QaService
+from app.services.qa import QaService, is_guest
 from app.services.qa_comment import QaCommentService
 from app.services.requirement_document import RequirementDocumentService
 from app.services.requirement_item import RequirementService
@@ -490,7 +490,11 @@ class McpOperationsService:
             }[data.target_type]
             migrated = self.migrated(db, user, data.target_type, row)
             result = schema.model_validate(
-                open_issue_view(row, migrated) if migrated is not None else row
+                open_issue_view(
+                    row, migrated, guest=user is not None and is_guest(user)
+                )
+                if migrated is not None
+                else row
             ).model_dump(mode="json")
             if data.target_type == "document":
                 result["sections"] = [

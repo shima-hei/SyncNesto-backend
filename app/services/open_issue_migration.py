@@ -697,24 +697,29 @@ def migrated_qa_item(
     return db.scalar(statement)
 
 
-def open_issue_view(issue: RequirementOpenIssue, item: QaItem) -> dict[str, Any]:
+def open_issue_view(
+    issue: RequirementOpenIssue, item: QaItem, *, guest: bool = False
+) -> dict[str, Any]:
     """移行済みの未決事項を、移行先Q&Aの現在値で未決事項の形に戻して返す。
 
     IDとコードは元の未決事項のまま、versionはQ&Aのversionを返す。
+    ゲスト種別には、Q&Aの表示と同じく社内向けの項目を伏せる。
     """
     return {
         "id": issue.id,
-        "document_id": item.requirement_document_id or issue.document_id,
+        "document_id": issue.document_id
+        if guest
+        else item.requirement_document_id or issue.document_id,
         "related_requirement_id": issue.related_requirement_id,
         "issue_code": issue.issue_code,
         "title": item.title,
         "description": item.question or None,
-        "impact_scope": item.impact_scope,
+        "impact_scope": None if guest else item.impact_scope,
         "assignee_id": item.answerer_id,
         "due_date": item.due_date,
         "status": QA_TO_OPEN_ISSUE_STATUS[item.status],
         "resolution": item.answer,
-        "blocks_approval": item.blocks_approval,
+        "blocks_approval": False if guest else item.blocks_approval,
         "version": item.version,
         "created_by": item.created_by,
         "updated_by": item.updated_by,
