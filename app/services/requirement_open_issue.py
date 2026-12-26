@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import DuplicateResourceError, NotFoundError
+from app.core.exceptions import ConflictError, DuplicateResourceError, NotFoundError
 from app.models.notification import NotificationTargetType
 from app.models.requirement import (
     Requirement,
@@ -274,6 +274,7 @@ class RequirementOpenIssueService:
         """未決事項を更新する。"""
         issue = self.get_open_issue(db, project_id=project_id, issue_id=issue_id)
         db.refresh(issue, with_for_update=True)
+        self._reject_migrated(db, issue)
         raise_if_version_conflict(
             current_version=issue.version,
             requested_version=issue_in.version,
@@ -344,6 +345,7 @@ class RequirementOpenIssueService:
     ) -> None:
         """未決事項を論理削除する。"""
         issue = self.get_open_issue(db, project_id=project_id, issue_id=issue_id)
+        self._reject_migrated(db, issue)
         before_value = self._build_issue_snapshot(issue)
         deleted_issue = self.repository.soft_delete(
             db,
@@ -371,6 +373,7 @@ class RequirementOpenIssueService:
     ) -> Requirement:
         """未決事項を要件へ昇格する。"""
         issue = self.get_open_issue(db, project_id=project_id, issue_id=issue_id)
+        self._reject_migrated(db, issue)
         raise_if_version_conflict(
             current_version=issue.version,
             requested_version=promote_in.version,
@@ -460,6 +463,15 @@ class RequirementOpenIssueService:
             changed_by=actor_id,
         )
         return requirement
+
+    def migrated_qa_item(self, db: Session, issue: RequirementOpenIssue):
+        """移行先のQ&A（削除済みを含む）。移行していなければNone（OI-002）。"""
+        return self.repository.migrated_qa_items(db, [issue.id]).get(issue.id)
+
+    def _reject_migrated(self, db: Session, issue: RequirementOpenIssue) -> None:
+        """移行済みの未決事項は過去の記録として読み取り専用にする（OI-002）。"""
+        if self.migrated_qa_item(db, issue) is not None:
+            raise ConflictError(error_messages.REQUIREMENT_OPEN_ISSUE_MIGRATED)
 
     def _normalize_issue_code(self, issue_code: str | None) -> str | None:
         """リクエスト由来の未決事項IDを正規化する。

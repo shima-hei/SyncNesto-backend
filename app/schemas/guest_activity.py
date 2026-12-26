@@ -15,9 +15,16 @@ class GuestActivityRead(BaseModel):
         "shared_comment_mention",
         "requirement_review_requested",
         "requirement_approval_requested",
+        "qa_assigned",
+        "qa_answered",
+        "qa_returned",
+        "qa_resolved",
     ]
     title: str
-    publication_id: UUID
+    # 共有資料の通知だけに入る。Q&Aの通知は participation_id と qa_item_id を使う。
+    publication_id: UUID | None
+    participation_id: UUID | None = None
+    qa_item_id: int | None = None
     thread_id: UUID | None
     created_at: datetime
     expires_at: datetime

@@ -119,6 +119,7 @@ class RequirementService:
         project_id: int,
         requirement_in: RequirementCreate,
         actor_id: int | None = None,
+        commit: bool = True,
     ) -> Requirement:
         """要件を作成する。
 
@@ -127,6 +128,7 @@ class RequirementService:
             project_id: 要件を作成するプロジェクトID。
             requirement_in: 要件の作成入力値。
             actor_id: 操作ユーザーID。
+            commit: Falseなら呼び出し側の操作と同じtransactionで確定する。
 
         Returns:
             作成された要件。
@@ -212,6 +214,7 @@ class RequirementService:
                 action=RequirementChangeLogAction.CREATED,
                 new_value=self._build_revision_snapshot(requirement),
                 changed_by=actor_id,
+                commit=commit,
             )
             return requirement
         raise DuplicateResourceError(error_messages.REQUIREMENT_CODE_ALREADY_EXISTS)
@@ -643,6 +646,7 @@ class RequirementService:
         new_value: dict[str, object] | None = None,
         reason: str | None = None,
         changed_by: int | None = None,
+        commit: bool = True,
     ) -> None:
         """要件の変更履歴を記録する。"""
         self.change_log_service.record(
@@ -655,6 +659,7 @@ class RequirementService:
             new_value=new_value,
             reason=reason,
             changed_by=changed_by,
+            commit=commit,
         )
 
     def _record_requirement_update_change_log(

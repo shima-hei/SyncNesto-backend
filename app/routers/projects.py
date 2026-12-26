@@ -1,5 +1,7 @@
 """プロジェクトAPIのルーティングを定義するモジュール。"""
 
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
@@ -19,6 +21,7 @@ from app.presenters.project import (
     build_project_member_user_list_response,
 )
 from app.schemas.comment_mention import MentionPermission
+from app.schemas.home import HomeTimezone
 from app.schemas.project import (
     CurrentProjectRoleRead,
     ProjectCreate,
@@ -112,11 +115,12 @@ def list_projects(
 @router.get("/{project_id}/overview", response_model=ProjectOverviewRead)
 def read_project_overview(
     project_id: int,
+    timezone: Annotated[HomeTimezone, Query(max_length=64)] = "Asia/Tokyo",
     current_user: User = Depends(require_project_permission("project:read")),
     db: Session = Depends(get_db),
 ) -> ProjectOverviewRead:
     """プロジェクトの現在値と優先対応、直近の履歴を返す。"""
-    return overview_service.read(db, project_id, current_user)
+    return overview_service.read(db, project_id, current_user, timezone)
 
 
 @router.get("/{project_id}/activities", response_model=ProjectActivityListRead)

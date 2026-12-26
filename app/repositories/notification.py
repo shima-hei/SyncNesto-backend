@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.models.notification import Notification
 from app.models.notification import NotificationTargetType as Target
 from app.models.project import Project
+from app.models.qa import QaComment, QaItem
 from app.models.requirement import (
     Requirement,
     RequirementComment,
@@ -209,7 +210,24 @@ class NotificationRepository:
                 Project.deleted_at.is_(None),
             ),
         }
+        queries[Target.QA_ITEM] = (
+            select(QaItem.id)
+            .join(Project, Project.id == QaItem.project_id)
+            .where(QaItem.deleted_at.is_(None), Project.deleted_at.is_(None))
+        )
+        queries[Target.QA_COMMENT] = (
+            select(QaComment.id)
+            .join(QaItem, QaItem.id == QaComment.qa_item_id)
+            .join(Project, Project.id == QaItem.project_id)
+            .where(
+                QaComment.deleted_at.is_(None),
+                QaItem.deleted_at.is_(None),
+                Project.deleted_at.is_(None),
+            )
+        )
         models = {
+            Target.QA_ITEM: QaItem,
+            Target.QA_COMMENT: QaComment,
             Target.TASK: Task,
             Target.REQUIREMENT: Requirement,
             Target.OPEN_ISSUE: RequirementOpenIssue,

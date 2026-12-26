@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
+from app.models.qa import QaItem
 from app.models.requirement import (
     Requirement,
     RequirementChangeLog,
@@ -15,18 +16,27 @@ from app.models.requirement import (
 from app.models.task import Task, TaskChangeLog
 from app.models.test_design import TestCase, TestCaseIssue, TestDesign, TestExecution
 from app.models.user import User
+from app.repositories.project_overview import (
+    GROUP_ITEM_LIMIT,
+    ProjectOverviewRepository,
+)
 from app.schemas.project_overview import (
     IssueOverview,
     OverviewAttention,
+    OverviewAttentionGroup,
+    OverviewAttentionItem,
     ProjectActivity,
     ProjectActivityListRead,
     ProjectOverviewRead,
+    QaOverview,
     RequirementOverview,
     TaskOverview,
     TestOverview,
 )
 from app.services.authorization import AuthorizationService
+from app.services.home import home_today
 from app.services.project import ProjectService
+from app.services.qa import is_guest
 from app.services.test_collaboration import TestCollaborationService
 from app.services.test_design import TestDesignService
 from app.services.test_design_cases import case_key, case_sources
@@ -34,6 +44,57 @@ from app.services.test_design_cases import case_key, case_sources
 ATTENTION_LIMIT = 10
 ACTIVITY_PREVIEW_LIMIT = 8
 DONE_STATUSES = ("done", "cancelled")
+QA_STATE_LABELS = {
+    "awaiting_answer": "回答待ち",
+    "awaiting_confirmation": "確認待ち",
+}
+# 画面に並べる順。先の種類に当たる項目の行は、後の種類に重ねて出さない。
+ATTENTION_ORDER = (
+    "qa_blocks_approval",
+    "task_blocked",
+    "task_overdue",
+    "test_failed_no_issue",
+    "qa_overdue",
+    "issue_open",
+    "test_failed",
+    "requirement_uncovered",
+)
+
+
+def task_items(
+    kind: str, state: str, rows: list[tuple[Task, str | None]]
+) -> list[OverviewAttentionItem]:
+    """タスク・Issueの明細行。"""
+    return [
+        OverviewAttentionItem(
+            kind=kind,
+            code=task.task_code,
+            title=task.title,
+            state=state,
+            target_id=str(task.id),
+            owner_name=owner,
+            due_date=task.due_date,
+        )
+        for task, owner in rows
+    ]
+
+
+def qa_items(
+    kind: str, rows: list[tuple[QaItem, str | None]]
+) -> list[OverviewAttentionItem]:
+    """Q&Aの明細行。"""
+    return [
+        OverviewAttentionItem(
+            kind=kind,
+            code=item.qa_code,
+            title=item.title,
+            state=QA_STATE_LABELS[item.status],
+            target_id=str(item.id),
+            owner_name=owner,
+            due_date=item.due_date,
+        )
+        for item, owner in rows
+    ]
 
 
 class ProjectOverviewService:
@@ -43,18 +104,32 @@ class ProjectOverviewService:
         self.authorization = AuthorizationService()
         self.designs = TestDesignService()
         self.collaboration = TestCollaborationService()
+        self.repository = ProjectOverviewRepository()
 
     def _can(self, db: Session, user: User, project_id: int, code: str) -> bool:
         return self.authorization.has_project_permission(
             db, user=user, project_id=project_id, permission_code=code
         )
 
-    def read(self, db: Session, project_id: int, user: User) -> ProjectOverviewRead:
+    def read(
+        self, db: Session, project_id: int, user: User, timezone: str = "Asia/Tokyo"
+    ) -> ProjectOverviewRead:
         """集計、優先対応、直近の変更を一回のAPI呼び出しで返す。"""
         ProjectService().get_project(db, project_id)
         attention: list[OverviewAttention] = []
-        requirements = tasks = tests = issues = None
-        today = date.today()
+        groups: dict[str, OverviewAttentionGroup] = {}
+        requirements = tasks = tests = issues = qa = None
+        today = home_today(timezone)
+
+        def group(
+            kind: str,
+            total: int,
+            items: list[OverviewAttentionItem],
+            oldest: date | None = None,
+        ) -> None:
+            groups[kind] = OverviewAttentionGroup(
+                kind=kind, total=total, oldest_due_date=oldest, items=items
+            )
 
         if self._can(db, user, project_id, "task:read"):
             task_scope = (
@@ -62,26 +137,53 @@ class ProjectOverviewService:
                 Task.deleted_at.is_(None),
                 Task.task_type != "bug",
             )
-            total, done, overdue, blocked = db.execute(
+            overdue_scope = (
+                Task.due_date < today,
+                Task.status.not_in(DONE_STATUSES),
+            )
+            blocked_scope = Task.status == "blocked"
+            total, done, overdue, blocked, oldest_overdue, oldest_blocked = db.execute(
                 select(
                     func.count(Task.id),
                     func.count(Task.id).filter(Task.status == "done"),
-                    func.count(Task.id).filter(
-                        Task.due_date < today, Task.status.not_in(DONE_STATUSES)
-                    ),
-                    func.count(Task.id).filter(Task.status == "blocked"),
+                    func.count(Task.id).filter(*overdue_scope),
+                    func.count(Task.id).filter(blocked_scope),
+                    func.min(Task.due_date).filter(*overdue_scope),
+                    func.min(Task.due_date).filter(blocked_scope),
                 ).where(*task_scope)
             ).one()
             tasks = TaskOverview(
                 total=total, done=done, overdue=overdue, blocked=blocked
             )
+            if blocked:
+                rows = self.repository.tasks(
+                    db,
+                    (*task_scope, blocked_scope),
+                    Task.updated_at.desc(),
+                    Task.id.desc(),
+                )
+                group(
+                    "task_blocked",
+                    blocked,
+                    task_items("task_blocked", "ブロック中", rows),
+                    oldest_blocked,
+                )
+            if overdue:
+                rows = self.repository.tasks(
+                    db,
+                    (*task_scope, *overdue_scope, ~blocked_scope),
+                    Task.due_date.asc(),
+                    Task.id.asc(),
+                )
+                group(
+                    "task_overdue",
+                    overdue,
+                    task_items("task_overdue", "期限超過", rows),
+                    oldest_overdue,
+                )
             overdue_rows = db.scalars(
                 select(Task)
-                .where(
-                    *task_scope,
-                    Task.due_date < today,
-                    Task.status.not_in(DONE_STATUSES),
-                )
+                .where(*task_scope, *overdue_scope)
                 .order_by(Task.due_date, Task.id)
                 .limit(ATTENTION_LIMIT)
             ).all()
@@ -123,13 +225,30 @@ class ProjectOverviewService:
                 Task.deleted_at.is_(None),
                 Task.task_type == "bug",
             )
-            issue_total, issue_open = db.execute(
+            open_scope = Task.status.not_in(DONE_STATUSES)
+            issue_total, issue_open, oldest_issue = db.execute(
                 select(
                     func.count(Task.id),
-                    func.count(Task.id).filter(Task.status.not_in(DONE_STATUSES)),
+                    func.count(Task.id).filter(open_scope),
+                    func.min(Task.due_date).filter(open_scope),
                 ).where(*issue_scope)
             ).one()
             issues = IssueOverview(total=issue_total, open=issue_open)
+            if issue_open:
+                rows = self.repository.tasks(
+                    db,
+                    (*issue_scope, open_scope),
+                    (Task.priority == "critical").desc(),
+                    (Task.priority == "high").desc(),
+                    Task.updated_at.desc(),
+                    Task.id.desc(),
+                )
+                group(
+                    "issue_open",
+                    issue_open,
+                    task_items("issue_open", "未解決", rows),
+                    oldest_issue,
+                )
         else:
             issue_scope = None
 
@@ -181,20 +300,32 @@ class ProjectOverviewService:
             failed.sort(
                 key=lambda case: (case.id in linked_ids, case.design_id, case.position)
             )
-            for case in failed[:ATTENTION_LIMIT]:
+
+            def failed_item(case: TestCase) -> OverviewAttentionItem:
                 item = current_sources[str(case.id)].get("item") or {}
-                attention.append(
-                    OverviewAttention(
-                        kind="test_failed_no_issue"
-                        if case.id not in linked_ids
-                        else "test_failed",
-                        code=str(item.get("code") or "テストケース"),
-                        title=str(item.get("content") or "テストケース"),
-                        state="Issue未登録のNG" if case.id not in linked_ids else "NG",
-                        target_id=str(case.id),
-                        design_id=case.design_id,
-                    )
+                return OverviewAttentionItem(
+                    kind="test_failed_no_issue"
+                    if case.id not in linked_ids
+                    else "test_failed",
+                    code=str(item.get("code") or "テストケース"),
+                    title=str(item.get("content") or "テストケース"),
+                    state="Issue未登録のNG" if case.id not in linked_ids else "NG",
+                    target_id=str(case.id),
+                    design_id=case.design_id,
                 )
+
+            attention.extend(failed_item(case) for case in failed[:ATTENTION_LIMIT])
+            unlinked = tests.failed_without_issue
+            for kind, cases in (
+                ("test_failed_no_issue", failed[:unlinked]),
+                ("test_failed", failed[unlinked:]),
+            ):
+                if cases:
+                    group(
+                        kind,
+                        len(cases),
+                        [failed_item(case) for case in cases[:GROUP_ITEM_LIMIT]],
+                    )
 
         if issue_scope is not None:
             attention.extend(
@@ -228,8 +359,8 @@ class ProjectOverviewService:
                 uncovered=len(uncovered_ids),
             )
             if uncovered_ids:
-                attention.extend(
-                    OverviewAttention(
+                uncovered_items = [
+                    OverviewAttentionItem(
                         kind="requirement_uncovered",
                         code=requirement.requirement_code,
                         title=requirement.title,
@@ -243,6 +374,48 @@ class ProjectOverviewService:
                         .order_by(Requirement.id)
                         .limit(ATTENTION_LIMIT)
                     )
+                ]
+                attention.extend(uncovered_items)
+                group(
+                    "requirement_uncovered",
+                    len(uncovered_ids),
+                    uncovered_items[:GROUP_ITEM_LIMIT],
+                )
+
+        if self._can(db, user, project_id, "qa:read"):
+            guest = is_guest(user)
+            qa_scope = self.repository.qa_scope(project_id, customer_only=guest)
+            counts = self.repository.qa_counts(db, qa_scope, today)
+            qa = QaOverview(
+                total=counts.total,
+                unresolved=counts.unresolved,
+                overdue=counts.overdue,
+                blocks_approval=None if guest else counts.blocks_approval,
+            )
+            # 「承認前に解決」は社内の情報なので、ゲスト種別には種類ごと返さない。
+            if counts.blocks_approval and not guest:
+                qa_rows = self.repository.qa(
+                    db, (*qa_scope, QaItem.blocks_approval.is_(True))
+                )
+                group(
+                    "qa_blocks_approval",
+                    counts.blocks_approval,
+                    qa_items("qa_blocks_approval", qa_rows),
+                    counts.oldest_blocking,
+                )
+            if counts.overdue:
+                overdue_qa = (*qa_scope, QaItem.due_date < today)
+                qa_rows = self.repository.qa(
+                    db,
+                    overdue_qa
+                    if guest
+                    else (*overdue_qa, QaItem.blocks_approval.is_(False)),
+                )
+                group(
+                    "qa_overdue",
+                    counts.overdue,
+                    qa_items("qa_overdue", qa_rows),
+                    counts.oldest_overdue,
                 )
 
         return ProjectOverviewRead(
@@ -250,7 +423,12 @@ class ProjectOverviewService:
             tasks=tasks,
             tests=tests,
             issues=issues,
+            qa=qa,
+            today=today,
             attention=attention[:ATTENTION_LIMIT],
+            attention_groups=[
+                groups[kind] for kind in ATTENTION_ORDER if kind in groups
+            ],
             activities=self.activities(
                 db, project_id, user, 1, ACTIVITY_PREVIEW_LIMIT
             ).items,

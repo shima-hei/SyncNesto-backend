@@ -1,6 +1,21 @@
 """同じ共有許可を現在持つ本人にだけ表示する通知。"""
 
-from sqlalchemy import DateTime, String, and_, case, cast, exists, func, or_, select
+from sqlalchemy import (
+    DateTime,
+    Integer,
+    String,
+    and_,
+    case,
+    cast,
+    exists,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    union_all,
+)
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.dialects.postgresql import insert
 
 from app.db.base import Base
@@ -12,6 +27,9 @@ SHARED_COMMENT_REPLY = "shared_comment_reply"
 SHARED_COMMENT_MENTION = "shared_comment_mention"
 REQUIREMENT_REVIEW_REQUESTED = "requirement_review_requested"
 REQUIREMENT_APPROVAL_REQUESTED = "requirement_approval_requested"
+# Q&A（QA-008）。参加世代に結び付け、件名は現在の顧客公開の質問から投影する。
+QA_KINDS = ("qa_assigned", "qa_answered", "qa_returned", "qa_resolved")
+SHARED_QA_TARGET = "shared_qa_item"
 
 
 class GuestActivityRepository:
@@ -85,14 +103,17 @@ class GuestActivityRepository:
                 else_=allowed.c.effective_expiry,
             ),
         )
-        return (
+        publications = (
             select(
+                t.c.id.label("notice_id"),
                 t.c.target_id.label("id"),
                 t.c.type.label("kind"),
                 t.c.created_at,
                 t.c.read_at,
                 t.c.context["thread_id"].astext.label("thread_id"),
                 allowed.c.id.label("publication_id"),
+                cast(null(), PgUUID(as_uuid=True)).label("participation_id"),
+                cast(null(), Integer).label("qa_item_id"),
                 allowed.c.project_id,
                 allowed.c.title,
                 expiry.label("expires_at"),
@@ -146,6 +167,51 @@ class GuestActivityRepository:
                         ),
                     ),
                 ),
+            )
+        )
+        shared = union_all(publications, self._qa(user_id)).subquery()
+        return select(shared)
+
+    def _qa(self, user_id):
+        """顧客公開のまま残っている質問への通知だけを、現在の参加世代で返す。"""
+        t = self.notifications
+        qa = Base.metadata.tables["qa_items"]
+        part = PublicationAccessRepository().current_participations(user_id).subquery()
+        return (
+            select(
+                t.c.id.label("notice_id"),
+                t.c.target_id.label("id"),
+                t.c.type.label("kind"),
+                t.c.created_at,
+                t.c.read_at,
+                cast(null(), String).label("thread_id"),
+                cast(null(), PgUUID(as_uuid=True)).label("publication_id"),
+                part.c.id.label("participation_id"),
+                qa.c.id.label("qa_item_id"),
+                part.c.project_id,
+                func.concat(qa.c.qa_code, literal(" "), qa.c.title).label("title"),
+                part.c.expires_at,
+            )
+            .join(
+                part,
+                and_(
+                    t.c.project_id == part.c.project_id,
+                    t.c.context["participation_id"].astext == cast(part.c.id, String),
+                ),
+            )
+            .join(
+                qa,
+                and_(
+                    qa.c.project_id == part.c.project_id,
+                    qa.c.id == t.c.context["qa_item_id"].as_integer(),
+                ),
+            )
+            .where(
+                t.c.recipient_user_id == user_id,
+                t.c.target_type == SHARED_QA_TARGET,
+                t.c.type.in_(QA_KINDS),
+                qa.c.visibility == "customer",
+                qa.c.deleted_at.is_(None),
             )
         )
 

@@ -17,6 +17,8 @@ class TrashKind(StrEnum):
     DOCUMENT = "document"
     SPECIFICATION = "specification"
     DOCUMENT_ATTACHMENT = "document_attachment"
+    QA_ITEM = "qa_item"
+    TODO = "todo"
 
 
 class TrashItem(BaseModel):

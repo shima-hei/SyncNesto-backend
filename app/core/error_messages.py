@@ -88,6 +88,9 @@ REQUIREMENT_OPEN_ISSUE_CODE_ALREADY_EXISTS = (
     "Requirement open issue code already exists"
 )
 REQUIREMENT_OPEN_ISSUE_NOT_FOUND = "Requirement open issue not found"
+REQUIREMENT_OPEN_ISSUE_MIGRATED = (
+    "この未決事項はQ&Aへ移行済みのため変更できません。移行先のQ&Aを編集してください"
+)
 REQUIREMENT_COMMENT_TARGET_NOT_FOUND = "Requirement comment target not found"
 REQUIREMENT_TARGET_COMMENT_NOT_FOUND = "Requirement target comment not found"
 UNSUPPORTED_REQUIREMENT_EXPORT_FORMAT = "Unsupported requirement export format"
@@ -99,6 +102,57 @@ REQUIREMENT_LINK_NOT_FOUND = "Requirement link not found"
 REQUIREMENT_RELATION_NOT_FOUND = "Requirement relation not found"
 REQUIREMENT_COMMENT_NOT_FOUND = "Requirement comment not found"
 REQUIREMENT_REVIEW_NOT_FOUND = "Requirement review not found"
+
+QA_ITEM_NOT_FOUND = "Q&Aが見つかりません"
+QA_CODE_ALREADY_EXISTS = "Q&A IDが重複しました。もう一度登録してください"
+QA_CATEGORY_NOT_FOUND = "分類が見つかりません"
+QA_CATEGORY_NAME_EXISTS = "同じ名称の分類があります"
+QA_COMMENT_NOT_FOUND = "コメントが見つかりません"
+QA_LINK_NOT_FOUND = "関連が見つかりません"
+QA_LINK_EXISTS = "この項目はすでに関連付けられています"
+QA_LINK_TARGET_INVALID = "関連付ける項目が見つからないか、閲覧できません"
+QA_TRANSITION_INVALID = "現在の状態ではこの操作はできません"
+QA_ACTION_FORBIDDEN = "この操作は質問者・回答者または管理者だけが行えます"
+QA_PROXY_REASON_REQUIRED = "代理で解決する場合は理由を入力してください"
+QA_ANSWERER_INVALID = "回答者には案件のメンバーを指定してください"
+QA_EXPORT_TOO_MANY = "出力できるのは10,000件までです。条件を絞り込んでください"
+QA_IMPORT_GUEST_FORBIDDEN = "ゲストはCSVを取り込めません"
+QA_IMPORT_INVALID = "CSVを読み取れませんでした。形式を確認してください"
+QA_IMPORT_EMPTY = "取り込む行がありません"
+QA_IMPORT_TITLE_COLUMN_REQUIRED = "1行目に「件名」の列が必要です"
+QA_IMPORT_TOO_MANY = "一度に取り込めるのは1,000行までです"
+QA_IMPORT_ABORTED = (
+    "誤りのある行があるため、取り込みを中止しました。何も登録していません"
+)
+QA_IMPORT_NOTHING = "登録できる行がありません"
+QA_IMPORT_EXISTING_ROW = "IDのある行は登録済みの質問です。新規の質問だけ取り込めます"
+QA_IMPORT_TITLE_REQUIRED = "件名を入力してください"
+QA_IMPORT_TITLE_TOO_LONG = "件名は255文字以内にしてください"
+QA_IMPORT_QUESTION_TOO_LONG = "質問内容は20,000文字以内にしてください"
+QA_IMPORT_VISIBILITY_INVALID = "公開範囲は「社内限定」か「顧客公開」で入力してください"
+QA_IMPORT_DUE_DATE_INVALID = "回答希望日はYYYY-MM-DDの形式で入力してください"
+QA_IMPORT_CATEGORY_NOT_FOUND = "分類「{name}」が見つかりません"
+QA_IMPORT_ANSWERER_NOT_FOUND = "回答者「{name}」が案件のメンバーに見つかりません"
+QA_IMPORT_ANSWERER_AMBIGUOUS = (
+    "回答者「{name}」に同じ名前の人が複数います。メールアドレスで指定してください"
+)
+QA_IMPORT_ANSWERER_GUEST = "社内限定の質問の回答者に、ゲストは指定できません"
+QA_VISIBILITY_FORBIDDEN = "公開範囲は管理者だけが設定できます"
+QA_COMMENT_AUDIENCE_INVALID = "顧客向けコメントは顧客公開の質問にだけ投稿できます"
+QA_MENTION_GUEST_FORBIDDEN = "社内向けの内容でゲストをメンションすることはできません"
+QA_REQUIREMENT_FORBIDDEN = (
+    "要件定義書との紐付けは要件を編集できる社内メンバーだけが設定できます"
+)
+QA_REQUIREMENT_DOCUMENT_NOT_FOUND = "要件定義書が見つかりません"
+QA_REQUIREMENT_DOCUMENT_REQUIRED = "要件へ反映するには要件定義書を紐付けてください"
+QA_BLOCKS_APPROVAL_REQUIRES_DOCUMENT = (
+    "承認前に解決が必要にするには要件定義書を選んでください"
+)
+TODO_NOT_FOUND = "ToDoが見つかりません"
+TODO_TITLE_REQUIRED = "ToDo内容を入力してください"
+TODO_ASSIGNEE_INVALID = "担当者には案件の社内メンバーを指定してください"
+TODO_ALREADY_PROMOTED = "このToDoはタスク化済みです"
+TODO_LINK_TARGET_INVALID = "関連付ける項目が見つからないか、閲覧できません"
 
 TASK_CODE_ALREADY_EXISTS = "Task code already exists"
 TASK_NOT_FOUND = "Task not found"

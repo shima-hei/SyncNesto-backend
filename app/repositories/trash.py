@@ -25,11 +25,13 @@ from app.db.tenant_scope import MENTION_OWNERS, OWNERS
 from app.models.demo import DemoSession
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project
+from app.models.qa import QaItem
 from app.models.requirement import Requirement, RequirementDocument, RequirementSection
 from app.models.specification import Specification
 from app.models.task import Task
 from app.models.tenant import Tenant
 from app.models.test_design import TestDesign
+from app.models.todo import Todo
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,15 @@ RESOURCES = {
         parent=ProjectDocument,
         parent_key="document_id",
     ),
+    # Q&Aの削除は qa:manage、ToDoの削除は todo:update で行う。
+    "qa_item": TrashResource(QaItem, "title", "qa", operation="manage"),
+    "todo": TrashResource(Todo, "title", "todo", operation="update"),
+}
+
+
+# 参照を外すときに一緒に戻す列。承認前解決は要件定義書がある場合だけ有効。
+DETACH_EXTRA: dict[tuple[str, str], dict[str, object]] = {
+    ("qa_items", "requirement_document_id"): {"blocks_approval": False},
 }
 
 
@@ -348,6 +359,7 @@ class TrashRepository:
             ("tasks", "parent_task_id"),
             ("requirements", "section_id"),
             ("requirement_open_issues", "related_requirement_id"),
+            ("qa_items", "requirement_document_id"),
         }
         result = []
         for table in Base.metadata.sorted_tables:
@@ -377,7 +389,10 @@ class TrashRepository:
     ) -> None:
         """生存する子の参照を解除し、確定した子から削除する。"""
         for table, column, condition in detachments:
-            values = {column.name: None}
+            values = {
+                column.name: None,
+                **DETACH_EXTRA.get((table.name, column.name), {}),
+            }
             if "version" in table.c:
                 values["version"] = table.c.version + 1
             db.connection().execute(update(table).where(condition).values(**values))

@@ -2,15 +2,31 @@
 
 from datetime import date, timedelta
 
-from sqlalchemy import Select, case, func, select
+from sqlalchemy import (
+    Integer,
+    Select,
+    String,
+    case,
+    cast,
+    false,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    union_all,
+)
 from sqlalchemy.orm import Session
 
 from app.models.project import Project, ProjectMember
+from app.models.qa import QaItem
 from app.models.rbac import Permission, Role, RolePermission
 from app.models.task import Task
+from app.models.todo import Todo
+from app.models.user import User
+from app.repositories.home_due import NEAR_DUE_DAYS, due_buckets, due_counts
 
 FINISHED_STATUSES = ("done", "cancelled")
-NEAR_DUE_DAYS = 7
 
 
 class HomeRepository:
@@ -20,6 +36,11 @@ class HomeRepository:
         self, user_id: int, system_permissions: dict[str, bool], *, tasks: bool
     ) -> Select:
         """system権限があってもHOMEは有効な参加案件に限定する。"""
+        codes = ("project:read", "task:read") if tasks else ("project:read",)
+        return self.permitted_projects(user_id, codes)
+
+    def permitted_projects(self, user_id: int, codes: tuple[str, ...]) -> Select:
+        """有効な参加案件のうち、ロールがすべての権限を持つものに限定する。"""
         scope = (
             select(Project)
             .join(ProjectMember, ProjectMember.project_id == Project.id)
@@ -29,7 +50,7 @@ class HomeRepository:
                 ProjectMember.user_id == user_id,
             )
         )
-        for code in ("project:read", "task:read") if tasks else ("project:read",):
+        for code in codes:
             allowed_roles = (
                 select(RolePermission.role_id)
                 .join(Role, Role.id == RolePermission.role_id)
@@ -46,7 +67,7 @@ class HomeRepository:
         permissions: dict[str, bool],
         today: date,
         limit: int,
-    ) -> tuple[dict, list[dict]]:
+    ) -> tuple[dict, dict, list[dict]]:
         """本人の未完了タスクを期限・優先度順で上限付き取得する。"""
         project_ids = self.member_projects(
             user_id, permissions, tasks=True
@@ -58,21 +79,14 @@ class HomeRepository:
             Task.status.not_in(FINISHED_STATUSES),
         )
         near_date = today + timedelta(days=NEAR_DUE_DAYS)
-        summary = (
-            db.execute(
-                select(
-                    func.count(Task.id).label("total"),
-                    func.count(Task.id).filter(Task.due_date < today).label("overdue"),
-                    func.count(Task.id)
-                    .filter(Task.due_date == today)
-                    .label("due_today"),
-                    func.count(Task.id)
-                    .filter(Task.due_date > today, Task.due_date <= near_date)
-                    .label("due_soon"),
-                ).where(*scope)
-            )
-            .mappings()
-            .one()
+        open_tasks = select(Task.due_date).where(*scope).subquery()
+        buckets = due_buckets(db, open_tasks, open_tasks.c.due_date, today)
+        counts = due_counts(buckets, today)
+        summary = dict(
+            total=sum(buckets.values()),
+            overdue=counts["overdue"],
+            due_today=counts["days"][0]["count"],
+            due_soon=sum(day["count"] for day in counts["days"][1:]),
         )
         bucket = case(
             (Task.due_date < today, 0),
@@ -108,7 +122,7 @@ class HomeRepository:
             .mappings()
             .all()
         )
-        return dict(summary), [dict(item) for item in items]
+        return summary, counts, [dict(item) for item in items]
 
     def projects(
         self,
@@ -185,3 +199,139 @@ class HomeRepository:
             }
             for item in projects
         ]
+
+    def qa_todo(
+        self,
+        db: Session,
+        user_id: int,
+        today: date,
+        limit: int,
+        *,
+        guest: bool,
+        kind: str | None = None,
+        todo_within_days: int = 0,
+    ) -> tuple[dict, dict, list[dict]]:
+        """本人のToDo・Q&Aの件数と一覧を期限順で上限付き取得する。
+
+        ToDoは担当で未完了・期限がtodo_within_days日後まで、Q&Aは回答者で
+        回答待ちか質問者で確認待ち（Q-07）。閲覧権限のない案件は含めない。
+        ゲストにはToDoと社内限定のQ&Aを件数にも含めない。kindは一覧だけを絞る。
+        """
+        last_due = today + timedelta(days=todo_within_days)
+        todo_projects = self.permitted_projects(
+            user_id, ("project:read", "todo:read")
+        ).with_only_columns(Project.id)
+        qa_projects = self.permitted_projects(
+            user_id, ("project:read", "qa:read")
+        ).with_only_columns(Project.id)
+        todo_scope = (
+            Todo.project_id.in_(todo_projects),
+            Todo.deleted_at.is_(None),
+            Todo.assignee_id == user_id,
+            Todo.is_done.is_(False),
+            *((false(),) if guest else ()),
+        )
+        editable_projects = self.permitted_projects(
+            user_id, ("project:read", "todo:update")
+        ).with_only_columns(Project.id)
+        mine = or_(
+            (QaItem.answerer_id == user_id) & (QaItem.status == "awaiting_answer"),
+            (QaItem.asker_id == user_id) & (QaItem.status == "awaiting_confirmation"),
+        )
+        qa_scope = [
+            QaItem.project_id.in_(qa_projects),
+            QaItem.deleted_at.is_(None),
+            mine,
+        ]
+        if guest:
+            qa_scope.append(QaItem.visibility == "customer")
+        todo_counts = db.execute(
+            select(
+                func.count(Todo.id).label("todo_open"),
+                func.count(Todo.id).filter(Todo.due_date <= last_due).label("todo_due"),
+            ).where(*todo_scope)
+        ).one()
+        qa_counts = db.execute(
+            select(
+                func.count(QaItem.id)
+                .filter(
+                    QaItem.answerer_id == user_id,
+                    QaItem.status == "awaiting_answer",
+                )
+                .label("answer"),
+                func.count(QaItem.id)
+                .filter(
+                    QaItem.asker_id == user_id,
+                    QaItem.status == "awaiting_confirmation",
+                )
+                .label("confirm"),
+            ).where(*qa_scope)
+        ).one()
+        summary = dict(
+            todo_open=todo_counts.todo_open,
+            todo_due=todo_counts.todo_due,
+            qa_awaiting_answer=qa_counts.answer,
+            qa_awaiting_confirmation=qa_counts.confirm,
+        )
+        todos = select(
+            literal("todo").label("kind"),
+            Todo.id.label("id"),
+            Todo.project_id.label("project_id"),
+            null().label("code"),
+            Todo.title.label("title"),
+            literal("open").label("status"),
+            Todo.due_date.label("due_date"),
+            cast(null(), String).label("waiting_user_name"),
+            Todo.version.label("version"),
+            Todo.project_id.in_(editable_projects).label("can_update"),
+        ).where(*todo_scope, Todo.due_date <= last_due)
+        waiting_user = (
+            select(User.name)
+            .where(
+                User.id
+                == case(
+                    (QaItem.status == "awaiting_answer", QaItem.asker_id),
+                    else_=QaItem.answerer_id,
+                )
+            )
+            .scalar_subquery()
+        )
+        qa = select(
+            literal("qa").label("kind"),
+            QaItem.id.label("id"),
+            QaItem.project_id.label("project_id"),
+            QaItem.qa_code.label("code"),
+            QaItem.title.label("title"),
+            QaItem.status.label("status"),
+            QaItem.due_date.label("due_date"),
+            waiting_user.label("waiting_user_name"),
+            cast(null(), Integer).label("version"),
+            false().label("can_update"),
+        ).where(*qa_scope)
+        work = union_all(todos, qa).subquery()
+        buckets = due_buckets(db, work, work.c.due_date, today)
+        rows = (
+            db.execute(
+                select(
+                    work,
+                    Project.name.label("project_name"),
+                    Project.project_code,
+                )
+                .join(Project, Project.id == work.c.project_id)
+                .where(*((work.c.kind == kind,) if kind else ()))
+                .order_by(
+                    work.c.due_date.asc().nulls_last(), work.c.kind.desc(), work.c.id
+                )
+                .limit(limit)
+            )
+            .mappings()
+            .all()
+        )
+        items = [
+            dict(
+                row,
+                is_overdue=row["due_date"] is not None and row["due_date"] < today,
+            )
+            for row in rows
+        ]
+        return summary, due_counts(buckets, today), items
