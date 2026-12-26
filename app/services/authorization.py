@@ -5,7 +5,12 @@ from sqlalchemy.orm import Session
 from app.db.read_cache import cached_read
 from app.models.user import User
 from app.repositories.rbac import RbacRepository
-from app.services.review_account import REVIEW_PERMISSIONS, ReviewAccountService
+from app.services.review_account import (
+    REVIEW_PERMISSIONS,
+    REVIEW_WORK_PERMISSIONS,
+    ReviewAccountService,
+    in_review_work_sample,
+)
 
 
 class AuthorizationService:
@@ -87,7 +92,14 @@ class AuthorizationService:
         tenant_id = db.info.get("tenant_id")
         review = ReviewAccountService().grant(db, user)
         if review is not None and (
-            tenant_id != review.tenant_id or permission_code not in REVIEW_PERMISSIONS
+            tenant_id != review.tenant_id
+            or (
+                permission_code not in REVIEW_PERMISSIONS
+                and not (
+                    permission_code in REVIEW_WORK_PERMISSIONS
+                    and in_review_work_sample(user, project_id)
+                )
+            )
         ):
             return False
         if tenant_id is None:

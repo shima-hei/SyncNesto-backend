@@ -58,6 +58,7 @@ from app.services.requirement_document import RequirementDocumentService
 from app.services.requirement_item import RequirementService
 from app.services.requirement_section import RequirementSectionService
 from app.services.requirement_target_comment import RequirementTargetCommentService
+from app.services.review_account import review_work_scope
 from app.services.task import TaskService
 from app.services.task_dependency import TaskDependencyService
 from app.services.task_milestone import TaskMilestoneService
@@ -167,10 +168,14 @@ class McpOperationsService:
             if not permissions:
                 return True
             if permissions not in allowed:
-                allowed[permissions] = any(
-                    self.allowed(db, connection, user, project_id, permissions)
-                    for project_id in connection.project_ids
-                )
+                allowed[permissions] = False
+                for project_id in connection.project_ids:
+                    with review_work_scope(
+                        db, connection, user, project_id, permissions
+                    ):
+                        if self.allowed(db, connection, user, project_id, permissions):
+                            allowed[permissions] = True
+                            break
             return allowed[permissions]
 
         return [
@@ -243,6 +248,19 @@ class McpOperationsService:
             )
         except ValidationError as exc:
             raise McpInvalidInputError.from_validation(exc) from exc
+        with review_work_scope(db, connection, user, data.project_id, tool.permissions):
+            return self._run_authorized(db, connection, user, operation, tool, data)
+
+    def _run_authorized(
+        self,
+        db: Session,
+        connection: McpConnection,
+        user: User,
+        operation: s.McpOperation,
+        tool: McpTool,
+        data: s.WriteInput,
+    ) -> dict:
+        """審査サンプルでも同意・案件権限・更新ロックを通常と同じ順で確認する。"""
         project_id = data.project_id
         if not self.allowed(db, connection, user, project_id, tool.permissions):
             raise ForbiddenError()

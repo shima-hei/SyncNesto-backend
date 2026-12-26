@@ -32,6 +32,7 @@ from app.services.audit_log import AuditLogService
 from app.services.authorization import AuthorizationService
 from app.services.conflict import raise_if_version_conflict
 from app.services.qa import QaPresenter, QaService, is_guest
+from app.services.review_account import in_review_work_sample
 
 
 @dataclass(frozen=True)
@@ -310,12 +311,15 @@ class TodoService:
     def _is_member(
         self, db: Session, project_id: int, user_id: int, permission: str
     ) -> bool:
-        return (
+        member = (
             CommentMentionRepository()
             .eligible_users(db, project_id, permission)
-            .filter(User.id == user_id, User.user_type == UserType.INTERNAL)
+            .filter(User.id == user_id)
             .first()
-            is not None
+        )
+        return member is not None and (
+            member.user_type == UserType.INTERNAL
+            or in_review_work_sample(member, project_id)
         )
 
     def _validate_link(
