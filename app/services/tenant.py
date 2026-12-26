@@ -2,7 +2,7 @@
 
 import secrets
 from datetime import UTC, datetime
-from typing import cast
+from typing import Literal, cast
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -34,6 +34,7 @@ from app.schemas.tenant import (
     TenantUserCreate,
     TenantUserCreated,
 )
+from app.services.account_action import AccountActionService
 from app.services.audit_log import AuditLogService
 from app.services.onboarding import mark_initial_password
 
@@ -45,6 +46,7 @@ class TenantService:
         """既存のRepository・監査ヘルパーを利用する。"""
         self.repository = TenantRepository()
         self.audit = AuditLogService()
+        self.account_actions = AccountActionService()
 
     def choices(self, db: Session, user_id: int) -> list[TenantChoice]:
         """本人が選択できる組織を返す。"""
@@ -272,10 +274,14 @@ class TenantService:
     def create_user(
         self, db: Session, tenant_id: int, data: TenantUserCreate, actor: int
     ) -> TenantUserCreated:
-        """新規Identityと所属を一度に作り、初期パスワードを一度だけ返す。"""
+        """新規Identityと所属を一度に作り、本人のメールへ設定リンクを送る。
+
+        Identityは全組織で共通のため、作成者にはパスワードを渡さない。
+        メールを受け取れる本人だけがログインできる状態にする。
+        送信に失敗しても登録は残し、組織管理の再設定メールで送り直せる。
+        """
         self.repository.lock(db, tenant_id)
         role = self._role(db, data.role_key)
-        password = secrets.token_urlsafe(24)
         user = User(
             email=(
                 f"member-{secrets.token_hex(8)}-{db.info['demo_id'].hex}@demo.syncnesto.example.com"
@@ -283,7 +289,8 @@ class TenantService:
                 else str(data.email)
             ),
             name=data.display_name,
-            hashed_password=get_password_hash(password),
+            # 誰にも知らせない使い捨ての値。本人がリンクから設定するまで使えない。
+            hashed_password=get_password_hash(secrets.token_urlsafe(32)),
             created_by=actor,
         )
         mark_initial_password(user)
@@ -305,8 +312,11 @@ class TenantService:
         except IntegrityError as exc:
             db.rollback()
             raise DuplicateResourceError() from exc
-        result = TenantUserCreated(
-            member=self._read_member(db, member), initial_password=password
-        )
+        member_read = self._read_member(db, member)
         self._audit(db, actor, "tenant.user_created", user.id)
-        return result
+        delivery: Literal["sent", "failed", "skipped"] = "skipped"
+        if not db.info.get("demo_id"):
+            delivery = self.account_actions.send_account_setup(
+                db, user_id=member_read.user_id, actor_id=actor, tenant_id=tenant_id
+            )
+        return TenantUserCreated(member=member_read, email_delivery=delivery)

@@ -20,6 +20,7 @@ from app.models.rbac import Role
 from app.models.request_limit import RequestLimit
 from app.models.session import UserSession
 from app.models.tenant import Tenant, TenantMember
+from app.models.user import User
 from app.services.account_action import AccountActionService
 from app.services.email import EmailService, OutgoingEmail
 from tests.fakes.storage import FakeStorageService
@@ -62,6 +63,7 @@ def mail(monkeypatch):
     service = AccountActionService(email_service=fake)
     monkeypatch.setattr(account_actions, "service", service)
     monkeypatch.setattr(tenants, "account_action_service", service)
+    monkeypatch.setattr(tenants.service, "account_actions", service)
     monkeypatch.setattr(auth, "storage_service", FakeStorageService())
     monkeypatch.setattr(settings, "frontend_public_url", "http://localhost:3000")
     monkeypatch.setattr(settings, "account_action_expire_seconds", 1800)
@@ -819,3 +821,93 @@ def test_concurrent_reset_confirmation_consumes_link_once(
     db.expire_all()
     assert verify_password(successful_password, user.hashed_password)
     assert _action(db, token).consumed_at is not None
+
+
+def _register_member(client, email: str):
+    """組織管理者として、未登録のアドレスを新しいユーザーに登録する。"""
+    return client.post(
+        "/tenants/current/users", json={"email": email, "display_name": "New member"}
+    )
+
+
+def test_registered_member_is_set_up_only_by_the_mailbox_owner(
+    client, db, organization_users, mail
+):
+    """作成者へ認証情報を返さず、メールを受け取った本人だけが利用を開始できる。"""
+    authorize_as(client, organization_users[0]["admin"])
+    email = "setup-member@example.com"
+
+    response = _register_member(client, email)
+
+    assert response.status_code == 201, response.text
+    assert set(response.json()) == {"member", "email_delivery"}
+    assert response.json()["email_delivery"] == "sent"
+    assert [message.to for message in mail.messages] == [email]
+    message = mail.messages[0]
+    assert "初回設定" in message.subject
+    assert "有効期限は7日です" in message.text
+    token = _token(message)
+    assert token not in response.text
+    remaining = _action(db, token).expires_at - datetime.now(UTC)
+    assert timedelta(days=6) < remaining <= timedelta(days=7)
+    created = db.query(User).filter(User.email == email).one()
+    assert created.password_change_required
+    audit = db.query(AuditLog).filter(AuditLog.target_user_id == created.id).all()
+    assert {row.event_type for row in audit} == {
+        "tenant.user_created",
+        "account.setup.requested",
+    }
+    assert token not in json.dumps([row.extra_metadata for row in audit])
+
+    client.cookies.clear()
+    confirmed = client.post(
+        "/auth/password-reset/confirm",
+        json={"token": token, "password": NEW_PASSWORD},
+    )
+    assert confirmed.status_code == 200
+    db.expire_all()
+    assert not created.password_change_required
+    login = client.post("/auth/login", json={"email": email, "password": NEW_PASSWORD})
+    assert login.status_code == 200
+
+
+def test_failed_setup_mail_keeps_member_and_can_be_sent_again(
+    client, db, organization_users, mail
+):
+    """配信失敗でも登録を残し、管理者は再設定メールで案内し直せる。"""
+    authorize_as(client, organization_users[0]["admin"])
+    mail.fail_send = True
+
+    response = _register_member(client, "retry-member@example.com")
+
+    assert response.status_code == 201, response.text
+    assert response.json()["email_delivery"] == "failed"
+    user_id = response.json()["member"]["user_id"]
+    assert db.query(AccountAction).filter(AccountAction.user_id == user_id).count() == 0
+    assert (
+        db.query(AuditLog)
+        .filter(
+            AuditLog.target_user_id == user_id,
+            AuditLog.event_type == "account.setup.send_failed",
+        )
+        .count()
+        == 1
+    )
+    mail.fail_send = False
+    resent = client.post(f"/tenants/current/members/{user_id}/password-reset")
+    assert resent.status_code == 202
+    assert [message.to for message in mail.messages] == ["retry-member@example.com"]
+
+
+def test_member_registration_is_rate_limited_before_creating_identity(
+    client, db, organization_users, mail
+):
+    """登録でもメールを送るため、送信上限を超えた要求ではIdentityを作らない。"""
+    authorize_as(client, organization_users[0]["admin"])
+    codes = [
+        _register_member(client, f"limit-{index}@example.com").status_code
+        for index in range(6)
+    ]
+    assert codes == [201] * 5 + [429]
+    assert db.query(User).filter(User.email == "limit-5@example.com").count() == 0
+    assert len(mail.messages) == 5

@@ -111,7 +111,10 @@ class TenantUserCreate(BaseModel):
 
 
 class TenantUserCreated(BaseModel):
-    """登録直後だけ表示する初期パスワード。再表示しない。"""
+    """登録結果と、本人宛て設定メールの送信結果。認証情報は管理者へ返さない。
+
+    skippedは、メールを送らない体験デモでの登録を表す。
+    """
 
     member: TenantMemberRead
-    initial_password: str
+    email_delivery: Literal["sent", "failed", "skipped"]

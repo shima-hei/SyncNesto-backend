@@ -170,7 +170,12 @@ def create_user(
     user: User = Depends(require_tenant_admin),
     db: Session = Depends(get_db),
 ):
-    """組織内の新規ユーザーを登録する。"""
+    """組織内の新規ユーザーを登録し、本人へ初回設定リンクを送る。"""
+    if not db.info.get("demo_id"):
+        consume_email_request_budget(
+            f"tenant-user:{tenant.id}:{data.email}",
+            client_ip_context.get() or "unknown",
+        )
     return service.create_user(db, tenant.id, data, user.id)
 
 
