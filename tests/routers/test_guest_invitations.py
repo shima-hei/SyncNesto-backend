@@ -814,3 +814,48 @@ def test_expired_confirmation_does_not_allow_registration(
         ).status_code
         == 404
     )
+
+
+def test_revoked_guest_cannot_return_with_remaining_invitation(
+    client, db, context, create_test_user, invitation_settings
+):
+    """参加の失効は、参加中に届いていた別の招待も取り消す。"""
+    person = guest(db, create_test_user)
+    admin = db.get(User, client.get("/auth/me").json()["id"])
+    first, first_token, _ = create(client, context, invitation_settings)
+    inspect(client, first, first_token)
+    authorize_recipient(client, person)
+    accept = f"/guest-invitations/{first['id']}/accept"
+    assert client.post(accept, json=command(first), headers=ORIGIN).status_code == 200
+
+    client.cookies.clear()
+    authorize_as(client, admin)
+    second, second_token, _ = create(client, context, invitation_settings)
+    inspect(client, second, second_token)
+    part = db.scalar(
+        select(ProjectGuestParticipation).where(
+            ProjectGuestParticipation.user_id == person.id
+        )
+    )
+    url = f"/projects/{context['project'].id}/guest-participations/{part.id}/revoke"
+    body = {"version": part.version, "request_id": str(uuid4()), "reason": "担当終了"}
+    revoked = client.post(url, json=body)
+    assert revoked.status_code == 200, revoked.text
+    assert client.post(url, json=body).json() == revoked.json()
+
+    authorize_recipient(client, person)
+    accept = f"/guest-invitations/{second['id']}/accept"
+    assert client.post(accept, json=command(second), headers=ORIGIN).status_code == 409
+    row = db.execute(
+        select(ProjectGuestInvitation.__table__).where(
+            ProjectGuestInvitation.id == second["id"]
+        )
+    ).one()
+    assert (row.status, row.version) == ("revoked", second["version"] + 1)
+    event = db.scalar(
+        select(ProjectGuestInvitationEvent).where(
+            ProjectGuestInvitationEvent.invitation_id == row.id,
+            ProjectGuestInvitationEvent.kind == "revoked",
+        )
+    )
+    assert (event.actor_id, event.reason) == (admin.id, "担当終了")

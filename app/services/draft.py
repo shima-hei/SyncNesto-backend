@@ -96,6 +96,12 @@ class DraftService:
             return self.repository.create(
                 db, draft=self._new_draft(db, current_user, scope_key, draft_in)
             )
+        # 競合の応答は保存済みの内容を含むため、取得と同じ権限を求める。
+        self._ensure_project_readable(
+            db,
+            current_user=current_user,
+            project_id=draft.project_id,
+        )
         if draft_in.version is not None and draft.version != draft_in.version:
             raise VersionConflictError(current=self._build_current(draft))
         self._apply(draft, draft_in)

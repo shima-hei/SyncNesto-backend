@@ -448,6 +448,27 @@ class GuestInvitationService:
                 reason=data.reason.strip(),
             )
 
+    def revoke_pending(self, db, actor, project_id, user_id, data):
+        """参加の失効と同じtransactionで、本人宛てに残る招待も取り消す。"""
+        row = self.repository.pending_for(db, project_id, user_id)
+        if row is None:
+            return
+        self.repository.update(
+            db,
+            self.repository.invitations,
+            row["id"],
+            status="revoked",
+            version=row["version"] + 1,
+        )
+        self.record(
+            db,
+            self.require_row(db, row["id"]),
+            "revoked",
+            actor,
+            data,
+            reason=data.reason.strip(),
+        )
+
     @staticmethod
     def project(db, project_id):
         """全Identityへの情報公開に流用しない最小の招待元表示。"""

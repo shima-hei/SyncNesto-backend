@@ -36,6 +36,7 @@ from app.services.artifact_publication_projection import NAMESPACE
 from app.services.artifact_release import SOURCE_PERMISSIONS
 from app.services.artifact_release_snapshot import digest
 from app.services.audit_log import AuditLogService
+from app.services.guest_invitation import GuestInvitationService
 from app.services.publication_access_context import (
     PublicationAccessContext,
     retry_publication_operation,
@@ -60,6 +61,7 @@ class ArtifactPublicationAccessService:
         self.context = PublicationAccessContext()
         self.repository = PublicationAccessRepository()
         self.preview = ArtifactPublicationService()
+        self.invitations = GuestInvitationService()
 
     def _publication(self, db, actor, project_id, identity, *, body=True):
         """本文のない停止操作と、全source readが必要な取得を区別する。"""
@@ -590,6 +592,7 @@ class ArtifactPublicationAccessService:
                 data.reason,
                 db.scalar(select(func.clock_timestamp())),
             )
+            self.invitations.revoke_pending(db, actor, project_id, row["user_id"], data)
             return self._record(
                 db,
                 actor,

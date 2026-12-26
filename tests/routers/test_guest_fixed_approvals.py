@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.models.artifact_publication import ArtifactPublicationNode
+from app.models.audit_log import AuditLog
 from app.models.fixed_approval import FixedApprovalEvent, FixedApprovalRequest
 from app.models.guest_fixed_approval import FixedApprovalGuestBinding
 from app.models.session import UserSession
@@ -326,6 +327,11 @@ def test_guest_judgment_uses_existing_canonical_request(
     assert db.get(FixedApprovalRequest, UUID(row["id"])).status == expected
     assert db.scalar(select(func.count()).select_from(FixedApprovalGuestBinding)) == 1
     assert db.scalar(select(func.count()).select_from(FixedApprovalEvent)) == 2
+    # 組織に所属しないゲストの判断も、案件を持つ組織の監査ログに残す。
+    audit = db.scalar(
+        select(AuditLog).where(AuditLog.event_type == f"fixed_approval.{expected}")
+    )
+    assert audit.tenant_id == ctx["project"].tenant_id
 
 
 def test_other_recipient_and_global_mfa_false_do_not_grant_judgment(

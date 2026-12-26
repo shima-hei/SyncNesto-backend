@@ -517,3 +517,13 @@ def test_guest_type_member_does_not_receive_guest_answerers(
     url = f"/projects/{project.id}/qa-guest-answerers"
     assert len(ok(as_("member").get(url))["items"]) == 1
     assert ok(as_("guest_member").get(url))["items"] == []
+
+
+def test_guest_question_is_recorded_in_organization_audit_log(guest_qa, db):
+    """組織に所属しないゲストの起票も、案件を持つ組織の監査ログに残す。"""
+    project, users, parts, as_ = guest_qa
+    ok(as_("guest").post(shared(parts["guest"]), json={"title": "質問"}), 201)
+    tenants = db.scalars(
+        select(AuditLog.tenant_id).where(AuditLog.actor_user_id == users["guest"].id)
+    ).all()
+    assert tenants and set(tenants) == {project.tenant_id}

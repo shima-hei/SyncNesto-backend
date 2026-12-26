@@ -228,13 +228,19 @@ def _wbs(tasks: list[GanttWorkbookTask]) -> list[tuple[str, GanttWorkbookTask]]:
         parent = task.parent_task_id if task.parent_task_id in ids else None
         by_parent.setdefault(parent, []).append(task)
 
-    def visit(parent: int | None, prefix: str):
-        for index, task in enumerate(by_parent.get(parent, []), 1):
-            number = f"{prefix}{index}"
-            yield number, task
-            yield from visit(task.id, number + ".")
+    def numbered(parent: int | None, prefix: str):
+        # 後ろから積み、取り出すときに並び順へ戻す。
+        rows = enumerate(by_parent.get(parent, []), 1)
+        return [(f"{prefix}{index}", task) for index, task in rows][::-1]
 
-    return list(visit(None, ""))
+    # 親子の深さに上限がないため、再帰を使わない。
+    result: list[tuple[str, GanttWorkbookTask]] = []
+    stack = numbered(None, "")
+    while stack:
+        number, task = stack.pop()
+        result.append((number, task))
+        stack.extend(numbered(task.id, number + "."))
+    return result
 
 
 def generate_gantt_workbook(
