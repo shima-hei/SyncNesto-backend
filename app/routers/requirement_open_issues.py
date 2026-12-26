@@ -22,6 +22,7 @@ from app.schemas.requirement import (
     RequirementOpenIssueUpdate,
     RequirementRead,
 )
+from app.services.authorization import AuthorizationService
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["requirements"])
 
@@ -236,6 +237,12 @@ def promote_open_issue_to_requirement(
         issue_id=issue_id,
         promote_in=promote_in,
         actor_id=current_user.id,
+        can_approve=AuthorizationService().has_project_permission(
+            db,
+            user=current_user,
+            project_id=project_id,
+            permission_code="requirement:approve",
+        ),
     )
     return build_requirement_response(
         requirement,

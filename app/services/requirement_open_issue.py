@@ -40,6 +40,7 @@ from app.services.requirement_change_log import (
     RequirementChangeLogService,
     RequirementChangeLogTargetType,
 )
+from app.services.requirement_item import ensure_requirement_approval_allowed
 
 AUTO_OPEN_ISSUE_CODE_PREFIX = "ISSUE"
 AUTO_OPEN_ISSUE_CODE_RETRY_LIMIT = 5
@@ -368,6 +369,7 @@ class RequirementOpenIssueService:
         issue_id: int,
         promote_in: RequirementOpenIssuePromoteCreate,
         actor_id: int | None = None,
+        can_approve: bool = False,
     ) -> Requirement:
         """未決事項を要件へ昇格する。"""
         issue = self.get_open_issue(db, project_id=project_id, issue_id=issue_id)
@@ -404,6 +406,7 @@ class RequirementOpenIssueService:
                 source=promote_in.source or issue.issue_code,
                 owner_id=promote_in.owner_id or issue.assignee_id,
             )
+            ensure_requirement_approval_allowed(requirement_in, can_approve=can_approve)
             try:
                 requirement = self.requirement_repository.create(
                     db,

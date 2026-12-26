@@ -11,7 +11,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.core.exceptions import EmailUnavailableError
+from app.core.exceptions import (
+    AccountActionRateLimitedError,
+    EmailUnavailableError,
+)
 from app.core.security import get_password_hash, verify_password
 from app.models.account_action import AccountAction
 from app.models.audit_log import AuditLog
@@ -22,6 +25,7 @@ from app.models.session import UserSession
 from app.models.tenant import Tenant, TenantMember
 from app.services.account_action import AccountActionService
 from app.services.email import EmailService, OutgoingEmail
+from app.services.request_limit import consume_email_request_budget
 from tests.fakes.storage import FakeStorageService
 from tests.helpers.auth import authorize_as, create_session_token
 
@@ -765,6 +769,26 @@ def test_email_requests_are_limited_per_ip_across_distinct_addresses(client, mai
     assert [response.status_code for response in responses] == [202] * 5 + [429]
     assert responses[-1].json()["code"] == "RATE_LIMITED"
     assert not mail.messages
+
+
+def test_one_ip_cannot_exhaust_another_persons_email_budget(request_limit_clock):
+    """1つのIPから申請を繰り返しても、別のIPの本人の申請を止めない。"""
+    address = "budget-owner@example.com"
+    for _ in range(2):
+        consume_email_request_budget(address, "192.0.2.1")
+    for _ in range(10):
+        with pytest.raises(AccountActionRateLimitedError):
+            consume_email_request_budget(address, "192.0.2.1")
+    consume_email_request_budget(address, "192.0.2.2")
+
+
+def test_email_budget_per_address_is_shared_across_ips(request_limit_clock):
+    """IPを替えても、同じ宛先への申請は合計5回/分で止める。"""
+    address = "budget-shared@example.com"
+    for index in range(5):
+        consume_email_request_budget(address, f"192.0.2.{index}")
+    with pytest.raises(AccountActionRateLimitedError):
+        consume_email_request_budget(address, "192.0.2.100")
 
 
 def test_authenticated_account_updates_still_require_csrf(

@@ -17,6 +17,7 @@ from app.schemas.task import (
     TaskCommentStateUpdate,
     TaskCommentUpdate,
 )
+from app.services.authorization import AuthorizationService
 from app.services.storage import StorageService
 
 router = APIRouter(tags=["tasks"])
@@ -120,6 +121,12 @@ def delete_task_comment(
         db,
         comment_id=comment_id,
         actor_id=current_user.id,
+        can_moderate=AuthorizationService().has_project_permission(
+            db,
+            user=current_user,
+            project_id=task.project_id,
+            permission_code="project:update",
+        ),
     )
 
 

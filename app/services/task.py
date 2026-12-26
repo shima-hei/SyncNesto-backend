@@ -600,6 +600,9 @@ class TaskService:
             requested_version=task_in.version,
             current=lambda: self._build_task_conflict_current(db, task),
         )
+        # JSONB列はnullもNOT NULLを通り、案件のタスク一覧を読めなくする。
+        if "tags" in task_in.model_fields_set and task_in.tags is None:
+            raise BadRequestError(error_messages.TASK_TAGS_REQUIRED)
         if planning_only:
             self.validate_task_planning_change(db, task, task_in)
         else:

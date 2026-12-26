@@ -4,7 +4,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import BadRequestError, DuplicateResourceError, NotFoundError
+from app.core.exceptions import (
+    BadRequestError,
+    DuplicateResourceError,
+    ForbiddenError,
+    NotFoundError,
+)
 from app.models.notification import NotificationTargetType
 from app.models.requirement import (
     Requirement,
@@ -82,6 +87,47 @@ REQUIREMENT_CONFLICT_CURRENT_FIELDS = (
 )
 
 
+def ensure_requirement_approval_allowed(
+    requirement_in: RequirementCreate | RequirementUpdate,
+    *,
+    can_approve: bool,
+    current: Requirement | None = None,
+) -> None:
+    """承認権限のない利用者が、要件を新しく承認済みにすることを拒否する。
+
+    画面は変更のない項目も送り返すため、保存済みの値と同じ入力と、
+    承認の取り下げ（空にする、承認済み以外へ戻す）は拒否しない。
+    """
+    if can_approve:
+        return
+    fields = requirement_in.model_fields_set
+    if (
+        (
+            "status" in fields
+            and requirement_in.status == "approved"
+            and (current is None or current.status != "approved")
+        )
+        or (
+            "approved_by" in fields
+            and requirement_in.approved_by is not None
+            and (current is None or current.approved_by != requirement_in.approved_by)
+        )
+        or (
+            "approved_at" in fields
+            and requirement_in.approved_at is not None
+            and (current is None or current.approved_at is None)
+        )
+    ):
+        raise ForbiddenError(error_messages.REQUIREMENT_ITEM_APPROVAL_FORBIDDEN)
+    if (
+        isinstance(requirement_in, RequirementUpdate)
+        and current is not None
+        and requirement_in.approved_at is not None
+    ):
+        # 画面は秒を落とした日時を送り返すため、差は拒否せず保存済みの日時を保つ。
+        requirement_in.approved_at = current.approved_at
+
+
 class RequirementService:
     """要件に関するビジネスロジックを提供する。"""
 
@@ -119,6 +165,7 @@ class RequirementService:
         project_id: int,
         requirement_in: RequirementCreate,
         actor_id: int | None = None,
+        can_approve: bool = False,
     ) -> Requirement:
         """要件を作成する。
 
@@ -127,6 +174,7 @@ class RequirementService:
             project_id: 要件を作成するプロジェクトID。
             requirement_in: 要件の作成入力値。
             actor_id: 操作ユーザーID。
+            can_approve: 要件を承認する権限があるか。
 
         Returns:
             作成された要件。
@@ -140,6 +188,7 @@ class RequirementService:
             project_id=project_id,
             document_id=requirement_in.document_id,
         )
+        ensure_requirement_approval_allowed(requirement_in, can_approve=can_approve)
         if requirement_in.section_id is not None:
             self._get_section_in_document(
                 db,
@@ -357,6 +406,7 @@ class RequirementService:
         requirement_id: int,
         requirement_in: RequirementUpdate,
         actor_id: int | None = None,
+        can_approve: bool = False,
     ) -> Requirement:
         """要件を更新し、改訂履歴を作成する。
 
@@ -366,6 +416,7 @@ class RequirementService:
             requirement_id: 更新対象の要件ID。
             requirement_in: 要件の更新入力値。
             actor_id: 操作ユーザーID。
+            can_approve: 要件を承認する権限があるか。
 
         Returns:
             更新された要件。
@@ -388,6 +439,9 @@ class RequirementService:
                 requirement,
                 REQUIREMENT_CONFLICT_CURRENT_FIELDS,
             ),
+        )
+        ensure_requirement_approval_allowed(
+            requirement_in, can_approve=can_approve, current=requirement
         )
 
         if (
