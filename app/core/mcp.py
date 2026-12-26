@@ -9,15 +9,22 @@ from app.core.config import settings
 from app.core.exceptions import AppError, NotFoundError
 
 CLIENT_ID = "syncnesto-codex-local"
+CLAUDE_CODE_CLIENT_ID = "syncnesto-claude-code"
 PLUGIN_CLIENT_ID = "syncnesto-openai-plugin"
-CLIENT_IDS = frozenset({CLIENT_ID, PLUGIN_CLIENT_ID})
+# client IDは接続元の識別（callback・同意画面・失効・監査）に使い、操作範囲は分けない。
+CLIENT_IDS = frozenset({CLIENT_ID, CLAUDE_CODE_CLIENT_ID, PLUGIN_CLIENT_ID})
+CLIENT_NAMES = {
+    CLIENT_ID: "Codex",
+    CLAUDE_CODE_CLIENT_ID: "Claude Code",
+    PLUGIN_CLIENT_ID: "ChatGPT",
+}
 SCOPES = ["mcp:work"]
 MCP_PATH = "/mcp"
 MCP_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 
 def valid_redirect_uri(client_id: str, value: str) -> bool:
-    """既存clientはloopback、pluginは登録済みOpenAI callbackも許可する。"""
+    """loopbackを許可し、Claude Codeのlocalhostとpluginの登録済みcallbackを足す。"""
     if (
         client_id not in CLIENT_IDS
         or len(value) > 500
@@ -34,7 +41,10 @@ def valid_redirect_uri(client_id: str, value: str) -> bool:
         return False
     if (
         uri.scheme == "http"
-        and uri.hostname == "127.0.0.1"
+        and (
+            uri.hostname == "127.0.0.1"
+            or (client_id == CLAUDE_CODE_CLIENT_ID and uri.hostname == "localhost")
+        )
         and port is not None
         and 1 <= port <= 65535
         and re.fullmatch(r"/callback(?:/[A-Za-z0-9_-]{1,100})?", uri.path)

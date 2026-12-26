@@ -1,5 +1,7 @@
 """アプリケーション独自例外を定義するモジュール。"""
 
+from pydantic import ValidationError
+
 from app.core import error_messages
 
 
@@ -24,6 +26,42 @@ class BadRequestError(AppError):
 
     message = error_messages.BAD_REQUEST
     code = "BAD_REQUEST"
+
+
+class McpInvalidInputError(BadRequestError):
+    """MCPの引数の誤りを、入力値を含まない項目の位置と理由で返す。"""
+
+    message = error_messages.MCP_INVALID_INPUT
+    code = "MCP_INVALID_INPUT"
+
+    max_details = 5
+    max_detail_text = 300
+
+    def __init__(self, details: list[str]) -> None:
+        """AIが引数を直せるよう、schemaから得た位置と理由だけを保持する。"""
+        super().__init__()
+        self.details = details
+
+    @classmethod
+    def from_validation(
+        cls, exc: ValidationError, prefix: str = ""
+    ) -> "McpInvalidInputError":
+        """入力値・内部の文脈を除き、引数の位置と理由だけを先頭から取り出す。"""
+        details = []
+        for error in exc.errors(
+            include_url=False, include_input=False, include_context=False
+        )[: cls.max_details]:
+            location = prefix + "".join(
+                f"[{part}]" if isinstance(part, int) else f".{part}"
+                for part in error["loc"]
+            )
+            reason = error["msg"].removeprefix("Value error, ")
+            details.append(
+                f"{location.removeprefix('.') or '入力全体'}: {reason}"[
+                    : cls.max_detail_text
+                ]
+            )
+        return cls(details)
 
 
 class SharedFileUnavailableError(AppError):

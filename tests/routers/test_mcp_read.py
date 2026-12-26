@@ -167,7 +167,7 @@ def read_setup(development, context, db, monkeypatch):
 
 @pytest.mark.no_db
 def test_read_catalog_is_opt_in_with_schemas_and_original_contract(monkeypatch):
-    """新flagとclient境界を守り、旧28件の定義を変えない。"""
+    """新flagで全登録clientへ同じ範囲を開き、旧28件の定義を変えない。"""
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     monkeypatch.setenv("PROJECT_OBJECTIVES_ENABLED", "true")
     service = McpOperationsService()
@@ -184,8 +184,8 @@ def test_read_catalog_is_opt_in_with_schemas_and_original_contract(monkeypatch):
         review = service.catalog(
             db, McpConnection(project_ids=[1], client_id=PLUGIN_CLIENT_ID), User()
         )
-    assert len(old) == 36 and len(new) == 39 and len(review) == 28
-    assert old[:28] == new[:28] == review
+    assert len(old) == 36 and len(new) == 39
+    assert old[:28] == new[:28] and review == new
     for tool in new:
         Tool.model_validate(tool)
         if tool["name"] in READ_CONTEXT_TOOLS:

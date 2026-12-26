@@ -15,10 +15,11 @@ from app.core.exceptions import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
+    McpInvalidInputError,
     NotFoundError,
     VersionConflictError,
 )
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLIENT_IDS
 from app.core.schema_cache import model_json_schema
 from app.db.read_cache import read_cache
 from app.models.mcp import McpConnection
@@ -37,8 +38,8 @@ from app.schemas.test_design import TestDesignUpdate
 from app.services.audit_log import AuditLogService
 from app.services.mcp_auth import McpAuthService
 from app.services.mcp_catalog import (
+    DESIGN_READ_TOOLS,
     DESIGN_TOOLS,
-    PLUGIN_DESIGN_READ_TOOLS,
     TOOLS,
     McpTool,
 )
@@ -132,15 +133,14 @@ class McpOperationsService:
 
     @staticmethod
     def tools(connection: McpConnection) -> dict[str, McpTool]:
-        """クライアントごとに明示された範囲の設計操作を選択する。"""
+        """登録済みclientはflagだけで決まる同じ範囲を共有し、未知clientは開かない。"""
+        if connection.client_id not in CLIENT_IDS:
+            return TOOLS
         design = {}
-        if connection.client_id == CLIENT_ID and settings.mcp_design_tools_enabled:
+        if settings.mcp_design_tools_enabled:
             design = DESIGN_TOOLS
-        if (
-            connection.client_id == PLUGIN_CLIENT_ID
-            and settings.mcp_plugin_design_read_tools_enabled
-        ):
-            design = PLUGIN_DESIGN_READ_TOOLS
+        elif settings.mcp_plugin_design_read_tools_enabled:
+            design = DESIGN_READ_TOOLS
         return {**TOOLS, **development_tools(connection), **design}
 
     def catalog(self, db: Session, connection: McpConnection, user: User) -> list[dict]:
@@ -177,7 +177,8 @@ class McpOperationsService:
                 ),
                 "annotations": {
                     "readOnlyHint": not tool.write,
-                    "destructiveHint": tool.write and not tool.preview,
+                    "destructiveHint": tool.write
+                    and not (tool.preview or tool.additive_only),
                     "idempotentHint": True,
                     "openWorldHint": False,
                 },
@@ -224,7 +225,7 @@ class McpOperationsService:
         try:
             data = cast(s.WriteInput, tool.schema.model_validate(operation.arguments))
         except ValidationError as exc:
-            raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+            raise McpInvalidInputError.from_validation(exc) from exc
         project_id = data.project_id
         if not self.allowed(db, connection, user, project_id, tool.permissions):
             raise ForbiddenError()
@@ -505,28 +506,26 @@ class McpOperationsService:
                 ][:100]
             return result
         if name == "list_test_designs":
-            rows = self.designs.list_designs(db, data.project_id)
             start = (data.page - 1) * data.page_size
+            rows, total = self.designs.page_designs(
+                db, data.project_id, start, data.page_size
+            )
             return {
-                "items": [
-                    row.model_dump(mode="json")
-                    for row in rows[start : start + data.page_size]
-                ],
-                "total": len(rows),
+                "items": [row.model_dump(mode="json") for row in rows],
+                "total": total,
             }
         if name == "get_test_design":
             design = self.designs.get(db, data.project_id, data.design_id)
-            graph = self.designs.read(db, design).model_dump(
-                mode="json", include=set(TestDesignUpdate.model_fields)
-            )
             start = (data.page - 1) * data.page_size
-            rows = graph[data.component]
+            rows, total = self.designs.page_component(
+                db, design, data.component, start, data.page_size
+            )
             return {
                 **summary(design),
                 "description": design.description,
                 "component": data.component,
-                "items": rows[start : start + data.page_size],
-                "total": len(rows),
+                "items": rows,
+                "total": total,
             }
         if name == "list_tasks":
             rows, total = self.tasks.list_tasks(db, **data.model_dump())
@@ -712,7 +711,7 @@ class McpOperationsService:
             try:
                 updated = TestDesignUpdate.model_validate(graph)
             except ValidationError as exc:
-                raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+                raise McpInvalidInputError.from_validation(exc) from exc
             return summary(
                 self.designs.update(db, project_id, design.id, updated, actor_id)
             )
@@ -765,6 +764,12 @@ class McpOperationsService:
             )
         if name == "update_task":
             task = self.task(db, project_id, data.task_id)
+            if data.expected_task_code is not None:
+                db.refresh(task, with_for_update=True)
+                if task.project_id != project_id or task.deleted_at is not None:
+                    raise NotFoundError()
+                if task.task_code != data.expected_task_code:
+                    raise ConflictError(messages.MCP_TASK_CODE_MISMATCH)
             try:
                 updated = self.tasks.update_task(
                     db,
