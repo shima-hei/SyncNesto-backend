@@ -16,6 +16,7 @@ from app.core.exceptions import (
     DuplicateResourceError,
     ForbiddenError,
     NotFoundError,
+    QaGuestQuestionLimitError,
 )
 from app.models.notification import NotificationTargetType, NotificationType
 from app.models.project import Project
@@ -76,6 +77,11 @@ GUEST_VISIBLE_ACTIONS = {
     "reopened",
 }
 GUEST_VISIBLE_FIELDS = {"title", "question", "answer", "due_date", "answerer_id"}
+
+
+# ゲスト1人が案件に残せる、解決していない質問の件数と質問内容の合計文字数。
+GUEST_QUESTION_LIMIT = 100
+GUEST_QUESTION_CHARS_LIMIT = 300_000
 
 
 def is_guest(user: User) -> bool:
@@ -305,9 +311,13 @@ class QaService:
                 data.requirement_document_id,
                 data.blocks_approval,
             )
+        # 採番のロックを取ってから数え、同時の登録で上限を超えないようにする。
+        qa_code = self.repository.next_code(db, project_id)
+        if is_guest(user):
+            self._check_guest_questions(db, user, project_id, data.question)
         item = QaItem(
             project_id=project_id,
-            qa_code=self.repository.next_code(db, project_id),
+            qa_code=qa_code,
             title=data.title,
             question=data.question,
             visibility=visibility,
@@ -373,6 +383,9 @@ class QaService:
         """質問の項目は質問者、回答は確認待ちの回答者、公開範囲は管理者が変える。"""
         item = self.get_visible(db, user, project_id, qa_id, lock=True)
         self._check_version(db, user, item, data.version)
+        if is_guest(user) and set(REQUIREMENT_FIELDS) & data.model_fields_set:
+            # 値の比較より先に拒否し、応答の違いから社内の設定を推測させない。
+            raise ForbiddenError(error_messages.QA_REQUIREMENT_FORBIDDEN)
         changes = {
             field: getattr(data, field)
             for field in data.model_fields_set
@@ -404,6 +417,10 @@ class QaService:
             raise ConflictError(error_messages.QA_TRANSITION_INVALID)
         if "answer" in changes and not (changes["answer"] or "").strip():
             raise BadRequestError(error_messages.QA_TRANSITION_INVALID)
+        if is_guest(user) and "question" in changes:
+            self._check_guest_questions(
+                db, user, project_id, changes["question"] or "", exclude_id=item.id
+            )
         visibility = changes.get("visibility", item.visibility)
         answerer_id = changes.get("answerer_id", item.answerer_id)
         if {"visibility", "answerer_id"} & set(changes):
@@ -442,6 +459,10 @@ class QaService:
                 new_value=_json(value),
             )
             setattr(item, field, value)
+        if "answer" in changes:
+            # 書き換えた内容が、元の回答者の発言として残らないようにする。
+            item.answered_by = user.id
+            item.answered_at = now()
         item.version += 1
         item.updated_by = user.id
         db.flush()
@@ -983,6 +1004,25 @@ class QaService:
             self.repository.get_category(db, project_id, category_id) is None
         ):
             raise BadRequestError(error_messages.QA_CATEGORY_NOT_FOUND)
+
+    def _check_guest_questions(
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        question: str,
+        *,
+        exclude_id: int | None = None,
+    ) -> None:
+        """ゲストの大量登録で、全員の一覧と出力が使えなくなるのを防ぐ。"""
+        count, size = self.repository.guest_question_usage(
+            db, project_id, user.id, exclude_id=exclude_id
+        )
+        if (
+            count >= GUEST_QUESTION_LIMIT
+            or size + len(question) > GUEST_QUESTION_CHARS_LIMIT
+        ):
+            raise QaGuestQuestionLimitError()
 
     def _validate_requirement(
         self,

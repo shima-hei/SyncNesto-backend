@@ -32,6 +32,8 @@ from app.repositories.fixed_approval_notification import (
     ACTION_TYPES,
     FixedApprovalNotificationRepository,
 )
+from app.repositories.qa import guest_hidden_open_issue_ids
+from app.repositories.requirement_target_comment import on_guest_hidden_open_issue
 from app.repositories.shared_comment_staff import TARGET as SHARED_COMMENT_TARGET
 from app.repositories.shared_comment_staff import SharedCommentStaffRepository
 
@@ -150,6 +152,45 @@ class NotificationRepository:
         )
         db.commit()
         return count
+
+    def guest_hidden_targets(
+        self, db: Session, items: list[Notification]
+    ) -> set[tuple[str, str]]:
+        """通知の後で社内限定になったQ&Aなど、ゲスト種別に見せない対象を返す。"""
+        queries = {
+            Target.QA_ITEM: (
+                QaItem.id,
+                select(QaItem.id).where(QaItem.visibility != "customer"),
+            ),
+            Target.QA_COMMENT: (
+                QaComment.id,
+                select(QaComment.id)
+                .join(QaItem, QaItem.id == QaComment.qa_item_id)
+                .where(
+                    or_(
+                        QaItem.visibility != "customer",
+                        QaComment.audience != "customer",
+                    )
+                ),
+            ),
+            Target.OPEN_ISSUE: (
+                QaItem.legacy_open_issue_id,
+                guest_hidden_open_issue_ids(),
+            ),
+            Target.REQUIREMENT_TARGET_COMMENT: (
+                RequirementTargetComment.id,
+                select(RequirementTargetComment.id).where(on_guest_hidden_open_issue()),
+            ),
+        }
+        hidden = set()
+        for kind, (column, query) in queries.items():
+            ids = [int(item.target_id) for item in items if item.target_type == kind]
+            if ids:
+                hidden.update(
+                    (kind.value, str(identifier))
+                    for identifier in db.scalars(query.where(column.in_(ids)))
+                )
+        return hidden
 
     def available_targets(
         self, db: Session, items: list[Notification]

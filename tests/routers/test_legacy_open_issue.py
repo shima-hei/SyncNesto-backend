@@ -12,7 +12,11 @@ from sqlalchemy import inspect, select
 
 from app.models.notification import Notification
 from app.models.qa import QaComment, QaItem, QaItemLink
-from app.models.requirement import RequirementApproval, RequirementRelation
+from app.models.requirement import (
+    RequirementApproval,
+    RequirementChangeLog,
+    RequirementRelation,
+)
 from app.models.user import UserType
 from app.repositories.notification import NotificationRepository
 from tests.helpers.auth import authorize_as
@@ -106,6 +110,7 @@ def setup(
         "item": item,
         "comment": comment,
         "base": f"/projects/{project.id}",
+        "admin": admin,
         "guest": guest,
     }
 
@@ -243,3 +248,120 @@ def test_mcp_open_issue_keeps_contract(setup, db):
         target_id=LEGACY_ID + 1,
     )
     assert missing.status_code == 404
+
+
+def test_guest_type_follows_qa_visibility_in_past_records(setup, db):
+    """移行先のQ&Aを社内限定・削除にすると、過去の記録もゲスト種別に出ない。"""
+    client, base, item = setup["client"], setup["base"], setup["item"]
+    # 廃止前に残った変更履歴。コメントの履歴はコメント先を値に持つ。
+    target = {"target_type": "open_issue", "target_id": LEGACY_ID}
+    db.add_all(
+        [
+            RequirementChangeLog(
+                document_id=setup["document"].id,
+                target_type="open_issue",
+                target_id=LEGACY_ID,
+                action="updated",
+                new_value={"title": "SSO範囲"},
+            ),
+            RequirementChangeLog(
+                document_id=setup["document"].id,
+                target_type="comment",
+                target_id=setup["comment"].id,
+                action="created",
+                new_value={**target, "body": "廃止前のレビューコメント"},
+            ),
+        ]
+    )
+    db.commit()
+
+    def seen():
+        """過去の記録の読み取り経路ごとに、内容が見えるかを返す。"""
+        logs = client.get(base + "/change-logs", params={"page_size": 100})
+        relations = client.get(
+            base + f"/requirements/{setup['requirement'].id}/relations"
+        )
+        exported = client.post(
+            base + f"/requirement-documents/{setup['document'].id}/exports",
+            json={
+                "format": "markdown",
+                "include_comments": True,
+                "include_change_logs": True,
+            },
+        )
+        for response in (logs, relations, exported):
+            assert response.status_code == 200, response.text
+        # 出力の操作も履歴に残るため、件数ではなく対象の種類で見る。
+        kinds = {row["target_type"] for row in logs.json()["items"]}
+        return {
+            "comments": client.get(base + "/comments", params=target).status_code
+            == 200,
+            "issue_log": "requirement_open_issue" in kinds,
+            "comment_log": "requirement_comment" in kinds,
+            "relation": "SSO範囲" in relations.text,
+            "export": "廃止前のレビューコメント" in exported.text,
+        }
+
+    authorize_as(client, setup["guest"])
+    assert all(seen().values()), seen()
+    item.visibility = "internal"
+    db.commit()
+    assert not any(seen().values()), seen()
+    authorize_as(client, setup["admin"])
+    assert all(seen().values()), seen()
+    item.visibility = "customer"
+    item.deleted_at = item.updated_at
+    db.commit()
+    authorize_as(client, setup["guest"])
+    assert not any(seen().values()), seen()
+
+
+def test_past_notifications_follow_qa_visibility_for_guest_type(setup, db):
+    """旧IDを指す通知も、移行先が社内限定になった後はゲスト種別に内容を見せない。"""
+    notices = [
+        Notification(target_type="open_issue", target_id=str(LEGACY_ID)),
+        Notification(
+            target_type="requirement_target_comment",
+            target_id=str(setup["comment"].id),
+        ),
+    ]
+    repository = NotificationRepository()
+    assert repository.guest_hidden_targets(db, notices) == set()
+    setup["item"].visibility = "internal"
+    db.commit()
+    assert repository.guest_hidden_targets(db, notices) == {
+        ("open_issue", str(LEGACY_ID)),
+        ("requirement_target_comment", str(setup["comment"].id)),
+    }
+
+
+def test_mcp_hides_internal_fields_and_records_from_guest_type(setup, db):
+    """MCPでも、ゲスト種別には社内向けの項目と、社内限定にした後の記録を返さない。"""
+    client, project, item = setup["client"], setup["project"], setup["item"]
+    item.impact_scope = "社内向けの影響範囲"
+    db.commit()
+    authorize_as(client, setup["guest"])
+    direct, tokens, _ = connect(client, project.id)
+    headers = api_headers(direct, tokens["access_token"])
+
+    def read(tool):
+        return operate(
+            direct,
+            headers,
+            tool,
+            project.id,
+            key=False,
+            target_type="open_issue",
+            target_id=LEGACY_ID,
+        )
+
+    shown = read("get_requirement_target")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["title"] == "SSO範囲"
+    assert shown.json()["impact_scope"] is None
+    assert shown.json()["blocks_approval"] is False
+    assert read("list_requirement_comments").json()["total"] == 1
+    item.visibility = "internal"
+    db.commit()
+    assert read("get_requirement_target").status_code == 404
+    assert read("list_requirement_comments").status_code == 404

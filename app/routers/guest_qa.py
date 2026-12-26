@@ -30,6 +30,7 @@ from app.schemas.qa import (
     QaWithdraw,
 )
 from app.services.guest_qa import GuestQaService, guest_filters
+from app.services.qa import is_guest
 from app.services.qa_guest_notice import QaGuestAccess
 
 router = APIRouter(
@@ -173,6 +174,9 @@ def list_qa_guest_answerers(
     user: User = Depends(require_project_permission("qa:update")),
 ):
     """顧客公開の質問の回答者にできる、参加中の招待ゲスト。"""
+    # ほかの招待ゲストの氏名を知らせないよう、ゲスト種別には空の一覧を返す。
+    if is_guest(user):
+        return QaGuestAnswererList(items=[])
     return QaGuestAnswererList(
         items=[
             QaGuestAnswererRead.model_validate(row, from_attributes=True)

@@ -97,7 +97,8 @@ IMPORT_HEADERS = {
     "公開範囲": "visibility",
 }
 # 表計算ソフトが数式として解釈する先頭文字。出力時に「'」を付け、取り込み時に外す。
-FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# 前にある空白・改行・制御文字は読み飛ばされ、全角の記号も数式になる場合がある。
+FORMULA_PATTERN = re.compile(r"[\s\x00-\x1f]*[=+\-@＝＋－＠]|[\t\r\n]")
 DATE_PATTERN = re.compile(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$")
 
 
@@ -113,15 +114,11 @@ def _local(value: datetime | None) -> str:
 
 
 def _guard(value: str) -> str:
-    return f"'{value}" if value.startswith(FORMULA_PREFIXES) else value
+    return f"'{value}" if FORMULA_PATTERN.match(value) else value
 
 
 def _unguard(value: str) -> str:
-    return (
-        value[1:]
-        if value[:1] == "'" and value[1:].startswith(FORMULA_PREFIXES)
-        else value
-    )
+    return value[1:] if value[:1] == "'" and FORMULA_PATTERN.match(value[1:]) else value
 
 
 class QaExportService:

@@ -132,6 +132,11 @@ QA_IMPORT_ANSWERER_AMBIGUOUS = (
 QA_IMPORT_ANSWERER_GUEST = "社内限定の質問の回答者に、ゲストは指定できません"
 QA_VISIBILITY_FORBIDDEN = "公開範囲は管理者だけが設定できます"
 QA_COMMENT_AUDIENCE_INVALID = "顧客向けコメントは顧客公開の質問にだけ投稿できます"
+QA_COMMENT_REPLY_AUDIENCE = "返信の公開先は、返信先のコメントと同じにしてください"
+QA_GUEST_QUESTION_LIMIT = (
+    "登録できる質問の上限に達しました。解決した質問が増えると、また登録できます"
+)
+QA_GUEST_COMMENT_LIMIT = "この質問に投稿できるコメントの上限に達しました"
 QA_MENTION_GUEST_FORBIDDEN = "社内向けの内容でゲストをメンションすることはできません"
 QA_REQUIREMENT_FORBIDDEN = (
     "要件定義書との紐付けは要件を編集できる社内メンバーだけが設定できます"

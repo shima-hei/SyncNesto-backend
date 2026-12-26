@@ -280,17 +280,8 @@ def test_new_demo_members_are_synthetic_and_are_removed(
     member = response.json()["member"]
     assert member["email"] != real.email
     assert member["email"].endswith("@demo.syncnesto.example.com")
-    other = TestClient(demo_client.app)
-    assert (
-        other.post(
-            "/auth/login",
-            json={
-                "email": member["email"],
-                "password": response.json()["initial_password"],
-            },
-        ).status_code
-        == 401
-    )
+    assert response.json()["email_delivery"] == "skipped"
+    assert "password" not in response.text
     reset = demo_client.post(
         f"/tenants/current/members/{member['user_id']}/password-reset"
     )

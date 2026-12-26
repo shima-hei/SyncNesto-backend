@@ -6,7 +6,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
+from app.core.exceptions import (
+    BadRequestError,
+    ForbiddenError,
+    NotFoundError,
+    QaGuestCommentLimitError,
+)
 from app.models.qa import QaComment, QaItem
 from app.models.user import User, UserType
 from app.repositories.qa import QaRepository
@@ -23,6 +28,10 @@ from app.services.comment_mention import CommentMentionService
 from app.services.conflict import raise_if_version_conflict
 from app.services.notification import NotificationService
 from app.services.qa import QaPresenter, QaService, is_guest
+
+# ゲスト1人が1つの質問に残せる、コメントの件数と本文の合計文字数。
+GUEST_COMMENT_LIMIT = 200
+GUEST_COMMENT_CHARS_LIMIT = 200_000
 
 
 class QaCommentService:
@@ -49,13 +58,17 @@ class QaCommentService:
         qa_id: int,
         data: QaCommentCreate,
     ) -> QaCommentRead:
-        item = self.items.get_visible(db, user, project_id, qa_id)
+        # ゲストは投稿数を数えるため、同じ質問への同時投稿を直列化する。
+        item = self.items.get_visible(db, user, project_id, qa_id, lock=is_guest(user))
         comment = self.add(
             db,
             user,
             item,
             body=data.body,
-            audience=data.audience,
+            # 返信で公開先を省略した場合は、返信先に合わせる。
+            audience=data.audience
+            if data.parent_comment_id is None or "audience" in data.model_fields_set
+            else None,
             parent_comment_id=data.parent_comment_id,
             mentions=data.mentions,
         )
@@ -69,21 +82,25 @@ class QaCommentService:
         item: QaItem,
         *,
         body: str,
-        audience: str,
+        audience: str | None,
         parent_comment_id: int | None = None,
         mentions: list[CommentMentionOccurrence] | None = None,
     ) -> QaComment:
         """呼び出し元のtransactionでコメントを追加し、メンションを通知する。"""
         if is_guest(user):
             audience = "customer"
-        if audience == "customer" and item.visibility != "customer":
-            raise BadRequestError(error_messages.QA_COMMENT_AUDIENCE_INVALID)
+            self._check_guest_usage(db, item, user, body)
         if parent_comment_id is not None:
             parent = self.repository.get_comment(db, item.id, parent_comment_id)
             if parent is None or (is_guest(user) and parent.audience != "customer"):
                 raise NotFoundError(error_messages.QA_COMMENT_NOT_FOUND)
-            # 返信は親と同じ公開先にし、社内向けの議論が顧客へ出ないようにする。
+            # 返信は親と同じ公開先に限り、指定と違う公開先では保存しない。
+            if audience not in (None, parent.audience):
+                raise BadRequestError(error_messages.QA_COMMENT_REPLY_AUDIENCE)
             audience = parent.audience
+        audience = audience or "internal"
+        if audience == "customer" and item.visibility != "customer":
+            raise BadRequestError(error_messages.QA_COMMENT_AUDIENCE_INVALID)
         mention_service = CommentMentionService()
         prepared = mention_service.prepare(
             db,
@@ -135,6 +152,8 @@ class QaCommentService:
             requested_version=data.version,
             current=lambda: self._present(db, [comment])[0].model_dump(mode="json"),
         )
+        if is_guest(user):
+            self._check_guest_usage(db, item, user, data.body, exclude_id=comment.id)
         old_mentions = comment.mentions
         mention_service = CommentMentionService()
         prepared = mention_service.prepare(
@@ -221,6 +240,22 @@ class QaCommentService:
         if comment is None or (is_guest(user) and comment.audience != "customer"):
             raise NotFoundError(error_messages.QA_COMMENT_NOT_FOUND)
         return comment
+
+    def _check_guest_usage(
+        self,
+        db: Session,
+        item: QaItem,
+        user: User,
+        body: str,
+        *,
+        exclude_id: int | None = None,
+    ) -> None:
+        """ゲストの大量投稿で、質問のコメントを全員が開けなくなるのを防ぐ。"""
+        count, size = self.repository.comment_usage(
+            db, item.id, user.id, exclude_id=exclude_id
+        )
+        if count >= GUEST_COMMENT_LIMIT or size + len(body) > GUEST_COMMENT_CHARS_LIMIT:
+            raise QaGuestCommentLimitError()
 
     def _reject_guest_mentions(
         self,

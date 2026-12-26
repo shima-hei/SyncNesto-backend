@@ -8,7 +8,7 @@
 
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, and_, select, true
 from sqlalchemy.orm import Session
 
 from app.models.qa import QaItem, QaItemLink
@@ -35,9 +35,18 @@ OPEN_ISSUE_FIELD_LABELS = {
 }
 
 
+def _visible(db: Session) -> ColumnElement[bool]:
+    """ゲスト種別の閲覧者には、Q&Aと同じ公開範囲を適用する。"""
+    if not db.info.get("viewer_is_guest"):
+        return true()
+    return and_(QaItem.visibility == "customer", QaItem.deleted_at.is_(None))
+
+
 def legacy_qa_item(db: Session, issue_id: int, *, lock: bool = False) -> QaItem | None:
     """旧未決事項IDの移行先Q&A（削除済みを含む）。"""
-    statement = select(QaItem).where(QaItem.legacy_open_issue_id == issue_id)
+    statement = select(QaItem).where(
+        QaItem.legacy_open_issue_id == issue_id, _visible(db)
+    )
     if lock:
         statement = statement.with_for_update(of=QaItem)
     return db.scalar(statement)
@@ -50,7 +59,9 @@ def legacy_qa_items(db: Session, issue_ids: list[int]) -> dict[int, QaItem]:
     return {
         item.legacy_open_issue_id: item
         for item in db.scalars(
-            select(QaItem).where(QaItem.legacy_open_issue_id.in_(issue_ids))
+            select(QaItem).where(
+                QaItem.legacy_open_issue_id.in_(issue_ids), _visible(db)
+            )
         )
         if item.legacy_open_issue_id is not None
     }
@@ -71,24 +82,29 @@ def related_requirement_id(db: Session, item: QaItem) -> int | None:
     return int(target_id) if target_id and target_id.isdigit() else None
 
 
-def open_issue_view(db: Session, item: QaItem) -> dict[str, Any]:
+def open_issue_view(
+    db: Session, item: QaItem, *, guest: bool = False
+) -> dict[str, Any]:
     """移行先Q&Aの現在値を、MCPのopen_issueの形で返す。
 
     IDとコードは元の未決事項のまま、versionはQ&Aのversionを返す。
+    ゲスト種別には、Q&Aの表示と同じく社内向けの項目を伏せる。
     """
     return {
         "id": item.legacy_open_issue_id,
-        "document_id": item.requirement_document_id or item.legacy_document_id,
+        "document_id": item.legacy_document_id
+        if guest
+        else item.requirement_document_id or item.legacy_document_id,
         "related_requirement_id": related_requirement_id(db, item),
         "issue_code": item.legacy_open_issue_code,
         "title": item.title,
         "description": item.question or None,
-        "impact_scope": item.impact_scope,
+        "impact_scope": None if guest else item.impact_scope,
         "assignee_id": item.answerer_id,
         "due_date": item.due_date,
         "status": QA_TO_OPEN_ISSUE_STATUS[item.status],
         "resolution": item.answer,
-        "blocks_approval": item.blocks_approval,
+        "blocks_approval": False if guest else item.blocks_approval,
         "version": item.version,
         "created_by": item.created_by,
         "updated_by": item.updated_by,

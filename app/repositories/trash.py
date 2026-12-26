@@ -165,6 +165,8 @@ class TrashRepository:
         q: str,
         page: int,
         page_size: int,
+        *,
+        guest: bool = False,
     ) -> tuple[list[dict], int]:
         """削除日順の概要を一つのSQL集合から返す。"""
         queries = []
@@ -188,6 +190,8 @@ class TrashRepository:
                     "parent_deleted_at"
                 ),
             ).where(project == project_id, model.deleted_at.is_not(None))
+            if guest and model is QaItem:
+                statement = statement.where(QaItem.visibility == "customer")
             if parent is not None:
                 statement = statement.join(
                     parent, getattr(model, spec.parent_key or "") == parent.id

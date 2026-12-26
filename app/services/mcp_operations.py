@@ -51,7 +51,7 @@ from app.services.mcp_catalog import (
 )
 from app.services.mcp_design import read_design, write_design
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS, development_tools
-from app.services.qa import QaService
+from app.services.qa import QaService, is_guest
 from app.services.qa_comment import QaCommentService
 from app.services.requirement_document import RequirementDocumentService
 from app.services.requirement_item import RequirementService
@@ -478,7 +478,7 @@ class McpOperationsService:
 
             item = self.legacy_issue(db, user, data.project_id, data.target_id)
             return RequirementOpenIssueRead.model_validate(
-                open_issue_view(db, item)
+                open_issue_view(db, item, guest=user is not None and is_guest(user))
             ).model_dump(mode="json")
         if name == "get_requirement_target":
             row = self.target(db, data.project_id, data.target_type, data.target_id)

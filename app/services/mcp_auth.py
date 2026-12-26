@@ -25,7 +25,7 @@ from app.core.mcp import (
     valid_redirect_uri,
 )
 from app.models.mcp import McpAuthorizationRequest, McpConnection, McpCredential
-from app.models.user import User
+from app.models.user import User, UserType
 from app.repositories.mcp import McpRepository
 from app.schemas.mcp import McpConsentRead, McpProjectChoice
 from app.services.audit_log import AuditLogService
@@ -287,6 +287,7 @@ class McpAuthService:
             tenant_user_id=user.id,
             data_realm="normal",
             mcp_connection_id=str(connection.id),
+            viewer_is_guest=user.user_type == UserType.GUEST,
         )
         if not any(
             self.eligible(db, user, project_id) for project_id in connection.project_ids
