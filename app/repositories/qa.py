@@ -312,6 +312,52 @@ class QaRepository:
             statement = statement.where(QaItem.visibility == "customer")
         return list(db.scalars(statement))
 
+    def guest_question_usage(
+        self,
+        db: Session,
+        project_id: int,
+        user_id: int,
+        *,
+        exclude_id: int | None = None,
+    ) -> tuple[int, int]:
+        """本人が登録した、解決していない質問の件数と質問内容の合計文字数。
+
+        自分で取り下げて枠を空けられないよう、取り下げた質問も数える。
+        """
+        statement = select(
+            func.count(), func.coalesce(func.sum(func.length(QaItem.question)), 0)
+        ).where(
+            QaItem.project_id == project_id,
+            QaItem.asker_id == user_id,
+            QaItem.status != "resolved",
+            QaItem.deleted_at.is_(None),
+        )
+        if exclude_id is not None:
+            statement = statement.where(QaItem.id != exclude_id)
+        count, size = db.execute(statement).one()
+        return count, size
+
+    def comment_usage(
+        self,
+        db: Session,
+        qa_item_id: int,
+        user_id: int,
+        *,
+        exclude_id: int | None = None,
+    ) -> tuple[int, int]:
+        """本人が質問に投稿したコメントの件数と本文の合計文字数。"""
+        statement = select(
+            func.count(), func.coalesce(func.sum(func.length(QaComment.body)), 0)
+        ).where(
+            QaComment.qa_item_id == qa_item_id,
+            QaComment.created_by == user_id,
+            QaComment.deleted_at.is_(None),
+        )
+        if exclude_id is not None:
+            statement = statement.where(QaComment.id != exclude_id)
+        count, size = db.execute(statement).one()
+        return count, size
+
     def comments(
         self, db: Session, qa_item_id: int, *, customer_only: bool
     ) -> list[QaComment]:

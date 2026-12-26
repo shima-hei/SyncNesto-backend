@@ -180,6 +180,20 @@ class DuplicateResourceError(ConflictError):
     code = "DUPLICATE_RESOURCE"
 
 
+class QaGuestQuestionLimitError(ConflictError):
+    """ゲスト1人が案件に登録できる質問の上限に達した。"""
+
+    message = error_messages.QA_GUEST_QUESTION_LIMIT
+    code = "QA_GUEST_QUESTION_LIMIT"
+
+
+class QaGuestCommentLimitError(ConflictError):
+    """ゲスト1人が1つの質問に投稿できるコメントの上限に達した。"""
+
+    message = error_messages.QA_GUEST_COMMENT_LIMIT
+    code = "QA_GUEST_COMMENT_LIMIT"
+
+
 class FixedApprovalScopeConflictError(ConflictError):
     """確認した内容・版・根拠が変更された。"""
 

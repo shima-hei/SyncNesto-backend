@@ -3,10 +3,12 @@
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.models.notification import Notification
+from app.models.project import ProjectMember
 from app.models.qa import QaChangeLog, QaItem, QaItemLink
+from app.models.rbac import Role
 from app.models.requirement import Requirement, RequirementOpenIssue
 from app.models.task import Task
 from app.models.user import UserType
@@ -649,3 +651,179 @@ def test_requirement_role_blocks_formal_approval(
     )
     assert withdrawn.status_code == 200, withdrawn.text
     assert [row["kind"] for row in blockers()] == ["open_issue"]
+
+
+def test_trash_applies_qa_visibility_to_guest_type(qa, db):
+    """ごみ箱でも、ゲスト種別には社内のToDoと社内限定の質問を見せず、復元もさせない。"""
+    _, users, base, as_ = qa
+    client = as_("admin")
+    internal = create(client, base, title="社内限定の質問")
+    public = create(client, base, title="顧客公開の質問", visibility="customer")
+    todo = client.post(base + "/todos", json={"title": "社内のToDo"})
+    assert todo.status_code == 201, todo.text
+    for kind, row in (
+        ("qa-items", internal),
+        ("qa-items", public),
+        ("todos", todo.json()),
+    ):
+        deleted = client.delete(
+            base + f"/{kind}/{row['id']}", params={"version": row["version"]}
+        )
+        assert deleted.status_code == 204, deleted.text
+    rows = {
+        (row["kind"], row["title"]): row
+        for row in client.get(base + "/trash").json()["items"]
+    }
+    assert len(rows) == 3
+
+    def restore(row):
+        return client.post(
+            base + f"/trash/{row['kind']}/{row['id']}/restore",
+            json={"deleted_at": row["deleted_at"], "version": row["version"]},
+        )
+
+    # 復元に必要な権限を持つゲスト種別でも、公開範囲で止まることを確かめる。
+    role_id = db.scalar(select(Role.id).where(Role.key == "project_admin"))
+    db.execute(
+        update(ProjectMember)
+        .where(ProjectMember.user_id == users["guest"].id)
+        .values(role_id=role_id)
+    )
+    db.commit()
+    client = as_("guest")
+    listed = client.get(base + "/trash").json()
+    assert [row["title"] for row in listed["items"]] == ["顧客公開の質問"]
+    assert listed["total"] == 1
+    todos = client.get(base + "/trash", params={"kind": "todo"}).json()
+    assert todos["items"] == [] and todos["total"] == 0
+    assert restore(rows["todo", "社内のToDo"]).status_code == 403
+    assert restore(rows["qa_item", "社内限定の質問"]).status_code == 404
+    assert restore(rows["qa_item", "顧客公開の質問"]).status_code == 204
+
+
+def test_notifications_are_masked_when_qa_becomes_internal(qa):
+    """顧客公開の間に届いた通知も、社内限定にした後はゲスト種別に内容を見せない。"""
+    _, users, base, as_ = qa
+    client = as_("admin")
+    item = create(
+        client,
+        base,
+        title="後で社内限定にする質問",
+        visibility="customer",
+        answerer_id=users["guest"].id,
+    )
+    body = "@guest 見積の内訳です"
+    mention = {
+        "user_id": users["guest"].id,
+        "start": 0,
+        "end": 6,
+        "display_name": "guest",
+    }
+    comment = client.post(
+        base + f"/qa-items/{item['id']}/comments",
+        json={"body": body, "audience": "customer", "mentions": [mention]},
+    )
+    assert comment.status_code == 201, comment.text
+
+    def received():
+        rows = as_("guest").get("/notifications").json()["items"]
+        return [row for row in rows if row["target_type"].startswith("qa_")]
+
+    before = received()
+    assert {row["target_type"] for row in before} == {"qa_item", "qa_comment"}
+    assert {row["target_status"] for row in before} == {"available"}
+    changed = as_("admin").patch(
+        base + f"/qa-items/{item['id']}",
+        json={
+            "version": item["version"],
+            "visibility": "internal",
+            "answerer_id": None,
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    after = received()
+    assert len(after) == len(before)
+    assert {row["target_status"] for row in after} == {"forbidden"}
+    assert "後で社内限定" not in str(after) and "見積の内訳" not in str(after)
+
+
+def test_reply_audience_must_match_parent(qa):
+    """返信は返信先と同じ公開先に限り、社内向けの指定を顧客向けとして保存しない。"""
+    _, _, base, as_ = qa
+    client = as_("admin")
+    item = create(client, base, visibility="customer")
+    url = base + f"/qa-items/{item['id']}/comments"
+    parent = client.post(url, json={"body": "親", "audience": "customer"}).json()
+    reply = {"body": "返信", "parent_comment_id": parent["id"]}
+    refused = client.post(url, json={**reply, "audience": "internal"})
+    assert refused.status_code == 400
+    # 画面と同じく公開先を省略した返信は、返信先に合わせる。
+    saved = client.post(url, json=reply)
+    assert saved.status_code == 201 and saved.json()["audience"] == "customer"
+    current = client.get(base + f"/qa-items/{item['id']}").json()
+    client.patch(
+        base + f"/qa-items/{item['id']}",
+        json={"version": current["version"], "visibility": "internal"},
+    )
+    # 社内限定にした後は、顧客向けの会話に続けられない。
+    assert client.post(url, json=reply).status_code == 400
+    assert len(client.get(url).json()["items"]) == 2
+
+
+def test_edited_answer_is_attributed_to_the_editor(qa):
+    """回答を書き換えた人と日時が、回答者として残る。"""
+    _, users, base, as_ = qa
+    item = create(as_("asker"), base, answerer_id=users["answerer"].id)
+    url = base + f"/qa-items/{item['id']}"
+    answered = (
+        as_("answerer")
+        .post(url + "/answer", json={"version": item["version"], "answer": "元の回答"})
+        .json()
+    )
+    edited = as_("admin").patch(
+        url, json={"version": answered["version"], "answer": "管理者が直した回答"}
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["answered_by"]["id"] == users["admin"].id
+    assert edited.json()["answered_at"] > answered["answered_at"]
+
+
+def test_guest_type_cannot_probe_requirement_settings(qa):
+    """値が現在と同じでも違っても同じ応答にし、社内の設定を推測させない。"""
+    _, _, base, as_ = qa
+    item = create(as_("guest"), base)
+    for value in (
+        {"blocks_approval": False},
+        {"blocks_approval": True},
+        {"requirement_document_id": None},
+        {"requirement_document_id": 999999},
+        {"impact_scope": None},
+    ):
+        response = as_("guest").patch(
+            base + f"/qa-items/{item['id']}",
+            json={"version": item["version"], **value},
+        )
+        assert response.status_code == 403, (value, response.text)
+
+
+def test_guest_type_member_cannot_grow_content_by_editing(qa, monkeypatch):
+    """案件メンバーのゲスト種別が、編集で文字数の上限を超えることはできない。"""
+    from app.services import qa as qa_service
+    from app.services import qa_comment
+
+    monkeypatch.setattr(qa_service, "GUEST_QUESTION_CHARS_LIMIT", 10)
+    monkeypatch.setattr(qa_comment, "GUEST_COMMENT_CHARS_LIMIT", 10)
+    _, _, base, as_ = qa
+    client = as_("guest")
+    item = create(client, base, question="あ" * 6)
+    url = base + f"/qa-items/{item['id']}"
+    comment = client.post(url + "/comments", json={"body": "い" * 6}).json()
+    for target, field, version in (
+        (url, "question", item["version"]),
+        (f"{url}/comments/{comment['id']}", "body", comment["version"]),
+    ):
+        for size, code in ((11, 409), (10, 200)):
+            response = client.patch(
+                target, json={"version": version, field: "う" * size}
+            )
+            assert response.status_code == code, response.text

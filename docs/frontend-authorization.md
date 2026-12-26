@@ -440,6 +440,17 @@ viewer
 
 `qa:read/create/update/comment/manage` と `todo:read/create/update` を使う。対象ごとの関与（質問者・回答者・管理者）はServiceで判定する。ゲスト種別のユーザーが案件メンバーでも、社内限定の質問・社内向けコメント・関連・社内向け履歴を返さず、ToDoは403にする。MCPの書き込み権限一覧には追加していない。詳細は[Q&A・ToDo API仕様](frontend-qa-todo-api.md)を参照。
 
+ゲストには、Q&A以外の経路でも同じ公開範囲を適用する。
+
+- ごみ箱：ToDoは一覧・復元の対象外。Q&Aは顧客公開のものだけを扱い、社内限定の復元は404。
+- 通知：対象のQ&Aやコメントが顧客公開でなくなった場合は、`target_status: forbidden` とし、件名と本文を返さない。
+- Q&Aへ移行した未決事項：移行先が社内限定または削除済みなら、旧APIの詳細・コメント・コメント画像は404にし、変更履歴・要件の関連先・出力からも除く。MCPでは顧客公開の間も `impact_scope` を `null`、`blocks_approval` を `false` で返す。
+- 要件定義書の紐付け・承認前の対応・影響範囲：ゲスト種別が更新に含めた場合は、値にかかわらず403。
+- `GET /projects/{project_id}/qa-guest-answerers`：ゲスト種別には空の一覧を返す。
+- 投稿の上限：1人につき、案件ごとに解決していない質問（取り下げを含む）100件・質問内容の合計30万文字、質問ごとにコメント200件・本文の合計20万文字。超えると409（`QA_GUEST_QUESTION_LIMIT` / `QA_GUEST_COMMENT_LIMIT`）。
+
+コメントの返信は返信先と同じ公開先に限る。`audience` を省略すると返信先に合わせ、異なる値を指定すると400。回答を編集すると、`answered_by` と `answered_at` は編集した人と日時になる。
+
 ### テスト設計・テストケース
 
 `/projects/{project_id}/test-designs`配下の設計書には既存の`test_plan:read/create/update/delete`を利用する。設計コメントの投稿・更新・削除・解決には`test_plan:comment`を要求し、閲覧と履歴取得には`test_plan:read`を要求する。`test_plan:comment`はproject_admin、manager、memberへ付与し、viewerには付与しない。コメント本文の編集・削除は投稿者本人またはProject管理権限のあるユーザーに限る。要件と項目の関連追加・解除には`requirement:link`、関連閲覧にはそれぞれ`requirement:read`または`test_plan:read`を要求する。ケースの閲覧・生成・結果更新・設計取り込みにはそれぞれ`test_case:read/create/execute/update`を要求する。実行証跡の閲覧・ダウンロードは`test_case:read`、登録・削除は`test_case:execute`を要求する。すべてプロジェクトスコープを検証し、既存のCookie・CSRF・セッション管理を適用する。設計書、ケース、コメントはそれぞれ独立したversionで競合検知する。詳細は[テスト設計API仕様](frontend-test-design-api.md)を参照。

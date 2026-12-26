@@ -11,6 +11,7 @@ from sqlalchemy import func, select
 from app.models.audit_log import AuditLog
 from app.models.qa import QaItem
 from app.models.user import UserType
+from app.services.qa_transfer import _guard, _unguard
 from tests.helpers.auth import authorize_as
 
 MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
@@ -313,3 +314,19 @@ def test_import_boundaries(qa):
         as_("guest").post(base + "/qa-items/import/preview", json=body).status_code
         == 403
     )
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["=1", "\n=1", " \t=1", "\x0b=1", "＝1", "＋1", "－1", "＠SUM(1)", "\u3000=1"],
+)
+def test_formula_guard_is_reversible(value):
+    """前の空白・改行や全角の記号で始まる数式にも「'」を付け、取り込み時に元へ戻す。"""
+    assert _guard(value) == f"'{value}"
+    assert _unguard(_guard(value)) == value
+
+
+@pytest.mark.parametrize("value", ["通常の件名", "A=1", "'引用'", "", "  字下げ"])
+def test_formula_guard_leaves_plain_text(value):
+    """数式にならない文字列は変えない。"""
+    assert _guard(value) == value and _unguard(value) == value
