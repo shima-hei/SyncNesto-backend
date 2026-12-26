@@ -1,11 +1,13 @@
 """設計ワークスペースの共有正本・移行互換・認可の回帰確認。"""
 
+from base64 import b64encode
 from uuid import uuid4
 
 from sqlalchemy import text
 
 from app.models.specification import Specification
 from tests.helpers.auth import authorize_as
+from tests.helpers.images import png_without_image_data
 from tests.routers.test_specifications import context as context
 from tests.routers.test_specifications import create, update_data
 
@@ -1306,6 +1308,31 @@ def test_mockup_is_transformed_before_preview(client, context):
     assert "example.invalid" not in document
     assert "default-src 'none'" in document
     assert preview.json()["css_blocked"] is True
+
+
+def test_broken_mockup_image_does_not_break_screen_list(client, context):
+    """画像データのないPNGは除外し、案件全体の画面一覧とプレビューを保つ。"""
+    _, project, specs = context
+    image = b64encode(png_without_image_data()).decode()
+    mockup = {
+        "id": str(uuid4()),
+        "name": "受付",
+        "html": f'<h2>受付</h2><img src="data:image/png;base64,{image}" alt="図">',
+    }
+    screen = create(client, specs, "screen")
+    data = update_data(screen)
+    data["content"] |= {
+        "mockups": [mockup],
+        "representative_preview": {"kind": "html", "target_id": mockup["id"]},
+    }
+    saved = client.patch(f"{specs}/{screen['id']}", json=data)
+    assert saved.status_code == 200, saved.text
+    [node] = diagram(client, project, "screen", thumbnails=True)["nodes"]
+    assert [part["kind"] for part in node["thumbnail"]] == ["heading", "img"]
+    preview = client.post(f"{workspace(project)}/mockup-preview", json=mockup)
+    assert preview.status_code == 200, preview.text
+    assert "<h2>受付</h2>" in preview.json()["document"]
+    assert "data:image/png" not in preview.json()["document"]
 
 
 def test_change_impact_records_acknowledgement_without_editing_target(client, context):
