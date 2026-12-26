@@ -961,3 +961,20 @@ def test_daily_budget_counts_amount(request_limit_clock):
     with pytest.raises(AccountActionRateLimitedError):
         consume_daily_budget("test-day", "user", 10, amount=3)
     consume_daily_budget("test-day", "user", 10, amount=2)
+
+
+@pytest.mark.parametrize("operation", ["password-reset", "email-change"])
+def test_other_tenant_requests_do_not_use_member_budget(
+    client, db, organization_users, mail, operation
+):
+    """所属しない組織からの申請は、本人の組織の送信回数を減らさない。"""
+    users, tenant = organization_users
+    other = db.query(Tenant).filter(Tenant.slug == "action-other").one()
+    authorize_as(client, users["foreign"])
+    client.headers["X-Tenant-ID"] = str(other.id)
+    for _ in range(2):
+        assert _member_request(client, users["member"].id, operation).status_code == 403
+    authorize_as(client, users["owner"])
+    client.headers["X-Tenant-ID"] = str(tenant.id)
+    assert _member_request(client, users["member"].id, operation).status_code == 202
+    assert len(mail.messages) == 1

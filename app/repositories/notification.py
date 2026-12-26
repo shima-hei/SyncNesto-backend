@@ -33,6 +33,7 @@ from app.repositories.fixed_approval_notification import (
     ACTION_TYPES,
     FixedApprovalNotificationRepository,
 )
+from app.repositories.guest_activity import SHARED_QA_TARGET
 from app.repositories.requirement_open_issue import guest_hidden_open_issue_ids
 from app.repositories.requirement_target_comment import on_guest_hidden_open_issue
 from app.repositories.shared_comment_staff import TARGET as SHARED_COMMENT_TARGET
@@ -55,7 +56,8 @@ class NotificationRepository:
         """宛先本人の通知だけに制限する。"""
         query = db.query(Notification).filter(
             Notification.recipient_user_id == recipient_id,
-            Notification.target_type != "shared_publication",
+            # ゲスト向けの通知は、共有画面側の一覧だけで表示する。
+            Notification.target_type.not_in(("shared_publication", SHARED_QA_TARGET)),
         )
         fixed = FixedApprovalNotificationRepository()
         eligible = fixed.internal(recipient_id, db.info.get("tenant_id", -1))

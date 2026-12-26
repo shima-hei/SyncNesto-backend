@@ -17,6 +17,7 @@ from app.models.user import User
 from app.services.account_action import AccountActionService
 from app.services.review_account import ReviewAccountService
 from app.services.review_fixture import ReviewFixtureService
+from tests.helpers.auth import authorize_as
 from tests.routers.test_mcp import api_headers, connect, operate
 
 
@@ -388,3 +389,24 @@ def test_extended_mcp_actor_guard_keeps_review_boundaries(
         db.commit()
     with pytest.raises(ForbiddenError):
         ReviewAccountService().require_mcp_actor(db, user)
+
+
+@pytest.mark.parametrize("field", ["email", "password"])
+def test_review_credentials_are_not_changed_from_user_management(
+    client, db, review, create_test_user, monkeypatch, field
+):
+    """運営者のユーザー編集でも、審査用の認証情報は変更できない。"""
+    monkeypatch.setattr(settings, "mfa_required", False)
+    operator = create_test_user(system_role="system_admin")
+    authorize_as(client, operator)
+    user = db.get(User, review["user_id"])
+    before = (user.email, user.hashed_password)
+    path = f"/users/{user.id}"
+    value = "changed@example.com" if field == "email" else "Changed-password-2026!"
+    response = client.patch(path, json={"version": user.version, field: value})
+    assert response.status_code == 403, response.text
+    db.refresh(user)
+    assert (user.email, user.hashed_password) == before
+    # 緊急時の利用停止は、これまでどおり画面から行える。
+    response = client.patch(path, json={"version": user.version, "is_active": False})
+    assert response.status_code == 200, response.text

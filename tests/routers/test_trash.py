@@ -649,3 +649,34 @@ def test_restore_attachment_uses_edit_permission_and_reopens_download(
     assert client.get(url + f"/{attachment_id}/download").status_code == (
         200 if allowed else 404
     )
+
+
+def test_cleanup_command_continues_after_one_failure(client, context, db, monkeypatch):
+    """1件の失敗で残りを止めず、最後に失敗として終了する。"""
+    from scripts.cleanup_deleted_data import cleanup_deleted_data
+
+    _, project, _, first = context
+    now = datetime.now(UTC)
+    db.get(ProjectDocument, first).deleted_at = now - timedelta(days=32)
+    task = Task(
+        project_id=project.id,
+        task_code="EXPIRED",
+        title="期限を過ぎたタスク",
+        deleted_at=now - timedelta(days=31),
+    )
+    db.add(task)
+    db.commit()
+    task_id = task.id
+    purge = TrashService.purge_one
+
+    def fail_first(self, session, target, *args, **kwargs):
+        if target["kind"] == "document":
+            raise RuntimeError("storage unavailable")
+        return purge(self, session, target, *args, **kwargs)
+
+    monkeypatch.setattr(TrashService, "purge_one", fail_first)
+    with pytest.raises(RuntimeError, match="1"):
+        cleanup_deleted_data(tenant_id=project.tenant_id, execute=True)
+    db.expire_all()
+    assert db.get(ProjectDocument, first) is not None
+    assert db.get(Task, task_id) is None

@@ -36,6 +36,7 @@ from app.services.conflict import build_conflict_current, raise_if_version_confl
 from app.services.file_upload import FileUploadService
 from app.services.login_attempt import LoginAttemptService
 from app.services.onboarding import check_initial_password_expiry, mark_initial_password
+from app.services.review_account import ReviewAccountService
 from app.services.session import (
     SESSION_REVOKE_REASON_CREDENTIALS_CHANGED,
     SESSION_REVOKE_REASON_PERMISSION_CHANGED,
@@ -324,6 +325,10 @@ class UserService:
                 extra={"avatar_url": None, "system_roles": []},
             ),
         )
+
+        email_changed = user_in.email is not None and user_in.email != user.email
+        if email_changed or user_in.password is not None:
+            ReviewAccountService().reject_identity_change(db, user)
 
         if user_in.email is not None and user_in.email != user.email:
             existing_user = self.repository.get_by_email(db, user_in.email)

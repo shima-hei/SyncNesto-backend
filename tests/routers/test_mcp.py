@@ -1385,3 +1385,40 @@ def test_abandoned_authorization_requests_are_removed(client, db, context):
     remaining = set(db.scalars(select(McpAuthorizationRequest.id)))
     assert kept in remaining and removed not in remaining
     assert len(remaining) == 2
+
+
+def test_removed_member_connection_stays_revoked_after_rejoining(
+    client, db, context, create_test_user
+):
+    """組織から外した時点で接続を失効し、再加入しても以前の接続を戻さない。"""
+    from app.models.rbac import Role
+    from app.models.tenant import TenantMember
+
+    user, project, _ = context
+    direct, tokens, _ = connect(client, project.id)
+    headers = api_headers(direct, tokens["access_token"])
+    owner = create_test_user(email="tenant-owner@example.com")
+    members = {
+        row.user_id: row
+        for row in db.scalars(
+            select(TenantMember).where(TenantMember.tenant_id == project.tenant_id)
+        )
+    }
+    members[owner.id].role_id = db.scalar(
+        select(Role.id).where(Role.key == "tenant_owner", Role.scope == "tenant")
+    )
+    db.commit()
+    authorize_as(client, owner)
+    response = client.delete(
+        f"/tenants/current/members/{user.id}",
+        params={"version": members[user.id].version},
+    )
+    assert response.status_code == 204, response.text
+    db.expire_all()
+    members[user.id].status = "active"
+    db.commit()
+    assert direct.get("/integrations/mcp/catalog", headers=headers).status_code == 401
+    connection = db.scalar(
+        select(McpConnection).where(McpConnection.user_id == user.id)
+    )
+    assert connection.revoked_at is not None
