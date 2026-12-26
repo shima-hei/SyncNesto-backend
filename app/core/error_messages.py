@@ -65,6 +65,7 @@ PROJECT_CODE_ALREADY_EXISTS = "Project code already exists"
 PROJECT_NOT_FOUND = "Project not found"
 PROJECT_MEMBER_ALREADY_EXISTS = "Project member already exists"
 PROJECT_MEMBER_NOT_FOUND = "Project member not found"
+PROJECT_USER_INVALID = "Selected user must be an active project member"
 PROJECT_ROLE_NOT_FOUND = "Project role not found"
 LAST_PROJECT_ADMIN_REQUIRED = "At least one project admin is required"
 

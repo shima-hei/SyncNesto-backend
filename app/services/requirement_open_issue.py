@@ -35,6 +35,7 @@ from app.services.conflict import (
     raise_if_version_conflict,
 )
 from app.services.notification import NotificationService
+from app.services.project_user import ensure_project_users
 from app.services.requirement_change_log import (
     RequirementChangeLogAction,
     RequirementChangeLogService,
@@ -138,6 +139,7 @@ class RequirementOpenIssueService:
                 document_id=issue_in.document_id,
                 requirement_id=issue_in.related_requirement_id,
             )
+        ensure_project_users(db, project_id, issue_in, ("assignee_id",))
         requested_issue_code = self._normalize_issue_code(issue_in.issue_code)
         if requested_issue_code and self.repository.get_by_document_issue_code(
             db,
@@ -292,6 +294,7 @@ class RequirementOpenIssueService:
                 requirement_id=issue_in.related_requirement_id,
             )
 
+        ensure_project_users(db, project_id, issue_in, ("assignee_id",), current=issue)
         before_value = self._build_issue_snapshot(issue)
         previous_assignee_id = issue.assignee_id
         try:
@@ -385,6 +388,8 @@ class RequirementOpenIssueService:
                 document_id=issue.document_id,
                 section_id=promote_in.section_id,
             )
+        if promote_in.owner_id != issue.assignee_id:
+            ensure_project_users(db, project_id, promote_in, ("owner_id",))
         for attempt in range(AUTO_PROMOTED_REQUIREMENT_CODE_RETRY_LIMIT):
             requirement_in = RequirementCreate(
                 document_id=issue.document_id,

@@ -2,12 +2,13 @@
 
 from datetime import UTC, date, datetime
 
-from sqlalchemy import or_, text
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.models.requirement import (
     RequirementOpenIssue,
 )
+from app.repositories.auto_number import last_auto_number
 from app.schemas.requirement import (
     RequirementOpenIssueCreate,
     RequirementOpenIssueUpdate,
@@ -107,21 +108,13 @@ class RequirementOpenIssueRepository:
         Returns:
             `ISSUE-001` 形式の最大番号。存在しない場合は0。
         """
-        result = db.execute(
-            text(
-                """
-                SELECT COALESCE(
-                    MAX(CAST(substring(issue_code from '^ISSUE-(\\d+)$') AS INTEGER)),
-                    0
-                )
-                FROM requirement_open_issues
-                WHERE document_id = :document_id
-                  AND issue_code ~ '^ISSUE-[0-9]+$'
-                """
-            ),
-            {"document_id": document_id},
-        ).scalar_one()
-        return int(result)
+        return last_auto_number(
+            db,
+            code=RequirementOpenIssue.__table__.c.issue_code,
+            scope=RequirementOpenIssue.__table__.c.document_id,
+            scope_id=document_id,
+            prefix="ISSUE",
+        )
 
     def list_paginated(
         self,
