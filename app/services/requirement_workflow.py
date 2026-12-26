@@ -328,6 +328,9 @@ class RequirementWorkflowService:
         return self._reads(db, [row])[0]
 
     def _reads(self, db: Session, entries: list[RequirementWorkflowRequest]):
+        return self.read_requests(db, entries)
+
+    def read_requests(self, db: Session, entries: list[RequirementWorkflowRequest]):
         """固定版と担当者を表示用に結合する。"""
         versions, people, names = self.repository.display_data(db, entries)
         binding = RequirementWorkflowGuestBinding
@@ -486,6 +489,12 @@ class RequirementWorkflowService:
 
     @staticmethod
     def _document(
+        db: Session, project_id: int, document_id: int
+    ) -> RequirementDocument:
+        return RequirementWorkflowService.get_document(db, project_id, document_id)
+
+    @staticmethod
+    def get_document(
         db: Session, project_id: int, document_id: int
     ) -> RequirementDocument:
         document = db.scalar(

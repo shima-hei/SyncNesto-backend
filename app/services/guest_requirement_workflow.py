@@ -164,7 +164,7 @@ class GuestRequirementWorkflowService:
             if prior is not None:
                 if prior.request_digest != request_digest:
                     raise DuplicateResourceError()
-                return self.workflow._reads(db, [prior])[0], False
+                return self.workflow.read_requests(db, [prior])[0], False
             if publication.public_digest != data.expected_public_digest:
                 raise VersionConflictError({"public_digest": publication.public_digest})
             self._require_current_due_date(db, data.due_on)
@@ -187,7 +187,7 @@ class GuestRequirementWorkflowService:
                 )
                 if document_id is None:
                     raise NotFoundError()
-            document = self.workflow._document(db, project_id, document_id)
+            document = self.workflow.get_document(db, project_id, document_id)
             db.refresh(document, with_for_update=True)
             if document.deleted_at is not None:
                 raise NotFoundError()
@@ -283,7 +283,7 @@ class GuestRequirementWorkflowService:
                 },
                 commit=False,
             )
-            return self.workflow._reads(db, [request])[0], True
+            return self.workflow.read_requests(db, [request])[0], True
 
     def _selected_recipients(
         self, db, actor, project_id, publication_id, grant_ids, *, new_grants=()
@@ -340,7 +340,7 @@ class GuestRequirementWorkflowService:
                 commit=False,
             )
             db.flush()
-            return self.workflow._reads(db, [request])[0]
+            return self.workflow.read_requests(db, [request])[0]
 
     @staticmethod
     def _check_locked_users(recipients, related):
@@ -502,7 +502,7 @@ class GuestRequirementWorkflowService:
             if previous is not None:
                 if previous.request_digest != payload_digest:
                     raise DuplicateResourceError()
-                return self.workflow._reads(db, [previous])[0], False
+                return self.workflow.read_requests(db, [previous])[0], False
             if release.source_kind != "requirement_document":
                 raise BadRequestError(
                     "正式承認には要件定義書全体の固定版を指定してください。"
@@ -511,7 +511,7 @@ class GuestRequirementWorkflowService:
                 db, actor, project_id, publication, data
             )
             self._check_locked_users([*existing, *pending], related)
-            document = self.workflow._document(db, project_id, release.source_id)
+            document = self.workflow.get_document(db, project_id, release.source_id)
             db.refresh(document, with_for_update=True)
             approval_input, prepared = self._prepare_formal(
                 db, actor, project_id, release, publication, data, [*existing, *pending]
@@ -546,7 +546,7 @@ class GuestRequirementWorkflowService:
             )
             target = uuid5(publication.id, str(request.target_node_id))
             self._bind(db, request, publication.id, target, [*existing, *pending])
-            return self.workflow._reads(db, [request])[0], True
+            return self.workflow.read_requests(db, [request])[0], True
 
     @contextmanager
     def _request(

@@ -3,7 +3,6 @@
 from datetime import date
 from typing import Any, TypedDict
 
-from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -24,8 +23,8 @@ from app.models.task import (
     Task,
 )
 from app.models.task_phase import ProjectPhase
-from app.models.test_design import TestCaseIssue
 from app.models.user import User
+from app.repositories import task_queries
 from app.repositories.project import ProjectMemberRepository
 from app.repositories.task_estimate import append_legacy_estimate
 from app.schemas.task import (
@@ -421,96 +420,9 @@ class TaskService(TaskQueries):
             current=lambda: self._build_task_conflict_current(db, task),
         )
         # JSONB列はnullもNOT NULLを通り、案件のタスク一覧を読めなくする。
-        if "tags" in task_in.model_fields_set and task_in.tags is None:
-            raise BadRequestError(error_messages.TASK_TAGS_REQUIRED)
-        if planning_only:
-            self.validate_task_planning_change(db, task, task_in)
-        else:
-            self._validate_updated_planned_dates(task, task_in)
-            self._validate_task_people(db, task.project_id, task_in, task)
-        if (
-            task.task_type == "bug"
-            and task_in.task_type is not None
-            and task_in.task_type != "bug"
-            and db.scalar(
-                select(TestCaseIssue.id)
-                .where(TestCaseIssue.task_id == task.id)
-                .limit(1)
-            )
-            is not None
-        ):
-            raise BadRequestError(
-                "関連テストケースがある不具合タスクは種別を変更できません"
-            )
-        if "task_code" in task_in.model_fields_set:
-            normalized_task_code = self._normalize_task_code(task_in.task_code)
-            if normalized_task_code is None:
-                task_in = task_in.model_copy(update={"task_code": task.task_code})
-            else:
-                task_in = task_in.model_copy(update={"task_code": normalized_task_code})
-        if "parent_task_id" in task_in.model_fields_set:
-            self._validate_parent_task(
-                db,
-                task.project_id,
-                task_in.parent_task_id,
-                task_id=task.id,
-            )
-        if (
-            task_in.task_code is not None
-            and task_in.task_code != task.task_code
-            and self.task_repository.get_by_project_code(
-                db,
-                project_id=task.project_id,
-                task_code=task_in.task_code,
-            )
-        ):
-            raise DuplicateResourceError(error_messages.TASK_CODE_ALREADY_EXISTS)
-
-        next_status = task_in.status if task_in.status is not None else task.status
-        returning = next_status == "returned" and task.status != "returned"
-        if returning and not (task_in.change_reason or "").strip():
-            raise BadRequestError(error_messages.TASK_RETURN_REASON_REQUIRED)
-        if task_in.task_type is not None and task_in.task_type != task.task_type:
-            TaskTypeService().validate(db, task.project_id, task_in.task_type)
-        next_progress = (
-            task_in.progress_percent
-            if task_in.progress_percent is not None
-            else task.progress_percent
+        task_in, normalized, returning = self._prepare_task_update(
+            task_in, planning_only, db, task
         )
-        if not planning_only:
-            self._validate_task_state(next_status, next_progress)
-        if "phase_assignment" in task_in.model_fields_set:
-            TaskPhaseService().validate_assignment(
-                db, task.project_id, task_in.phase_assignment, task.phase_id
-            )
-        normalized = task_in
-        if not planning_only and task_in.model_fields_set & {
-            "status",
-            "progress_percent",
-            "actual_start_date",
-            "actual_end_date",
-            "actual_minutes",
-        }:
-            normalized = task_in.model_copy(
-                update=self._normalize_task_dates(
-                    status=next_status,
-                    progress_percent=next_progress,
-                    actual_start_date=task_in.actual_start_date
-                    if "actual_start_date" in task_in.model_fields_set
-                    else task.actual_start_date,
-                    actual_end_date=task_in.actual_end_date
-                    if "actual_end_date" in task_in.model_fields_set
-                    else task.actual_end_date,
-                )
-            )
-        if task_in.model_fields_set <= {
-            "version",
-            "change_reason",
-            "phase_assignment",
-            "estimated_basis",
-            "actual_basis",
-        }:
-            normalized = task_in
         before_snapshot = self._task_snapshot(task, db)
         try:
             retain_body_images(
@@ -536,31 +448,7 @@ class TaskService(TaskQueries):
         candidate_fields = (
             task_in.model_fields_set - {"version", "change_reason"}
         ) & TASK_UPDATABLE_FIELDS
-        if returning and task.assignee_id is not None:
-            NotificationService().emit(
-                db,
-                recipient_ids={task.assignee_id},
-                actor_id=actor_id,
-                project_id=task.project_id,
-                kind=NotificationType.TASK_RETURNED,
-                target_type=NotificationTargetType.TASK,
-                target_id=task.id,
-                version=task.version,
-                target_title=task.title,
-                context={"task_id": task.id},
-                excerpt=task_in.change_reason,
-            )
-        NotificationService().assignment_changed(
-            db,
-            project_id=task.project_id,
-            actor_id=actor_id,
-            target_type=NotificationTargetType.TASK,
-            target_id=task.id,
-            version=task.version,
-            previous_user_id=before_snapshot["assignee_id"],
-            recipient_id=task.assignee_id,
-            title=task.title,
-        )
+        _notify_task_update(returning, task, db, actor_id, task_in, before_snapshot)
         updated_fields, old_values, new_values = build_changed_field_snapshots(
             before_snapshot,
             self._task_snapshot(task, db),
@@ -1163,3 +1051,121 @@ class TaskService(TaskQueries):
             commit=False,
             defer_flush=defer_flush,
         )
+
+    def _prepare_task_update(self, task_in, planning_only, db, task):
+        """変更項目を検証して日付を正規化する。"""
+        if "tags" in task_in.model_fields_set and task_in.tags is None:
+            raise BadRequestError(error_messages.TASK_TAGS_REQUIRED)
+        if planning_only:
+            self.validate_task_planning_change(db, task, task_in)
+        else:
+            self._validate_updated_planned_dates(task, task_in)
+            self._validate_task_people(db, task.project_id, task_in, task)
+        if (
+            task.task_type == "bug"
+            and task_in.task_type is not None
+            and task_in.task_type != "bug"
+            and task_queries.linked_test_issue(db, task) is not None
+        ):
+            raise BadRequestError(
+                "関連テストケースがある不具合タスクは種別を変更できません"
+            )
+        if "task_code" in task_in.model_fields_set:
+            normalized_task_code = self._normalize_task_code(task_in.task_code)
+            if normalized_task_code is None:
+                task_in = task_in.model_copy(update={"task_code": task.task_code})
+            else:
+                task_in = task_in.model_copy(update={"task_code": normalized_task_code})
+        if "parent_task_id" in task_in.model_fields_set:
+            self._validate_parent_task(
+                db,
+                task.project_id,
+                task_in.parent_task_id,
+                task_id=task.id,
+            )
+        if (
+            task_in.task_code is not None
+            and task_in.task_code != task.task_code
+            and self.task_repository.get_by_project_code(
+                db,
+                project_id=task.project_id,
+                task_code=task_in.task_code,
+            )
+        ):
+            raise DuplicateResourceError(error_messages.TASK_CODE_ALREADY_EXISTS)
+
+        next_status = task_in.status if task_in.status is not None else task.status
+        returning = next_status == "returned" and task.status != "returned"
+        if returning and not (task_in.change_reason or "").strip():
+            raise BadRequestError(error_messages.TASK_RETURN_REASON_REQUIRED)
+        if task_in.task_type is not None and task_in.task_type != task.task_type:
+            TaskTypeService().validate(db, task.project_id, task_in.task_type)
+        next_progress = (
+            task_in.progress_percent
+            if task_in.progress_percent is not None
+            else task.progress_percent
+        )
+        if not planning_only:
+            self._validate_task_state(next_status, next_progress)
+        if "phase_assignment" in task_in.model_fields_set:
+            TaskPhaseService().validate_assignment(
+                db, task.project_id, task_in.phase_assignment, task.phase_id
+            )
+        normalized = task_in
+        if not planning_only and task_in.model_fields_set & {
+            "status",
+            "progress_percent",
+            "actual_start_date",
+            "actual_end_date",
+            "actual_minutes",
+        }:
+            normalized = task_in.model_copy(
+                update=self._normalize_task_dates(
+                    status=next_status,
+                    progress_percent=next_progress,
+                    actual_start_date=task_in.actual_start_date
+                    if "actual_start_date" in task_in.model_fields_set
+                    else task.actual_start_date,
+                    actual_end_date=task_in.actual_end_date
+                    if "actual_end_date" in task_in.model_fields_set
+                    else task.actual_end_date,
+                )
+            )
+        if task_in.model_fields_set <= {
+            "version",
+            "change_reason",
+            "phase_assignment",
+            "estimated_basis",
+            "actual_basis",
+        }:
+            normalized = task_in
+        return task_in, normalized, returning
+
+
+def _notify_task_update(returning, task, db, actor_id, task_in, before_snapshot):
+    """差し戻しと担当者変更を通知する。"""
+    if returning and task.assignee_id is not None:
+        NotificationService().emit(
+            db,
+            recipient_ids={task.assignee_id},
+            actor_id=actor_id,
+            project_id=task.project_id,
+            kind=NotificationType.TASK_RETURNED,
+            target_type=NotificationTargetType.TASK,
+            target_id=task.id,
+            version=task.version,
+            target_title=task.title,
+            context={"task_id": task.id},
+            excerpt=task_in.change_reason,
+        )
+    NotificationService().assignment_changed(
+        db,
+        project_id=task.project_id,
+        actor_id=actor_id,
+        target_type=NotificationTargetType.TASK,
+        target_id=task.id,
+        version=task.version,
+        previous_user_id=before_snapshot["assignee_id"],
+        recipient_id=task.assignee_id,
+        title=task.title,
+    )

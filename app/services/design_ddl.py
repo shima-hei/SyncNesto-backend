@@ -88,6 +88,26 @@ def generate_ddl(
     namespaces: set[str] = set()
     relation_names: set[tuple[str, str]] = set()
     targets = {**(external_tables or {}), **tables}
+    _table_definitions(
+        tables, relation_names, namespaces, definitions, auxiliary, warnings
+    )
+    if warnings:
+        return "", warnings
+
+    _foreign_keys(tables, targets, warnings, foreign_keys)
+    if warnings:
+        return "", warnings
+    schemas = [
+        f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(name)};"
+        for name in sorted(namespaces)
+    ]
+    return "\n\n".join([*schemas, *definitions, *foreign_keys, *auxiliary]), []
+
+
+def _table_definitions(
+    tables, relation_names, namespaces, definitions, auxiliary, warnings
+):
+    """テーブル本体とインデックスを組み立てる。"""
     for identifier, table in tables.items():
         try:
             if not all(map(valid_identifier, (table.namespace, table.physical_name))):
@@ -209,9 +229,10 @@ def generate_ddl(
             auxiliary.extend([*indexes, *comments])
         except ValueError as error:
             warnings.append(f"DB-{identifier}: {error}")
-    if warnings:
-        return "", warnings
 
+
+def _foreign_keys(tables, targets, warnings, foreign_keys):
+    """参照先を検証して外部キーを組み立てる。"""
     for identifier, table in tables.items():
         columns = {
             column.id: quote_identifier(column.physical_name)
@@ -255,11 +276,3 @@ def generate_ddl(
                 f"FOREIGN KEY ({local}) REFERENCES {label(target)} ({remote}) "
                 f"ON DELETE {constraint.on_delete} ON UPDATE {constraint.on_update};"
             )
-
-    if warnings:
-        return "", warnings
-    schemas = [
-        f"CREATE SCHEMA IF NOT EXISTS {quote_identifier(name)};"
-        for name in sorted(namespaces)
-    ]
-    return "\n\n".join([*schemas, *definitions, *foreign_keys, *auxiliary]), []

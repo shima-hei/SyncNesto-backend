@@ -3,20 +3,14 @@
 from collections import Counter, defaultdict
 from datetime import date, timezone
 
-from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import BadRequestError
-from app.models.audit_log import AuditLog
 from app.models.qa import QaItem
-from app.models.requirement import (
-    Requirement,
-    RequirementChangeLog,
-    RequirementDocument,
-)
-from app.models.task import Task, TaskChangeLog
-from app.models.test_design import TestCase, TestCaseIssue, TestDesign, TestExecution
+from app.models.task import Task
+from app.models.test_design import TestCase
 from app.models.user import User
+from app.repositories import project_overview_queries
 from app.repositories.project_overview import (
     GROUP_ITEM_LIMIT,
     ProjectOverviewRepository,
@@ -134,201 +128,13 @@ class ProjectOverviewService:
             )
 
         if self._can(db, user, project_id, "task:read"):
-            task_scope = (
-                Task.project_id == project_id,
-                Task.deleted_at.is_(None),
-                Task.task_type != "bug",
-            )
-            overdue_scope = (
-                Task.due_date < today,
-                Task.status.not_in(DONE_STATUSES),
-            )
-            blocked_scope = Task.status == "blocked"
-            total, done, overdue, blocked, oldest_overdue, oldest_blocked = db.execute(
-                select(
-                    func.count(Task.id),
-                    func.count(Task.id).filter(Task.status == "done"),
-                    func.count(Task.id).filter(*overdue_scope),
-                    func.count(Task.id).filter(blocked_scope),
-                    func.min(Task.due_date).filter(*overdue_scope),
-                    func.min(Task.due_date).filter(blocked_scope),
-                ).where(*task_scope)
-            ).one()
-            tasks = TaskOverview(
-                total=total, done=done, overdue=overdue, blocked=blocked
-            )
-            if blocked:
-                rows = self.repository.tasks(
-                    db,
-                    (*task_scope, blocked_scope),
-                    Task.updated_at.desc(),
-                    Task.id.desc(),
-                )
-                group(
-                    "task_blocked",
-                    blocked,
-                    task_items("task_blocked", "ブロック中", rows),
-                    oldest_blocked,
-                )
-            if overdue:
-                rows = self.repository.tasks(
-                    db,
-                    (*task_scope, *overdue_scope, ~blocked_scope),
-                    Task.due_date.asc(),
-                    Task.id.asc(),
-                )
-                group(
-                    "task_overdue",
-                    overdue,
-                    task_items("task_overdue", "期限超過", rows),
-                    oldest_overdue,
-                )
-            overdue_rows = db.scalars(
-                select(Task)
-                .where(*task_scope, *overdue_scope)
-                .order_by(Task.due_date, Task.id)
-                .limit(ATTENTION_LIMIT)
-            ).all()
-            overdue_ids = {task.id for task in overdue_rows}
-            attention.extend(
-                OverviewAttention(
-                    kind="task_overdue",
-                    code=task.task_code,
-                    title=task.title,
-                    state=f"{(today - task.due_date).days}日超過"
-                    if task.due_date
-                    else "期限超過",
-                    target_id=str(task.id),
-                )
-                for task in overdue_rows
-            )
-            attention.extend(
-                OverviewAttention(
-                    kind="task_blocked",
-                    code=task.task_code,
-                    title=task.title,
-                    state="ブロック中",
-                    target_id=str(task.id),
-                )
-                for task in db.scalars(
-                    select(Task)
-                    .where(
-                        *task_scope,
-                        Task.status == "blocked",
-                        Task.id.not_in(overdue_ids),
-                    )
-                    .order_by(Task.updated_at.desc(), Task.id.desc())
-                    .limit(ATTENTION_LIMIT)
-                )
-            )
-
-            issue_scope = (
-                Task.project_id == project_id,
-                Task.deleted_at.is_(None),
-                Task.task_type == "bug",
-            )
-            open_scope = Task.status.not_in(DONE_STATUSES)
-            issue_total, issue_open, oldest_issue = db.execute(
-                select(
-                    func.count(Task.id),
-                    func.count(Task.id).filter(open_scope),
-                    func.min(Task.due_date).filter(open_scope),
-                ).where(*issue_scope)
-            ).one()
-            issues = IssueOverview(total=issue_total, open=issue_open)
-            if issue_open:
-                rows = self.repository.tasks(
-                    db,
-                    (*issue_scope, open_scope),
-                    (Task.priority == "critical").desc(),
-                    (Task.priority == "high").desc(),
-                    Task.updated_at.desc(),
-                    Task.id.desc(),
-                )
-                group(
-                    "issue_open",
-                    issue_open,
-                    task_items("issue_open", "未解決", rows),
-                    oldest_issue,
-                )
+            tasks = self._task_overview(project_id, today, db, group, attention)
+            issues, issue_scope = self._issue_overview(project_id, db, group)
         else:
             issue_scope = None
 
         if self._can(db, user, project_id, "test_case:read"):
-            designs = self.designs.repository.list_designs(db, project_id)
-            active_cases: list[TestCase] = []
-            current_sources: dict[str, dict] = {}
-            cases_by_design: dict[int, list[TestCase]] = defaultdict(list)
-            for case in db.scalars(
-                select(TestCase)
-                .join(TestDesign, TestDesign.id == TestCase.design_id)
-                .where(
-                    TestDesign.project_id == project_id,
-                    TestDesign.deleted_at.is_(None),
-                )
-            ):
-                cases_by_design[case.design_id].append(case)
-            for design in designs:
-                sources = case_sources(self.designs.read(db, design))
-                for case in cases_by_design[design.id]:
-                    source = sources.get(case_key(case))
-                    if source is not None:
-                        active_cases.append(case)
-                        current_sources[str(case.id)] = source
-            counts = Counter(case.status for case in active_cases)
-            failed = [case for case in active_cases if case.status == "failed"]
-            linked_ids = set()
-            if failed:
-                linked_ids = set(
-                    db.scalars(
-                        select(TestCaseIssue.case_id)
-                        .join(Task, Task.id == TestCaseIssue.task_id)
-                        .where(
-                            TestCaseIssue.case_id.in_([case.id for case in failed]),
-                            Task.project_id == project_id,
-                            Task.deleted_at.is_(None),
-                        )
-                    )
-                )
-            tests = TestOverview(
-                total=len(active_cases),
-                executed=counts["passed"] + counts["failed"],
-                passed=counts["passed"],
-                failed=counts["failed"],
-                not_run=counts["not_run"],
-                failed_without_issue=sum(case.id not in linked_ids for case in failed),
-            )
-            # Issue未登録NGを先に示し、同じケースをNGとして重複表示しない。
-            failed.sort(
-                key=lambda case: (case.id in linked_ids, case.design_id, case.position)
-            )
-
-            def failed_item(case: TestCase) -> OverviewAttentionItem:
-                item = current_sources[str(case.id)].get("item") or {}
-                return OverviewAttentionItem(
-                    kind="test_failed_no_issue"
-                    if case.id not in linked_ids
-                    else "test_failed",
-                    code=str(item.get("code") or "テストケース"),
-                    title=str(item.get("content") or "テストケース"),
-                    state="Issue未登録のNG" if case.id not in linked_ids else "NG",
-                    target_id=str(case.id),
-                    design_id=case.design_id,
-                )
-
-            attention.extend(failed_item(case) for case in failed[:ATTENTION_LIMIT])
-            unlinked = tests.failed_without_issue
-            for kind, cases in (
-                ("test_failed_no_issue", failed[:unlinked]),
-                ("test_failed", failed[unlinked:]),
-            ):
-                if cases:
-                    group(
-                        kind,
-                        len(cases),
-                        [failed_item(case) for case in cases[:GROUP_ITEM_LIMIT]],
-                    )
-
+            tests = self._test_overview(db, project_id, attention, group)
         if issue_scope is not None:
             attention.extend(
                 OverviewAttention(
@@ -338,88 +144,15 @@ class ProjectOverviewService:
                     state="未解決",
                     target_id=str(task.id),
                 )
-                for task in db.scalars(
-                    select(Task)
-                    .where(*issue_scope, Task.status.not_in(DONE_STATUSES))
-                    .order_by(
-                        (Task.priority == "critical").desc(),
-                        (Task.priority == "high").desc(),
-                        Task.updated_at.desc(),
-                    )
-                    .limit(ATTENTION_LIMIT)
+                for task in project_overview_queries.open_issues(
+                    db, issue_scope, DONE_STATUSES, ATTENTION_LIMIT
                 ).all()
             )
 
         if self._can(db, user, project_id, "requirement:read"):
-            coverage = self.collaboration.repository.coverage(db, project_id, None)
-            uncovered_ids = [
-                requirement_id for requirement_id, count in coverage if count == 0
-            ]
-            requirements = RequirementOverview(
-                total=len(coverage),
-                covered=len(coverage) - len(uncovered_ids),
-                uncovered=len(uncovered_ids),
-            )
-            if uncovered_ids:
-                uncovered_items = [
-                    OverviewAttentionItem(
-                        kind="requirement_uncovered",
-                        code=requirement.requirement_code,
-                        title=requirement.title,
-                        state="テスト未カバー",
-                        target_id=str(requirement.id),
-                        document_id=requirement.document_id,
-                    )
-                    for requirement in db.scalars(
-                        select(Requirement)
-                        .where(Requirement.id.in_(uncovered_ids))
-                        .order_by(Requirement.id)
-                        .limit(ATTENTION_LIMIT)
-                    )
-                ]
-                attention.extend(uncovered_items)
-                group(
-                    "requirement_uncovered",
-                    len(uncovered_ids),
-                    uncovered_items[:GROUP_ITEM_LIMIT],
-                )
-
+            requirements = self._requirement_overview(db, project_id, attention, group)
         if self._can(db, user, project_id, "qa:read"):
-            guest = is_guest(user)
-            qa_scope = self.repository.qa_scope(project_id, customer_only=guest)
-            counts = self.repository.qa_counts(db, qa_scope, today)
-            qa = QaOverview(
-                total=counts.total,
-                unresolved=counts.unresolved,
-                overdue=counts.overdue,
-                blocks_approval=None if guest else counts.blocks_approval,
-            )
-            # 「承認前に解決」は社内の情報なので、ゲスト種別には種類ごと返さない。
-            if counts.blocks_approval and not guest:
-                qa_rows = self.repository.qa(
-                    db, (*qa_scope, QaItem.blocks_approval.is_(True))
-                )
-                group(
-                    "qa_blocks_approval",
-                    counts.blocks_approval,
-                    qa_items("qa_blocks_approval", qa_rows),
-                    counts.oldest_blocking,
-                )
-            if counts.overdue:
-                overdue_qa = (*qa_scope, QaItem.due_date < today)
-                qa_rows = self.repository.qa(
-                    db,
-                    overdue_qa
-                    if guest
-                    else (*overdue_qa, QaItem.blocks_approval.is_(False)),
-                )
-                group(
-                    "qa_overdue",
-                    counts.overdue,
-                    qa_items("qa_overdue", qa_rows),
-                    counts.oldest_overdue,
-                )
-
+            qa = self._qa_overview(user, project_id, db, today, group)
         return ProjectOverviewRead(
             requirements=requirements,
             tasks=tasks,
@@ -447,151 +180,18 @@ class ProjectOverviewService:
         items: list[ProjectActivity] = []
 
         if self._can(db, user, project_id, "requirement:read"):
-            requirement_rows = db.execute(
-                select(RequirementChangeLog, RequirementDocument, Requirement)
-                .join(
-                    RequirementDocument,
-                    RequirementDocument.id == RequirementChangeLog.document_id,
-                )
-                .outerjoin(
-                    Requirement,
-                    (Requirement.id == RequirementChangeLog.target_id)
-                    & (RequirementChangeLog.target_type == "requirement_item")
-                    & (Requirement.document_id == RequirementDocument.id),
-                )
-                .where(
-                    RequirementDocument.project_id == project_id,
-                    RequirementDocument.deleted_at.is_(None),
-                    RequirementChangeLog.target_type.in_(
-                        ("document", "requirement_item")
-                    ),
-                )
-                .order_by(
-                    RequirementChangeLog.changed_at.desc(),
-                    RequirementChangeLog.id.desc(),
-                )
-                .limit(fetch_limit)
-            ).all()
-            items.extend(
-                ProjectActivity(
-                    kind="requirement",
-                    action=log.action,
-                    code=requirement.requirement_code
-                    if requirement
-                    else document.document_code,
-                    title=requirement.title if requirement else document.title,
-                    target_id=str(requirement.id if requirement else document.id),
-                    document_id=document.id,
-                    occurred_at=log.changed_at,
-                    actor_name=str(log.changed_by) if log.changed_by else None,
-                )
-                for log, document, requirement in requirement_rows
-            )
-
+            _requirement_activity(db, project_id, fetch_limit, items)
         if self._can(db, user, project_id, "task:read"):
-            task_rows = db.execute(
-                select(TaskChangeLog, Task)
-                .join(Task, Task.id == TaskChangeLog.target_id)
-                .where(
-                    TaskChangeLog.project_id == project_id,
-                    TaskChangeLog.target_type == "task",
-                    Task.project_id == project_id,
-                    Task.deleted_at.is_(None),
-                )
-                .order_by(TaskChangeLog.changed_at.desc(), TaskChangeLog.id.desc())
-                .limit(fetch_limit)
-            ).all()
-            items.extend(
-                ProjectActivity(
-                    kind="issue" if task.task_type == "bug" else "task",
-                    action=(
-                        "completed"
-                        if log.action == "status.changed"
-                        and (log.new_value or {}).get("status") == "done"
-                        else log.action
-                    ),
-                    code=task.task_code,
-                    title=task.title,
-                    target_id=str(task.id),
-                    occurred_at=log.changed_at,
-                    actor_name=str(log.changed_by) if log.changed_by else None,
-                )
-                for log, task in task_rows
-            )
-
+            _task_activity(db, project_id, fetch_limit, items)
         if self._can(db, user, project_id, "test_plan:read"):
-            design_rows = db.execute(
-                select(AuditLog, TestDesign)
-                .join(TestDesign, TestDesign.id == AuditLog.resource_id)
-                .where(
-                    AuditLog.project_id == project_id,
-                    AuditLog.resource_type == "test_design",
-                    AuditLog.event_type.in_(
-                        (
-                            "test_design.created",
-                            "test_design.updated",
-                        )
-                    ),
-                    TestDesign.project_id == project_id,
-                    TestDesign.deleted_at.is_(None),
-                )
-                .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
-                .limit(fetch_limit)
-            ).all()
-            items.extend(
-                ProjectActivity(
-                    kind="test_design",
-                    action=log.event_type.removeprefix("test_design."),
-                    code=design.name,
-                    title=design.name,
-                    target_id=str(design.id),
-                    design_id=design.id,
-                    occurred_at=log.created_at,
-                    actor_name=str(log.actor_user_id) if log.actor_user_id else None,
-                )
-                for log, design in design_rows
-            )
-
+            _design_activity(db, project_id, fetch_limit, items)
         if self._can(db, user, project_id, "test_case:read"):
-            execution_rows = db.execute(
-                select(TestExecution, TestCase)
-                .join(TestCase, TestCase.id == TestExecution.case_id)
-                .join(TestDesign, TestDesign.id == TestCase.design_id)
-                .where(
-                    TestDesign.project_id == project_id, TestDesign.deleted_at.is_(None)
-                )
-                .order_by(TestExecution.executed_at.desc(), TestExecution.id.desc())
-                .limit(fetch_limit)
-            ).all()
-            items.extend(
-                ProjectActivity(
-                    kind="test_execution",
-                    action=execution.status,
-                    code=str(
-                        (execution.source.get("item") or {}).get("code")
-                        or "テストケース"
-                    ),
-                    title=str(
-                        (execution.source.get("item") or {}).get("content")
-                        or "テスト実行"
-                    ),
-                    target_id=str(case.id),
-                    design_id=case.design_id,
-                    occurred_at=execution.executed_at,
-                    actor_name=str(execution.executed_by)
-                    if execution.executed_by
-                    else None,
-                )
-                for execution, case in execution_rows
-            )
-
+            _test_activity(db, project_id, fetch_limit, items)
         actor_ids = {int(item.actor_name) for item in items if item.actor_name}
         names = (
             {
                 user_id: name
-                for user_id, name in db.execute(
-                    select(User.id, User.name).where(User.id.in_(actor_ids))
-                )
+                for user_id, name in project_overview_queries.actor_names(db, actor_ids)
             }
             if actor_ids
             else {}
@@ -614,3 +214,327 @@ class ProjectOverviewService:
             page_size=page_size,
             has_more=len(items) > start + page_size,
         )
+
+    def _task_overview(self, project_id, today, db, group, attention):
+        """タスク集計と優先対応を作る。"""
+        task_scope = (
+            Task.project_id == project_id,
+            Task.deleted_at.is_(None),
+            Task.task_type != "bug",
+        )
+        overdue_scope = (
+            Task.due_date < today,
+            Task.status.not_in(DONE_STATUSES),
+        )
+        blocked_scope = Task.status == "blocked"
+        total, done, overdue, blocked, oldest_overdue, oldest_blocked = (
+            project_overview_queries.task_counts(
+                db, overdue_scope, blocked_scope, task_scope
+            ).one()
+        )
+        tasks = TaskOverview(total=total, done=done, overdue=overdue, blocked=blocked)
+        if blocked:
+            rows = self.repository.tasks(
+                db,
+                (*task_scope, blocked_scope),
+                Task.updated_at.desc(),
+                Task.id.desc(),
+            )
+            group(
+                "task_blocked",
+                blocked,
+                task_items("task_blocked", "ブロック中", rows),
+                oldest_blocked,
+            )
+        if overdue:
+            rows = self.repository.tasks(
+                db,
+                (*task_scope, *overdue_scope, ~blocked_scope),
+                Task.due_date.asc(),
+                Task.id.asc(),
+            )
+            group(
+                "task_overdue",
+                overdue,
+                task_items("task_overdue", "期限超過", rows),
+                oldest_overdue,
+            )
+        overdue_rows = project_overview_queries.overdue_tasks(
+            db, task_scope, overdue_scope, ATTENTION_LIMIT
+        ).all()
+        overdue_ids = {task.id for task in overdue_rows}
+        attention.extend(
+            OverviewAttention(
+                kind="task_overdue",
+                code=task.task_code,
+                title=task.title,
+                state=f"{(today - task.due_date).days}日超過"
+                if task.due_date
+                else "期限超過",
+                target_id=str(task.id),
+            )
+            for task in overdue_rows
+        )
+        attention.extend(
+            OverviewAttention(
+                kind="task_blocked",
+                code=task.task_code,
+                title=task.title,
+                state="ブロック中",
+                target_id=str(task.id),
+            )
+            for task in project_overview_queries.blocked_tasks(
+                db, task_scope, overdue_ids, ATTENTION_LIMIT
+            )
+        )
+        return tasks
+
+    def _issue_overview(self, project_id, db, group):
+        """不具合の未解決件数を集計する。"""
+        issue_scope = (
+            Task.project_id == project_id,
+            Task.deleted_at.is_(None),
+            Task.task_type == "bug",
+        )
+        open_scope = Task.status.not_in(DONE_STATUSES)
+        issue_total, issue_open, oldest_issue = project_overview_queries.issue_counts(
+            db, open_scope, issue_scope
+        ).one()
+        issues = IssueOverview(total=issue_total, open=issue_open)
+        if issue_open:
+            rows = self.repository.tasks(
+                db,
+                (*issue_scope, open_scope),
+                (Task.priority == "critical").desc(),
+                (Task.priority == "high").desc(),
+                Task.updated_at.desc(),
+                Task.id.desc(),
+            )
+            group(
+                "issue_open",
+                issue_open,
+                task_items("issue_open", "未解決", rows),
+                oldest_issue,
+            )
+        return issues, issue_scope
+
+    def _test_overview(self, db, project_id, attention, group):
+        """現行ケースの失敗と未起票を集計する。"""
+        designs = self.designs.repository.list_designs(db, project_id)
+        active_cases: list[TestCase] = []
+        current_sources: dict[str, dict] = {}
+        cases_by_design: dict[int, list[TestCase]] = defaultdict(list)
+        for case in project_overview_queries.cases(db, project_id):
+            cases_by_design[case.design_id].append(case)
+        for design in designs:
+            sources = case_sources(self.designs.read(db, design))
+            for case in cases_by_design[design.id]:
+                source = sources.get(case_key(case))
+                if source is not None:
+                    active_cases.append(case)
+                    current_sources[str(case.id)] = source
+        counts = Counter(case.status for case in active_cases)
+        failed = [case for case in active_cases if case.status == "failed"]
+        linked_ids = set()
+        if failed:
+            linked_ids = set(
+                project_overview_queries.linked_cases(db, failed, project_id)
+            )
+        tests = TestOverview(
+            total=len(active_cases),
+            executed=counts["passed"] + counts["failed"],
+            passed=counts["passed"],
+            failed=counts["failed"],
+            not_run=counts["not_run"],
+            failed_without_issue=sum(case.id not in linked_ids for case in failed),
+        )
+        # Issue未登録NGを先に示し、同じケースをNGとして重複表示しない。
+        failed.sort(
+            key=lambda case: (case.id in linked_ids, case.design_id, case.position)
+        )
+
+        def failed_item(case: TestCase) -> OverviewAttentionItem:
+            item = current_sources[str(case.id)].get("item") or {}
+            return OverviewAttentionItem(
+                kind="test_failed_no_issue"
+                if case.id not in linked_ids
+                else "test_failed",
+                code=str(item.get("code") or "テストケース"),
+                title=str(item.get("content") or "テストケース"),
+                state="Issue未登録のNG" if case.id not in linked_ids else "NG",
+                target_id=str(case.id),
+                design_id=case.design_id,
+            )
+
+        attention.extend(failed_item(case) for case in failed[:ATTENTION_LIMIT])
+        unlinked = tests.failed_without_issue
+        for kind, cases in (
+            ("test_failed_no_issue", failed[:unlinked]),
+            ("test_failed", failed[unlinked:]),
+        ):
+            if cases:
+                group(
+                    kind,
+                    len(cases),
+                    [failed_item(case) for case in cases[:GROUP_ITEM_LIMIT]],
+                )
+        return tests
+
+    def _requirement_overview(self, db, project_id, attention, group):
+        """要件の未網羅項目を集計する。"""
+        coverage = self.collaboration.repository.coverage(db, project_id, None)
+        uncovered_ids = [
+            requirement_id for requirement_id, count in coverage if count == 0
+        ]
+        requirements = RequirementOverview(
+            total=len(coverage),
+            covered=len(coverage) - len(uncovered_ids),
+            uncovered=len(uncovered_ids),
+        )
+        if uncovered_ids:
+            uncovered_items = [
+                OverviewAttentionItem(
+                    kind="requirement_uncovered",
+                    code=requirement.requirement_code,
+                    title=requirement.title,
+                    state="テスト未カバー",
+                    target_id=str(requirement.id),
+                    document_id=requirement.document_id,
+                )
+                for requirement in project_overview_queries.uncovered_requirements(
+                    db, uncovered_ids, ATTENTION_LIMIT
+                )
+            ]
+            attention.extend(uncovered_items)
+            group(
+                "requirement_uncovered",
+                len(uncovered_ids),
+                uncovered_items[:GROUP_ITEM_LIMIT],
+            )
+        return requirements
+
+    def _qa_overview(self, user, project_id, db, today, group):
+        """利用者の公開範囲で質問を集計する。"""
+        guest = is_guest(user)
+        qa_scope = self.repository.qa_scope(project_id, customer_only=guest)
+        counts = self.repository.qa_counts(db, qa_scope, today)
+        qa = QaOverview(
+            total=counts.total,
+            unresolved=counts.unresolved,
+            overdue=counts.overdue,
+            blocks_approval=None if guest else counts.blocks_approval,
+        )
+        # 「承認前に解決」は社内の情報なので、ゲスト種別には種類ごと返さない。
+        if counts.blocks_approval and not guest:
+            qa_rows = self.repository.qa(
+                db, (*qa_scope, QaItem.blocks_approval.is_(True))
+            )
+            group(
+                "qa_blocks_approval",
+                counts.blocks_approval,
+                qa_items("qa_blocks_approval", qa_rows),
+                counts.oldest_blocking,
+            )
+        if counts.overdue:
+            overdue_qa = (*qa_scope, QaItem.due_date < today)
+            qa_rows = self.repository.qa(
+                db,
+                overdue_qa
+                if guest
+                else (*overdue_qa, QaItem.blocks_approval.is_(False)),
+            )
+            group(
+                "qa_overdue",
+                counts.overdue,
+                qa_items("qa_overdue", qa_rows),
+                counts.oldest_overdue,
+            )
+        return qa
+
+
+def _requirement_activity(db, project_id, fetch_limit, items):
+    """要件の活動を追加する。"""
+    requirement_rows = project_overview_queries.requirement_history(
+        db, project_id, fetch_limit
+    ).all()
+    items.extend(
+        ProjectActivity(
+            kind="requirement",
+            action=log.action,
+            code=requirement.requirement_code
+            if requirement
+            else document.document_code,
+            title=requirement.title if requirement else document.title,
+            target_id=str(requirement.id if requirement else document.id),
+            document_id=document.id,
+            occurred_at=log.changed_at,
+            actor_name=str(log.changed_by) if log.changed_by else None,
+        )
+        for log, document, requirement in requirement_rows
+    )
+
+
+def _task_activity(db, project_id, fetch_limit, items):
+    """タスクの活動を追加する。"""
+    task_rows = project_overview_queries.task_history(db, project_id, fetch_limit).all()
+    items.extend(
+        ProjectActivity(
+            kind="issue" if task.task_type == "bug" else "task",
+            action=(
+                "completed"
+                if log.action == "status.changed"
+                and (log.new_value or {}).get("status") == "done"
+                else log.action
+            ),
+            code=task.task_code,
+            title=task.title,
+            target_id=str(task.id),
+            occurred_at=log.changed_at,
+            actor_name=str(log.changed_by) if log.changed_by else None,
+        )
+        for log, task in task_rows
+    )
+
+
+def _design_activity(db, project_id, fetch_limit, items):
+    """設計の活動を追加する。"""
+    design_rows = project_overview_queries.design_history(
+        db, project_id, fetch_limit
+    ).all()
+    items.extend(
+        ProjectActivity(
+            kind="test_design",
+            action=log.event_type.removeprefix("test_design."),
+            code=design.name,
+            title=design.name,
+            target_id=str(design.id),
+            design_id=design.id,
+            occurred_at=log.created_at,
+            actor_name=str(log.actor_user_id) if log.actor_user_id else None,
+        )
+        for log, design in design_rows
+    )
+
+
+def _test_activity(db, project_id, fetch_limit, items):
+    """テスト実行の活動を追加する。"""
+    execution_rows = project_overview_queries.execution_history(
+        db, project_id, fetch_limit
+    ).all()
+    items.extend(
+        ProjectActivity(
+            kind="test_execution",
+            action=execution.status,
+            code=str(
+                (execution.source.get("item") or {}).get("code") or "テストケース"
+            ),
+            title=str(
+                (execution.source.get("item") or {}).get("content") or "テスト実行"
+            ),
+            target_id=str(case.id),
+            design_id=case.design_id,
+            occurred_at=execution.executed_at,
+            actor_name=str(execution.executed_by) if execution.executed_by else None,
+        )
+        for execution, case in execution_rows
+    )

@@ -1,12 +1,12 @@
 """旧履歴と新依頼を、権限・時点・IDを混同せず一覧する。"""
 
-from sqlalchemy import DateTime, exists, false, func, or_, select
+from sqlalchemy import DateTime, exists, false, or_, select
 
 from app.core.exceptions import FixedApprovalTooLargeError
 from app.models.fixed_approval import FixedApprovalRequest, LegacyApprovalImport
 from app.models.guest_fixed_approval import FixedApprovalGuestBinding
 from app.models.requirement import RequirementApproval, RequirementDocument
-from app.models.user import User
+from app.repositories import fixed_approval_history_queries as history_queries
 from app.schemas.fixed_approval import (
     FixedApprovalHistoryItem,
     FixedApprovalHistoryPage,
@@ -134,153 +134,27 @@ class FixedApprovalHistoryService:
                 project_id, kinds, document_read=document_read
             )
             native = native_visible
-            legacy = self.repository.legacy_visible(project_id)
-            legacy_kind = {
-                "requirement": "requirement_item",
-                "requirement_document": "document",
-            }.get(target_kind, target_kind)
-            old_exists = exists(
-                select(RequirementApproval.id)
-                .join(RequirementDocument)
-                .where(
-                    RequirementApproval.id == LegacyApprovalImport.legacy_approval_id,
-                    RequirementDocument.project_id == project_id,
-                )
+            native, legacy, archive, archive_model = self._history_filters(
+                native,
+                project_id,
+                target_kind,
+                publication_id,
+                audience,
+                source_id,
+                status,
+                mine,
+                actor,
             )
-            archive_latest = (
-                select(LegacyApprovalImport)
-                .where(
-                    LegacyApprovalImport.project_id == project_id,
-                    ~old_exists,
-                )
-                .distinct(LegacyApprovalImport.legacy_approval_id)
-                .order_by(
-                    LegacyApprovalImport.legacy_approval_id,
-                    LegacyApprovalImport.created_at.desc(),
-                    LegacyApprovalImport.id.desc(),
-                )
-                .subquery()
-            )
-            from sqlalchemy.orm import aliased
-
-            archive_model = aliased(LegacyApprovalImport, archive_latest)
-            archive = select(archive_model)
-            external = select(FixedApprovalGuestBinding.approval_id).where(
-                FixedApprovalGuestBinding.approval_id == FixedApprovalRequest.id
-            )
-            if publication_id:
-                external = external.where(
-                    FixedApprovalGuestBinding.publication_id == publication_id
-                )
-            if audience == "guest" or publication_id:
-                native = native.where(exists(external))
-                legacy, archive = legacy.where(false()), archive.where(false())
-            elif audience == "internal":
-                native = native.where(~exists(external))
-            if target_kind:
-                native = native.where(FixedApprovalRequest.target_kind == target_kind)
-                legacy = legacy.where(RequirementApproval.target_type == legacy_kind)
-                archive = archive.where(
-                    archive_model.source["target_type"].as_string() == legacy_kind
-                )
-            if source_id:
-                native = native.where(FixedApprovalRequest.source_id == source_id)
-                legacy = legacy.where(RequirementApproval.target_id == source_id)
-                archive = archive.where(
-                    archive_model.source["target_id"].as_integer() == source_id
-                )
-            if status:
-                native = native.where(FixedApprovalRequest.status == status)
-                legacy = legacy.where(RequirementApproval.status == status)
-                archive = archive.where(
-                    archive_model.source["status"].as_string() == status
-                )
-                if status == "requested":
-                    legacy = legacy.where(
-                        ~exists(
-                            select(LegacyApprovalImport.id).where(
-                                LegacyApprovalImport.project_id == project_id,
-                                LegacyApprovalImport.legacy_approval_id
-                                == RequirementApproval.id,
-                                LegacyApprovalImport.mode == "switch",
-                            )
-                        )
-                    )
-                    archive = archive.where(archive_model.mode != "switch")
-            if mine:
-                native = native.where(
-                    or_(
-                        FixedApprovalRequest.requester_id == actor.id,
-                        FixedApprovalRequest.approver_id == actor.id,
-                    )
-                )
-                legacy = legacy.where(
-                    or_(
-                        RequirementApproval.requested_by == actor.id,
-                        RequirementApproval.approver_id == actor.id,
-                    )
-                )
-                archive = archive.where(
-                    or_(
-                        archive_model.source["requested_by"].as_integer() == actor.id,
-                        archive_model.source["approver_id"].as_integer() == actor.id,
-                    )
-                )
             # 並べ替えに使う値だけを読み、本文と証跡は表示するページの分だけ組み立てる。
-            total, entries = 0, []
-            limit = page * page_size
-            fixed = FixedApprovalRequest
-            if scheme != "legacy":
-                total += (
-                    db.scalar(select(func.count()).select_from(native.subquery())) or 0
-                )
-                entries += [
-                    (created_at, "fixed", str(identity), identity, "fixed")
-                    for identity, created_at in db.execute(
-                        native.with_only_columns(fixed.id, fixed.created_at)
-                        .order_by(fixed.created_at.desc(), fixed.id.desc())
-                        .limit(limit)
-                    )
-                ]
-            if scheme != "fixed":
-                total += (
-                    db.scalar(select(func.count()).select_from(legacy.subquery())) or 0
-                )
-                total += (
-                    db.scalar(select(func.count()).select_from(archive.subquery())) or 0
-                )
-                entries += [
-                    (row.requested_at, "legacy", str(row.id), row, "legacy")
-                    for row in db.scalars(
-                        legacy.order_by(
-                            RequirementApproval.requested_at.desc(),
-                            RequirementApproval.id.desc(),
-                        ).limit(limit)
-                    )
-                ]
-                requested_at = (
-                    archive_model.source["requested_at"]
-                    .as_string()
-                    .cast(DateTime(timezone=True))
-                )
-                entries += [
-                    (created_at, "legacy", str(legacy_id), identity, "archive")
-                    for identity, legacy_id, created_at in db.execute(
-                        archive.with_only_columns(
-                            archive_model.id,
-                            archive_model.legacy_approval_id,
-                            requested_at,
-                        )
-                        .order_by(requested_at.desc())
-                        .limit(limit)
-                    )
-                ]
+            total, entries, fixed = _history_entries(
+                page, page_size, scheme, db, native, legacy, archive, archive_model
+            )
             entries.sort(key=lambda entry: entry[:3], reverse=True)
             visible = entries[(page - 1) * page_size : page * page_size]
             shown = [item[3] for item in visible if item[4] == "fixed"]
             natives = {
                 row.id: row
-                for row in db.scalars(select(fixed).where(fixed.id.in_(shown)))
+                for row in history_queries.visible_requests(db, fixed, shown)
             }
             visible_items = [
                 self._native_item(natives[target])
@@ -290,34 +164,175 @@ class FixedApprovalHistoryService:
                 else self._archived_row(db, actor, project_id, target, native_visible)
                 for *_, target, origin in visible
             ]
-            user_ids = {
-                identity
-                for item in visible_items
-                for identity in (item.requester_id, item.approver_id)
-            }
-            names = (
-                {
-                    identity: name
-                    for identity, name in db.execute(
-                        select(User.id, User.name).where(
-                            User.id.in_(user_ids), User.deleted_at.is_(None)
+            return _history_page(visible_items, db, total, page, page_size)
+
+    def _history_filters(
+        self,
+        native,
+        project_id,
+        target_kind,
+        publication_id,
+        audience,
+        source_id,
+        status,
+        mine,
+        actor,
+    ):
+        """統合前後の履歴に同じ絞り込みを適用する。"""
+        legacy = self.repository.legacy_visible(project_id)
+        legacy_kind = {
+            "requirement": "requirement_item",
+            "requirement_document": "document",
+        }.get(target_kind, target_kind)
+        old_exists = exists(
+            select(RequirementApproval.id)
+            .join(RequirementDocument)
+            .where(
+                RequirementApproval.id == LegacyApprovalImport.legacy_approval_id,
+                RequirementDocument.project_id == project_id,
+            )
+        )
+        archive_latest = (
+            select(LegacyApprovalImport)
+            .where(
+                LegacyApprovalImport.project_id == project_id,
+                ~old_exists,
+            )
+            .distinct(LegacyApprovalImport.legacy_approval_id)
+            .order_by(
+                LegacyApprovalImport.legacy_approval_id,
+                LegacyApprovalImport.created_at.desc(),
+                LegacyApprovalImport.id.desc(),
+            )
+            .subquery()
+        )
+        from sqlalchemy.orm import aliased
+
+        archive_model = aliased(LegacyApprovalImport, archive_latest)
+        archive = select(archive_model)
+        external = select(FixedApprovalGuestBinding.approval_id).where(
+            FixedApprovalGuestBinding.approval_id == FixedApprovalRequest.id
+        )
+        if publication_id:
+            external = external.where(
+                FixedApprovalGuestBinding.publication_id == publication_id
+            )
+        if audience == "guest" or publication_id:
+            native = native.where(exists(external))
+            legacy, archive = legacy.where(false()), archive.where(false())
+        elif audience == "internal":
+            native = native.where(~exists(external))
+        if target_kind:
+            native = native.where(FixedApprovalRequest.target_kind == target_kind)
+            legacy = legacy.where(RequirementApproval.target_type == legacy_kind)
+            archive = archive.where(
+                archive_model.source["target_type"].as_string() == legacy_kind
+            )
+        if source_id:
+            native = native.where(FixedApprovalRequest.source_id == source_id)
+            legacy = legacy.where(RequirementApproval.target_id == source_id)
+            archive = archive.where(
+                archive_model.source["target_id"].as_integer() == source_id
+            )
+        if status:
+            native = native.where(FixedApprovalRequest.status == status)
+            legacy = legacy.where(RequirementApproval.status == status)
+            archive = archive.where(
+                archive_model.source["status"].as_string() == status
+            )
+            if status == "requested":
+                legacy = legacy.where(
+                    ~exists(
+                        select(LegacyApprovalImport.id).where(
+                            LegacyApprovalImport.project_id == project_id,
+                            LegacyApprovalImport.legacy_approval_id
+                            == RequirementApproval.id,
+                            LegacyApprovalImport.mode == "switch",
                         )
                     )
+                )
+                archive = archive.where(archive_model.mode != "switch")
+        if mine:
+            native = native.where(
+                or_(
+                    FixedApprovalRequest.requester_id == actor.id,
+                    FixedApprovalRequest.approver_id == actor.id,
+                )
+            )
+            legacy = legacy.where(
+                or_(
+                    RequirementApproval.requested_by == actor.id,
+                    RequirementApproval.approver_id == actor.id,
+                )
+            )
+            archive = archive.where(
+                or_(
+                    archive_model.source["requested_by"].as_integer() == actor.id,
+                    archive_model.source["approver_id"].as_integer() == actor.id,
+                )
+            )
+        return native, legacy, archive, archive_model
+
+
+def _history_entries(
+    page, page_size, scheme, db, native, legacy, archive, archive_model
+):
+    """並べ替えに必要な各履歴の先頭だけを取得する。"""
+    total, entries = 0, []
+    limit = page * page_size
+    fixed = FixedApprovalRequest
+    if scheme != "legacy":
+        total += history_queries.count_native(db, native) or 0
+        entries += [
+            (created_at, "fixed", str(identity), identity, "fixed")
+            for identity, created_at in history_queries.native_head(
+                db, native, fixed, limit
+            )
+        ]
+    if scheme != "fixed":
+        total += history_queries.count_legacy(db, legacy) or 0
+        total += history_queries.count_archive(db, archive) or 0
+        entries += [
+            (row.requested_at, "legacy", str(row.id), row, "legacy")
+            for row in history_queries.legacy_head(db, legacy, limit)
+        ]
+        requested_at = (
+            archive_model.source["requested_at"]
+            .as_string()
+            .cast(DateTime(timezone=True))
+        )
+        entries += [
+            (created_at, "legacy", str(legacy_id), identity, "archive")
+            for identity, legacy_id, created_at in history_queries.archive_head(
+                db, archive, archive_model, requested_at, limit
+            )
+        ]
+    return total, entries, fixed
+
+
+def _history_page(visible_items, db, total, page, page_size):
+    """表示する申請者と承認者の名前を解決する。"""
+    user_ids = {
+        identity
+        for item in visible_items
+        for identity in (item.requester_id, item.approver_id)
+    }
+    names = (
+        {identity: name for identity, name in history_queries.actor_names(db, user_ids)}
+        if user_ids
+        else {}
+    )
+    return FixedApprovalHistoryPage(
+        items=[
+            item.model_copy(
+                update={
+                    "requester_name": names.get(item.requester_id),
+                    "approver_name": names.get(item.approver_id),
                 }
-                if user_ids
-                else {}
             )
-            return FixedApprovalHistoryPage(
-                items=[
-                    item.model_copy(
-                        update={
-                            "requester_name": names.get(item.requester_id),
-                            "approver_name": names.get(item.approver_id),
-                        }
-                    )
-                    for item in visible_items
-                ],
-                total=total,
-                page=page,
-                page_size=page_size,
-            )
+            for item in visible_items
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )

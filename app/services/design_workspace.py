@@ -27,6 +27,7 @@ from app.models.specification import (
     SpecificationRevision,
 )
 from app.models.user import User
+from app.repositories import design_workspace_queries
 from app.repositories.specification import SUMMARY_COLUMNS
 from app.schemas.design_content import ArtifactKind, ScreenKind
 from app.schemas.design_workspace import (
@@ -755,231 +756,33 @@ class DesignWorkspaceService:
                 collection_id,
                 "api_set" if kind == "api" else "db_model",
             )
-        projection = select(
-            Specification.id,
-            Specification.kind,
-            Specification.title,
-            Specification.summary,
-            Specification.status,
-            Specification.version,
-            Specification.updated_at,
-            Specification.content["collection_id"].as_string().label("collection_id"),
-            Specification.content[
-                {"screen": "route", "api": "path", "database": "physical_name"}[kind]
-            ]
-            .as_string()
-            .label("identifier"),
-            Specification.content[
-                {"screen": "screen_kind", "api": "method", "database": "namespace"}[
-                    kind
-                ]
-            ]
-            .as_string()
-            .label("subtype"),
-            Specification.content["transitions"].label("transitions")
-            if kind == "screen"
-            else Specification.content["constraints"].label("transitions"),
-            Specification.content["relationships"].label("relationships"),
-            Specification.content["columns"].label("columns"),
-            Specification.content["operation"]["tags"].label("tags"),
-        ).where(
-            Specification.project_id == project_id,
-            Specification.deleted_at.is_(None),
-            Specification.kind == kind,
+        projection, summarize_screens = _diagram_projection(
+            kind, project_id, group_id, screen_id, thumbnails
         )
-        summarize_screens = kind == "screen" and group_id is None and screen_id is None
-        if summarize_screens:
-            projection = projection.add_columns(
-                Specification.content["actions"].label("actions"),
-                func.jsonb_array_length(
-                    func.jsonb_path_query_array(
-                        Specification.content,
-                        sql_cast(SCREEN_UNLINKED_BUTTONS, JSONPATH),
-                    )
-                ).label("unlinked_buttons"),
-            )
-        if kind == "screen" and thumbnails:
-            reference = Specification.content["representative_preview"]
-            projection = projection.add_columns(
-                Specification.content["artboards"].label("thumbnail_boards"),
-                reference.label("thumbnail_ref"),
-                case(
-                    (
-                        reference["kind"].as_string() == "html",
-                        func.left(
-                            func.jsonb_extract_path_text(
-                                func.jsonb_path_query_first(
-                                    Specification.content,
-                                    sql_cast(
-                                        "$.mockups[*] ? (@.id == $target)", JSONPATH
-                                    ),
-                                    func.jsonb_build_object(
-                                        "target", reference["target_id"]
-                                    ),
-                                ),
-                                "html",
-                            ),
-                            2048,
-                        ),
-                    )
-                ).label("thumbnail_markup"),
-            )
-        requested = projection
-        if screen_id is not None:
-            requested = requested.where(Specification.id == screen_id)
-            include_references = True
-        if screen_kind is not None:
-            if kind != "screen":
-                raise BadRequestError("画面種別は画面設計に指定してください")
-            requested = requested.where(
-                Specification.content["screen_kind"].as_string() == screen_kind
-            )
-        if group_id is not None:
-            requested = requested.where(
-                Specification.id.in_(
-                    select(DesignMembership.specification_id).where(
-                        DesignMembership.project_id == project_id,
-                        DesignMembership.group_id == group_id,
-                    )
-                )
-            )
-        if unclassified:
-            requested = requested.where(
-                ~select(DesignMembership.specification_id)
-                .where(
-                    DesignMembership.project_id == project_id,
-                    DesignMembership.specification_id == Specification.id,
-                )
-                .exists()
-            )
-        if collection_id is not None:
-            requested = requested.where(
-                Specification.content["collection_id"].as_string() == str(collection_id)
-            )
-        if namespace:
-            if kind != "database":
-                raise BadRequestError("スキーマはDB設計に指定してください")
-            requested = requested.where(
-                Specification.content["namespace"].as_string() == namespace
-            )
-        if state is not None:
-            requested = requested.where(Specification.status == state)
-        if q:
-            escaped = escape_like(q)
-            pattern = f"%{escaped}%"
-            code_prefix = {"api": "API", "screen": "SCR", "database": "DB"}[kind]
-            code = re.fullmatch(
-                rf"{code_prefix}-([0-9]{{1,10}})", q.strip(), re.IGNORECASE
-            )
-            identifier = projection.selected_columns["identifier"].element
-            subtype = projection.selected_columns["subtype"].element
-            requested = requested.where(
-                or_(
-                    Specification.title.ilike(pattern, escape="\\"),
-                    Specification.summary.ilike(pattern, escape="\\"),
-                    identifier.ilike(pattern, escape="\\"),
-                    func.concat_ws(" ", subtype, identifier).ilike(
-                        pattern, escape="\\"
-                    ),
-                    Specification.id == int(code.group(1))
-                    if code and int(code.group(1)) <= 2_147_483_647
-                    else false(),
-                )
-            )
-        total = (
-            db.scalar(
-                requested.with_only_columns(func.count(), maintain_column_froms=True)
-            )
-            or 0
+        total, rows, include_references = _diagram_page(
+            include_references,
+            projection,
+            screen_id,
+            screen_kind,
+            kind,
+            group_id,
+            project_id,
+            unclassified,
+            collection_id,
+            namespace,
+            state,
+            q,
+            db,
+            page,
+            page_size,
         )
-        rows = list(
-            db.execute(
-                requested.order_by(Specification.id)
-                .offset((page - 1) * page_size)
-                .limit(page_size)
-            )
-            .mappings()
-            .all()
+        primary_ids, references, has_more = self._diagram_references(
+            rows, include_references, kind, db, projection
         )
-        primary_ids = {row["id"] for row in rows}
-        references: list[int] = []
-        has_more = False
-        if include_references and primary_ids and kind != "api":
-            outgoing = {
-                item["target_id"]
-                for row in rows
-                for item in self._diagram_relations(row, kind)
-                if item.get("target_id") is not None
-            }
-            content = Specification.content
-            keys = (
-                ("transitions",)
-                if kind == "screen"
-                else ("constraints", "relationships")
-            )
-            inbound = [
-                content[key].contains([{"target_id": identifier}])
-                for key in keys
-                for identifier in sorted(primary_ids)
-            ]
-            # 一度に描画する参照を制限し、続きの有無を返す。
-            limit = 200
-            neighbours = (
-                db.execute(
-                    projection.where(
-                        Specification.id.not_in(primary_ids),
-                        or_(Specification.id.in_(outgoing), *inbound),
-                    )
-                    .order_by(Specification.id)
-                    .limit(limit + 1)
-                )
-                .mappings()
-                .all()
-            )
-            has_more = len(neighbours) > limit
-            for neighbour in neighbours[:limit]:
-                references.append(neighbour["id"])
-                rows.append(neighbour)
         ids = primary_ids | set(references)
-        memberships: dict[int, list[UUID]] = defaultdict(list)
-        for spec_id, member_group in db.execute(
-            select(
-                DesignMembership.specification_id,
-                DesignMembership.group_id,
-            )
-            .where(
-                DesignMembership.project_id == project_id,
-                DesignMembership.specification_id.in_(ids),
-            )
-            .order_by(DesignMembership.group_id)
-        ):
-            memberships[spec_id].append(member_group)
-        placements = {
-            row.specification_id: PlacementRead.model_validate(row)
-            for row in db.scalars(
-                select(DesignPlacement).where(
-                    DesignPlacement.project_id == project_id,
-                    DesignPlacement.specification_id.in_(ids),
-                    DesignPlacement.view_key == view_key,
-                )
-            )
-        }
-        routes = {}
-        if kind == "screen" and ids:
-            routes = {
-                (
-                    row.source_id,
-                    row.transition_id,
-                ): ScreenEdgePlacementRead.model_validate(row)
-                for row in db.scalars(
-                    select(ScreenEdgePlacement).where(
-                        ScreenEdgePlacement.project_id == project_id,
-                        ScreenEdgePlacement.view_key == view_key,
-                        ScreenEdgePlacement.source_id.in_(ids),
-                    )
-                )
-            }
-
+        memberships, placements, routes = _diagram_positions(
+            db, project_id, ids, view_key, kind
+        )
         column_names = (
             {
                 row["id"]: {
@@ -995,84 +798,16 @@ class DesignWorkspaceService:
         edges: list[DesignEdge] = []
         for row in rows:
             source = row["id"]
-            column_keys: dict[str, list[str]] = defaultdict(list)
-            if kind == "database":
-                for constraint in row["transitions"] or []:
-                    code = {"primary_key": "PK", "foreign_key": "FK"}.get(
-                        constraint.get("kind")
-                    )
-                    if code:
-                        for column_id in constraint.get("column_ids", []):
-                            if code not in column_keys[column_id]:
-                                column_keys[column_id].append(code)
-            dictionary = None
-            if dictionary_columns:
-                ids_by_kind = {
-                    "primary_key": set(),
-                    "foreign_key": set(),
-                    "not_null": set(),
-                }
-                for definition in row["transitions"] or []:
-                    ids_for_kind = ids_by_kind.get(definition["kind"])
-                    if ids_for_kind is not None:
-                        ids_for_kind.update(definition.get("column_ids", []))
-                dictionary = {
-                    "columns": row["columns"] or [],
-                    "primary_keys": sorted(ids_by_kind["primary_key"]),
-                    "foreign_keys": sorted(ids_by_kind["foreign_key"]),
-                    "not_null": sorted(ids_by_kind["not_null"]),
-                }
-            nodes.append(
-                DesignNode.model_validate(
-                    {
-                        **row,
-                        "identifier": row["identifier"] or "",
-                        "dictionary_columns": dictionary,
-                        "subtype": row["subtype"] or "",
-                        "group_ids": memberships[source],
-                        "placement": placements.get(source),
-                        "pending_count": screen_pending_count(
-                            row["unlinked_buttons"], row["actions"]
-                        )
-                        if summarize_screens
-                        else 0,
-                        "column_count": len(row["columns"] or [])
-                        if kind == "database"
-                        else None,
-                        "foreign_key_count": sum(
-                            item.get("kind") == "foreign_key"
-                            for item in (row["transitions"] or [])
-                        )
-                        if kind == "database"
-                        else None,
-                        "logical_relation_count": len(row["relationships"] or [])
-                        if kind == "database"
-                        else None,
-                        "field_labels": [
-                            " · ".join(
-                                [
-                                    self._column_label(item),
-                                    *column_keys.get(item["id"], []),
-                                ]
-                            )
-                            for item in (row["columns"] or [])[:8]
-                        ],
-                        "tags": [
-                            tag for tag in (row["tags"] or []) if isinstance(tag, str)
-                        ][:20],
-                        "thumbnail": _screen_thumbnail(row)
-                        if kind == "screen" and thumbnails
-                        else [],
-                        "thumbnail_html": kind == "screen"
-                        and thumbnails
-                        and (row["thumbnail_ref"] or {}).get("kind") == "html",
-                        "thumbnail_image_id": row["thumbnail_ref"]["target_id"]
-                        if kind == "screen"
-                        and thumbnails
-                        and (row["thumbnail_ref"] or {}).get("kind") == "image"
-                        else None,
-                    }
-                )
+            self._append_diagram_node(
+                kind,
+                row,
+                dictionary_columns,
+                nodes,
+                memberships,
+                source,
+                placements,
+                summarize_screens,
+                thumbnails,
             )
             if kind == "api":
                 continue
@@ -1135,6 +870,137 @@ class DesignWorkspaceService:
         name = item["physical_name"] or item["name"]
         nullability = "" if item["nullable"] else " · NOT NULL"
         return f"{name}  {item['data_type']}{nullability}"
+
+    def _diagram_references(self, rows, include_references, kind, db, projection):
+        """表示対象の参照元と参照先を上限まで追加する。"""
+        primary_ids = {row["id"] for row in rows}
+        references: list[int] = []
+        has_more = False
+        if include_references and primary_ids and kind != "api":
+            outgoing = {
+                item["target_id"]
+                for row in rows
+                for item in self._diagram_relations(row, kind)
+                if item.get("target_id") is not None
+            }
+            content = Specification.content
+            keys = (
+                ("transitions",)
+                if kind == "screen"
+                else ("constraints", "relationships")
+            )
+            inbound = [
+                content[key].contains([{"target_id": identifier}])
+                for key in keys
+                for identifier in sorted(primary_ids)
+            ]
+            # 一度に描画する参照を制限し、続きの有無を返す。
+            limit = 200
+            neighbours = (
+                design_workspace_queries.neighbours(
+                    db, projection, primary_ids, outgoing, inbound, limit
+                )
+                .mappings()
+                .all()
+            )
+            has_more = len(neighbours) > limit
+            for neighbour in neighbours[:limit]:
+                references.append(neighbour["id"])
+                rows.append(neighbour)
+        return primary_ids, references, has_more
+
+    def _append_diagram_node(
+        self,
+        kind,
+        row,
+        dictionary_columns,
+        nodes,
+        memberships,
+        source,
+        placements,
+        summarize_screens,
+        thumbnails,
+    ):
+        """表示用の列とノードを作る。"""
+        column_keys: dict[str, list[str]] = defaultdict(list)
+        if kind == "database":
+            for constraint in row["transitions"] or []:
+                code = {"primary_key": "PK", "foreign_key": "FK"}.get(
+                    constraint.get("kind")
+                )
+                if code:
+                    for column_id in constraint.get("column_ids", []):
+                        if code not in column_keys[column_id]:
+                            column_keys[column_id].append(code)
+        dictionary = None
+        if dictionary_columns:
+            ids_by_kind = {
+                "primary_key": set(),
+                "foreign_key": set(),
+                "not_null": set(),
+            }
+            for definition in row["transitions"] or []:
+                ids_for_kind = ids_by_kind.get(definition["kind"])
+                if ids_for_kind is not None:
+                    ids_for_kind.update(definition.get("column_ids", []))
+            dictionary = {
+                "columns": row["columns"] or [],
+                "primary_keys": sorted(ids_by_kind["primary_key"]),
+                "foreign_keys": sorted(ids_by_kind["foreign_key"]),
+                "not_null": sorted(ids_by_kind["not_null"]),
+            }
+        nodes.append(
+            DesignNode.model_validate(
+                {
+                    **row,
+                    "identifier": row["identifier"] or "",
+                    "dictionary_columns": dictionary,
+                    "subtype": row["subtype"] or "",
+                    "group_ids": memberships[source],
+                    "placement": placements.get(source),
+                    "pending_count": screen_pending_count(
+                        row["unlinked_buttons"], row["actions"]
+                    )
+                    if summarize_screens
+                    else 0,
+                    "column_count": len(row["columns"] or [])
+                    if kind == "database"
+                    else None,
+                    "foreign_key_count": sum(
+                        item.get("kind") == "foreign_key"
+                        for item in (row["transitions"] or [])
+                    )
+                    if kind == "database"
+                    else None,
+                    "logical_relation_count": len(row["relationships"] or [])
+                    if kind == "database"
+                    else None,
+                    "field_labels": [
+                        " · ".join(
+                            [
+                                self._column_label(item),
+                                *column_keys.get(item["id"], []),
+                            ]
+                        )
+                        for item in (row["columns"] or [])[:8]
+                    ],
+                    "tags": [
+                        tag for tag in (row["tags"] or []) if isinstance(tag, str)
+                    ][:20],
+                    "thumbnail": _screen_thumbnail(row)
+                    if kind == "screen" and thumbnails
+                    else [],
+                    "thumbnail_html": kind == "screen"
+                    and thumbnails
+                    and (row["thumbnail_ref"] or {}).get("kind") == "html",
+                    "thumbnail_image_id": row["thumbnail_ref"]["target_id"]
+                    if kind == "screen"
+                    and thumbnails
+                    and (row["thumbnail_ref"] or {}).get("kind") == "image"
+                    else None,
+                }
+            )
+        )
 
 
 def _screen_thumbnail(row) -> list[dict]:
@@ -1202,3 +1068,179 @@ def _screen_thumbnail(row) -> list[dict]:
             )
         )
     return result
+
+
+def _diagram_projection(kind, project_id, group_id, screen_id, thumbnails):
+    """図の種類に必要な列を選ぶ。"""
+    projection = select(
+        Specification.id,
+        Specification.kind,
+        Specification.title,
+        Specification.summary,
+        Specification.status,
+        Specification.version,
+        Specification.updated_at,
+        Specification.content["collection_id"].as_string().label("collection_id"),
+        Specification.content[
+            {"screen": "route", "api": "path", "database": "physical_name"}[kind]
+        ]
+        .as_string()
+        .label("identifier"),
+        Specification.content[
+            {"screen": "screen_kind", "api": "method", "database": "namespace"}[kind]
+        ]
+        .as_string()
+        .label("subtype"),
+        Specification.content["transitions"].label("transitions")
+        if kind == "screen"
+        else Specification.content["constraints"].label("transitions"),
+        Specification.content["relationships"].label("relationships"),
+        Specification.content["columns"].label("columns"),
+        Specification.content["operation"]["tags"].label("tags"),
+    ).where(
+        Specification.project_id == project_id,
+        Specification.deleted_at.is_(None),
+        Specification.kind == kind,
+    )
+    summarize_screens = kind == "screen" and group_id is None and screen_id is None
+    if summarize_screens:
+        projection = projection.add_columns(
+            Specification.content["actions"].label("actions"),
+            func.jsonb_array_length(
+                func.jsonb_path_query_array(
+                    Specification.content,
+                    sql_cast(SCREEN_UNLINKED_BUTTONS, JSONPATH),
+                )
+            ).label("unlinked_buttons"),
+        )
+    if kind == "screen" and thumbnails:
+        reference = Specification.content["representative_preview"]
+        projection = projection.add_columns(
+            Specification.content["artboards"].label("thumbnail_boards"),
+            reference.label("thumbnail_ref"),
+            case(
+                (
+                    reference["kind"].as_string() == "html",
+                    func.left(
+                        func.jsonb_extract_path_text(
+                            func.jsonb_path_query_first(
+                                Specification.content,
+                                sql_cast("$.mockups[*] ? (@.id == $target)", JSONPATH),
+                                func.jsonb_build_object(
+                                    "target", reference["target_id"]
+                                ),
+                            ),
+                            "html",
+                        ),
+                        2048,
+                    ),
+                )
+            ).label("thumbnail_markup"),
+        )
+    return projection, summarize_screens
+
+
+def _diagram_page(
+    include_references,
+    projection,
+    screen_id,
+    screen_kind,
+    kind,
+    group_id,
+    project_id,
+    unclassified,
+    collection_id,
+    namespace,
+    state,
+    q,
+    db,
+    page,
+    page_size,
+):
+    """指定範囲を検索して総数と表示行を取得する。"""
+    requested = projection
+    if screen_id is not None:
+        requested = requested.where(Specification.id == screen_id)
+        include_references = True
+    if screen_kind is not None:
+        if kind != "screen":
+            raise BadRequestError("画面種別は画面設計に指定してください")
+        requested = requested.where(
+            Specification.content["screen_kind"].as_string() == screen_kind
+        )
+    if group_id is not None:
+        requested = requested.where(
+            Specification.id.in_(
+                select(DesignMembership.specification_id).where(
+                    DesignMembership.project_id == project_id,
+                    DesignMembership.group_id == group_id,
+                )
+            )
+        )
+    if unclassified:
+        requested = requested.where(
+            ~select(DesignMembership.specification_id)
+            .where(
+                DesignMembership.project_id == project_id,
+                DesignMembership.specification_id == Specification.id,
+            )
+            .exists()
+        )
+    if collection_id is not None:
+        requested = requested.where(
+            Specification.content["collection_id"].as_string() == str(collection_id)
+        )
+    if namespace:
+        if kind != "database":
+            raise BadRequestError("スキーマはDB設計に指定してください")
+        requested = requested.where(
+            Specification.content["namespace"].as_string() == namespace
+        )
+    if state is not None:
+        requested = requested.where(Specification.status == state)
+    if q:
+        escaped = escape_like(q)
+        pattern = f"%{escaped}%"
+        code_prefix = {"api": "API", "screen": "SCR", "database": "DB"}[kind]
+        code = re.fullmatch(rf"{code_prefix}-([0-9]{{1,10}})", q.strip(), re.IGNORECASE)
+        identifier = projection.selected_columns["identifier"].element
+        subtype = projection.selected_columns["subtype"].element
+        requested = requested.where(
+            or_(
+                Specification.title.ilike(pattern, escape="\\"),
+                Specification.summary.ilike(pattern, escape="\\"),
+                identifier.ilike(pattern, escape="\\"),
+                func.concat_ws(" ", subtype, identifier).ilike(pattern, escape="\\"),
+                Specification.id == int(code.group(1))
+                if code and int(code.group(1)) <= 2_147_483_647
+                else false(),
+            )
+        )
+    total = design_workspace_queries.count_rows(db, requested) or 0
+    rows = list(
+        design_workspace_queries.page(db, requested, page, page_size).mappings().all()
+    )
+    return total, rows, include_references
+
+
+def _diagram_positions(db, project_id, ids, view_key, kind):
+    """所属と配置を取得する。"""
+    memberships: dict[int, list[UUID]] = defaultdict(list)
+    for spec_id, member_group in design_workspace_queries.memberships(
+        db, project_id, ids
+    ):
+        memberships[spec_id].append(member_group)
+    placements = {
+        row.specification_id: PlacementRead.model_validate(row)
+        for row in design_workspace_queries.placements(db, project_id, ids, view_key)
+    }
+    routes = {}
+    if kind == "screen" and ids:
+        routes = {
+            (
+                row.source_id,
+                row.transition_id,
+            ): ScreenEdgePlacementRead.model_validate(row)
+            for row in design_workspace_queries.routes(db, project_id, view_key, ids)
+        }
+    return memberships, placements, routes
