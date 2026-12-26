@@ -136,9 +136,9 @@ class StorageService:
     ) -> None:
         """未完了URLも同じ回収台帳へ登録する。"""
         if self.demo_db is not None:
-            from app.services.demo import DemoService
+            from app.services.demo_upload import DemoUploadService
 
-            DemoService().reserve_upload(
+            DemoUploadService().reserve_upload(
                 self.demo_db,
                 key,
                 byte_size,

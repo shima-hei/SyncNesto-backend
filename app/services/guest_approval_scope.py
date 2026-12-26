@@ -20,7 +20,7 @@ from app.models.guest_fixed_approval import FixedApprovalGuestBinding
 from app.schemas.artifact_release import ArtifactPreviewRequest
 from app.schemas.fixed_approval import ApprovalBasisRead
 from app.services.artifact_release_snapshot import ArtifactSnapshotBuilder, digest
-from app.services.fixed_approval import FixedApprovalService
+from app.services.fixed_approval_core import FixedApprovalCore
 from app.services.fixed_approval_scope import requirement_digest
 
 POLICY = "fixed-approval-guest-v1"
@@ -29,7 +29,7 @@ KINDS = {"requirement", "requirement_document", "specification", "test_design"}
 
 def target_and_nodes(db, actor, project_id, publication, public_target):
     """内部の全sourceと公開nodeの固定対応を照合する。"""
-    approvals = FixedApprovalService()
+    approvals = FixedApprovalCore()
     nodes = approvals.repository.nodes(db, publication.release_id)
     mapping = publication.source_manifest["id_map"]
     internal_id = mapping.get(str(public_target))
@@ -102,7 +102,7 @@ def external_bases(db, project_id, nodes, target):
             state = "conflicting"
         elif approved:
             agreement = approved[0].id
-            event_id = FixedApprovalService().repository.events(db, agreement)[-1].id
+            event_id = FixedApprovalCore().repository.events(db, agreement)[-1].id
             state = "agreed"
         elif rejected:
             state = "rejected"
