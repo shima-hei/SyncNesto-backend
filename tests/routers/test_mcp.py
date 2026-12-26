@@ -1219,14 +1219,12 @@ def test_operation_lock_survives_inner_rollback(test_database):
     """内部Repositoryのリトライがsavepointを戻しても再送ロックを失わない。"""
     from sqlalchemy import text
 
-    from app.db.mcp import get_mcp_db
+    from app.db.mcp import mcp_session
     from app.db.session import engine
     from app.repositories.mcp import McpRepository
 
     connection_id, key = uuid4(), uuid4().hex
-    generator = get_mcp_db()
-    session = next(generator)
-    try:
+    with mcp_session() as session:
         McpRepository().lock_operation(session, connection_id, key)
         session.execute(text("SELECT 1"))
         session.rollback()
@@ -1239,8 +1237,19 @@ def test_operation_lock_survives_inner_rollback(test_database):
                 )
                 is False
             )
-    finally:
-        generator.close()
+
+
+def test_invalid_api_credential_does_not_use_database(context, client, monkeypatch):
+    """署名が正しくない資格情報では、DB接続を割り当てない。"""
+    monkeypatch.setattr(
+        "app.services.mcp_auth.mcp_session", lambda: pytest.fail("DBへ接続した")
+    )
+    direct = TestClient(client.app)
+    response = direct.get(
+        "/integrations/mcp/catalog", headers={"Authorization": "Bearer invalid.jwt.x"}
+    )
+    assert response.status_code == 401
+    assert response.json()["error"] == "invalid_token"
 
 
 def test_cross_tenant_consent_and_targets_are_rejected(

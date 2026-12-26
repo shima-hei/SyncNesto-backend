@@ -136,8 +136,9 @@ class DocumentAttachmentService:
         attachment_id: UUID | None = None,
     ) -> DocumentAttachment:
         """内容を検証し、S3保存とDB登録の失敗後も回収可能にする。"""
-        document = self.documents.get(db, project_id, document_id, lock=True)
+        # 受け付けない内容の検査中に、文書の行をロックしたままにしない。
         name = self.validate_content(filename, content_type, content)
+        document = self.documents.get(db, project_id, document_id, lock=True)
         self.check_count(db, document_id)
         storage = self.storage.for_demo(db)
         row_id = attachment_id or uuid4()

@@ -2,13 +2,14 @@
 
 import os
 import ssl
-from collections.abc import Generator
+from collections.abc import AsyncGenerator, Generator
 from functools import lru_cache
+from typing import Literal
 
 import certifi
 import jwt
-from fastapi import Request
-from sqlalchemy import create_engine
+from fastapi import Depends, Request
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
@@ -31,10 +32,57 @@ if settings.is_public_environment:
         raise RuntimeError("Production requires a trusted PostgreSQL CA bundle")
     connect_args["sslrootcert"] = ca_file
 
+# 要求は接続を持ったまま次の処理スレッドを待つ。全スレッドが接続待ちで埋まると
+# 互いに進めなくなるため、同時に処理する要求の数を接続の上限と同じにする。
+POOL_SIZE, POOL_OVERFLOW = 5, 10
+REQUEST_CONCURRENCY = POOL_SIZE + POOL_OVERFLOW
+
 engine = create_engine(
-    settings.database_url, echo=settings.sql_echo, connect_args=connect_args
+    settings.database_url,
+    echo=settings.sql_echo,
+    connect_args=connect_args,
+    pool_size=POOL_SIZE,
+    max_overflow=POOL_OVERFLOW,
 )
 session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+
+@lru_cache(maxsize=16)
+def independent_engine(
+    primary: Engine,
+    purpose: Literal["transaction", "limit", "mcp", "mail"] = "transaction",
+) -> Engine:
+    """要求の接続とは別に使う、用途ごとの少数の接続枠を返す。
+
+    要求と同じ枠から2本目を取ると、全員が1本目を持って2本目を待つ状態になり得る。
+    この枠の接続は1回のスレッド処理の中で返し、持ったまま同じ枠からもう1本取らないこと。
+    """
+    return create_engine(
+        primary.url,
+        echo=settings.sql_echo,
+        connect_args=connect_args,
+        pool_size=1,
+        max_overflow=3,
+        pool_timeout=10,
+    )
+
+
+def independent_session(
+    purpose: Literal["limit", "mcp"], *, demo: bool = False
+) -> Session:
+    """要求のSessionとは別に短く確定する処理のSessionを作る。"""
+    db = demo_session_local() if demo else session_local()
+    db.bind = independent_engine(db.get_bind().engine, purpose)
+    return db
+
+
+async def _request_slot() -> AsyncGenerator[None]:
+    """DBを使う要求の開始から接続の返却までを1件と数える。"""
+    yield
+
+
+# 上限はDependsの実体ごとに数えるため、全Sessionの依存で同じ実体を使う。
+REQUEST_SLOT = Depends(_request_slot, max_concurrency=REQUEST_CONCURRENCY)
 
 
 @lru_cache(maxsize=1)
@@ -71,18 +119,13 @@ def verified_request_realm(request: Request) -> str | None:
         return None
 
 
-def request_is_demo(request: Request) -> bool:
-    """共有レート制限の保存先も検証済みrealmに合わせる。"""
-    return verified_request_realm(request) == "demo"
-
-
-def get_normal_db() -> Generator[Session]:
+def get_normal_db(_slot: None = REQUEST_SLOT) -> Generator[Session]:
     """通常ログイン・本人確認リンクは常に既存DBで扱う。"""
     with session_local() as db:
         yield db
 
 
-def get_demo_db() -> Generator[Session]:
+def get_demo_db(_slot: None = REQUEST_SLOT) -> Generator[Session]:
     """匿名デモの発行先を専用DBへ固定する。"""
     from app.core.exceptions import NotFoundError
 
@@ -92,7 +135,7 @@ def get_demo_db() -> Generator[Session]:
         yield db
 
 
-def get_db(request: Request) -> Generator[Session]:
+def get_db(request: Request, _slot: None = REQUEST_SLOT) -> Generator[Session]:
     """リクエストごとのDBセッションを提供する。
 
     Yields:

@@ -28,6 +28,7 @@ from app.core.exceptions import (
 )
 from app.core.security import get_password_hash
 from app.db.base import Base
+from app.db.session import independent_engine
 from app.models.artifact_publication_access import ProjectGuestParticipation
 from app.models.review_account import ReviewAccountGrant
 from app.models.user import User
@@ -499,8 +500,8 @@ class GuestInvitationService:
         ):
             raise ForbiddenError()
         with (
-            original.get_bind()
-            .engine.connect()
+            independent_engine(original.get_bind().engine)
+            .connect()
             .execution_options(isolation_level="READ COMMITTED") as connection,
             Session(bind=connection) as db,
             db.begin(),
