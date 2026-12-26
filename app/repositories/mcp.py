@@ -40,6 +40,7 @@ _ACTIVE_CONNECTION_ACTOR = (
     .join(User, User.id == McpConnection.user_id)
     .where(
         McpConnection.id == bindparam("connection_id"),
+        User.deleted_at.is_(None),
         _active_memberships()
         .where(
             TenantMember.user_id == McpConnection.user_id,
@@ -82,8 +83,10 @@ class McpRepository:
         ).all()
 
     def user(self, db: Session, user_id: int) -> User | None:
-        """資格情報から解決した本人を取得する。"""
-        return db.get(User, user_id)
+        """資格情報から解決した本人を取得する。削除済みの利用者は返さない。"""
+        return db.scalar(
+            select(User).where(User.id == user_id, User.deleted_at.is_(None))
+        )
 
     def membership(self, db: Session, user_id: int, tenant_id: int):
         """現在有効な組織所属だけを返す。"""

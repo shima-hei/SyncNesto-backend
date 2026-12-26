@@ -904,6 +904,12 @@ class QaService:
             ),
             actor_id=user.id,
             commit=False,
+            can_approve=self.authorization.has_project_permission(
+                db,
+                user=user,
+                project_id=project_id,
+                permission_code="requirement:approve",
+            ),
         )
         db.add(
             QaItemLink(

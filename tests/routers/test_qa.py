@@ -475,6 +475,12 @@ def test_requirement_and_todo_from_qa_are_linked_both_ways(
     # 版が古ければ競合する。
     assert client.post(url, json={"version": item["version"] - 1}).status_code == 409
 
+    # 承認済みの要件は、承認権限がある人だけが作れる。
+    approved = {"version": item["version"], "title": "承認済み", "status": "approved"}
+    assert client.post(url, json=approved).status_code == 403
+    assert as_("admin").post(url, json=approved).status_code == 201
+    client = as_("asker")
+
     original = QaService._log
 
     def fail(self, db, item, user, action, **kwargs):
