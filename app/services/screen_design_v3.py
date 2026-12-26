@@ -62,6 +62,9 @@ def create_related_draft(
     )
     lock_project(db, project_id)
     source = SERVICE.get(db, project_id, command.source_id, lock=True)
+    SERVICE.check_locked_permissions(
+        db, project_id, actor, "document:update", "document:create"
+    )
     if source.kind != "screen":
         raise NotFoundError("画面設計が見つかりません")
     if receipt := db.get(ScreenListEditReceipt, key):
@@ -208,12 +211,11 @@ def create_related_draft(
             ],
         )
     )
+    db.flush()
+    SERVICE.audit(db, created, actor.id, "created", commit=False)
+    SERVICE.audit(db, source, actor.id, "updated", commit=False)
     if commit:
         db.commit()
-    else:
-        db.flush()
-    SERVICE.audit(db, created, actor.id, "created", commit=commit)
-    SERVICE.audit(db, source, actor.id, "updated", commit=commit)
     return result
 
 

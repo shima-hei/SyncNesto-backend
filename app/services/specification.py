@@ -140,12 +140,19 @@ class SpecificationService:
     ):
         """設計をロックした時点で案件の操作権限を照合する。"""
         row = self.get(db, project_id, specification_id, lock=True)
-        with read_cache(db):
-            if not self.authorization.has_project_permission(
-                db, user=user, project_id=project_id, permission_code=permission
-            ):
-                raise ForbiddenError()
+        self.check_locked_permissions(db, project_id, user, permission)
         return row
+
+    def check_locked_permissions(
+        self, db: Session, project_id: int, user: User, *permissions: str
+    ) -> None:
+        """ロック待ち以前の照会結果は再利用しない。"""
+        with read_cache(db):
+            for permission in permissions:
+                if not self.authorization.has_project_permission(
+                    db, user=user, project_id=project_id, permission_code=permission
+                ):
+                    raise ForbiddenError()
 
     def audit(
         self,

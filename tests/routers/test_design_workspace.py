@@ -1616,6 +1616,7 @@ def test_screen_list_retry_group_and_fetch_exact_ids(
 
 def test_screen_duplicate_preserves_design_without_source_revision_or_edges(
     client,
+    db,
     context,
     create_test_user,
     assign_project_role,
@@ -1683,6 +1684,18 @@ def test_screen_duplicate_preserves_design_without_source_revision_or_edges(
     result = saved.json()
     assert client.post(url, json=command).json() == result
     assert client.post(url, json={**command, "title": "重複不可"}).status_code == 409
+    from sqlalchemy import select
+
+    from app.models.audit_log import AuditLog
+
+    records = db.scalars(
+        select(AuditLog).where(
+            AuditLog.event_type == "specification.created",
+            AuditLog.project_id == project.id,
+            AuditLog.resource_id == result["id"],
+        )
+    ).all()
+    assert len(records) == 1
     assert source == client.get(f"{specs}/{source['id']}").json()
     copied = client.get(f"{specs}/{result['id']}").json()
     assert (
