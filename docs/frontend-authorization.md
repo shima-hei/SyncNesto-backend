@@ -134,7 +134,7 @@ Web向け業務APIは既存URLと `/v1` 付きURLを受け付けます。両方�
 
 本番はIP単位にログイン10回/分、その他240回/分を制限し、超過は `429 RATE_LIMITED` と `Retry-After` を返します。BFFがVercelの `x-vercel-forwarded-for` から検証したIPだけを `X-Syncnesto-Client-IP` で転送します。このヘッダーもブラウザの入力を上書きし、バックエンドは共有キーの確認後に使用します。Server Guardの呼び出しは接続元IPを使います。既存のアカウント単位の失敗回数・ロックも維持します。
 
-カウンターはPostgreSQLの `request_limits` に保存し、複数worker・Vercel instance・再起動をまたいで共有します。DBの時刻で1分の時間枠を決め、原子的なupsertで同時要求の超過を防ぎます。IPは `SECRET_KEY` によるHMACにして保存します。全体6000回/分の上限でIPを増やす要求による行数の増加も抑え、古い時間枠の行は次の要求で削除します。業務処理に入る前に独立した短いDBトランザクションが発生し、カウンターDBが使えない場合は `503 SERVICE_UNAVAILABLE` で停止します。同一プロセス内でも回数を先に確認します。分散攻撃や無料枠の消費を完全に防ぐものではありません。
+カウンターはPostgreSQLの `request_limits` に保存し、複数worker・Vercel instance・再起動をまたいで共有します。DBの時刻で1分の時間枠を決め、原子的なupsertで同時要求の超過を防ぎます。IPは `SECRET_KEY` によるHMACにして保存します。IPv6は/64を1つの利用元として数えます。全体6000回/分の上限は、BFFを通らない公開経路・未ログイン・ログイン処理・ログイン済みの4種類で分け、個別の上限で拒否した要求は含めません。この上限でIPを増やす要求による行数の増加も抑え、古い時間枠の行は次の要求で削除します。業務処理に入る前に独立した短いDBトランザクションが発生し、カウンターDBが使えない場合は `503 SERVICE_UNAVAILABLE` で停止します。同一プロセス内でも回数を先に確認します。分散攻撃や無料枠の消費を完全に防ぐものではありません。
 
 本番起動には32文字以上の `BFF_SHARED_SECRET`・強い `SECRET_KEY`、Secureな認証/CSRF Cookie、Cookie-only認証、ワイルドカードを含まない `ALLOWED_HOSTS`、`sslmode=verify-full` のDB接続、`SQL_ECHO=false` が必須です。PostgreSQLのCAはOSの信頼ストアを優先し、存在しない環境ではcertifiを使います。必要なら `PGSSLROOTCERT` でCAファイルを指定します。Vercelではプラットフォームが設定した `VERCEL_URL`・`VERCEL_PROJECT_PRODUCTION_URL` も許可Hostに追加します。本番ではSwagger・ReDoc・OpenAPIルートと開発用CORSを無効化します。APIクライアント生成は開発環境のOpenAPIを使います。
 
@@ -703,8 +703,8 @@ PATCH /projects/{project_id}/requirement-documents/{document_id}
 PATCH /projects/{project_id}/requirement-documents/{document_id}/sections/sort-order
 PATCH /projects/{project_id}/requirement-sections/{section_id}
 PATCH /projects/{project_id}/requirements/{requirement_id}
-PATCH /projects/{project_id}/open-issues/{issue_id}
-POST  /projects/{project_id}/open-issues/{issue_id}/promote-to-requirement
+PATCH /projects/{project_id}/qa-items/{qa_id}
+POST  /projects/{project_id}/qa-items/{qa_id}/promote-to-requirement
 PATCH /projects/{project_id}/comments/{comment_id}
 POST  /projects/{project_id}/comments/{comment_id}/resolve
 POST  /projects/{project_id}/comments/{comment_id}/reopen

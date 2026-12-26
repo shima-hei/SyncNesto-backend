@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ConflictError, ForbiddenError, TokenExpiredError
 from app.core.mfa import require_verified
 from app.db.base import Base
+from app.db.session import independent_engine
 from app.models.project import Project
 from app.models.review_account import ReviewAccountGrant
 from app.models.session import UserSession
@@ -159,8 +160,8 @@ class PublicationAccessContext:
             if internal and k in original.info
         }
         with (
-            original.get_bind()
-            .engine.connect()
+            independent_engine(original.get_bind().engine)
+            .connect()
             .execution_options(isolation_level="READ COMMITTED") as connection,
             Session(bind=connection, info=info) as db,
             db.begin(),

@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import ForbiddenError
 from app.db.base import Base
+from app.db.session import independent_engine
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project
 from app.models.requirement_verification import RequirementVerificationRevision
@@ -204,8 +205,8 @@ class EvidenceAccess:
             if k in original.info
         }
         with (
-            original.get_bind()
-            .engine.connect()
+            independent_engine(original.get_bind().engine)
+            .connect()
             .execution_options(isolation_level="READ COMMITTED") as connection,
             Session(bind=connection, info=info) as db,
             db.begin(),

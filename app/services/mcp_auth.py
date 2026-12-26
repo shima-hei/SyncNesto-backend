@@ -4,6 +4,8 @@ import base64
 import hashlib
 import hmac
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from secrets import token_urlsafe
 from urllib.parse import urlencode
@@ -24,6 +26,7 @@ from app.core.mcp import (
     oauth_issuer,
     valid_redirect_uri,
 )
+from app.db.mcp import mcp_session
 from app.models.mcp import McpAuthorizationRequest, McpConnection, McpCredential
 from app.models.user import User, UserType
 from app.repositories.mcp import McpRepository
@@ -417,8 +420,21 @@ class McpAuthService:
             "client_id": connection.client_id,
         }
 
-    def authenticate_api(self, db: Session, token: str):
-        """通常JWTや別audienceの資格情報を拒否する。"""
+    @contextmanager
+    def api_session(self, token: str) -> Generator[tuple[Session, McpConnection, User]]:
+        """署名と期限が正しい資格情報だけにDB接続を割り当てる。"""
+        connection_id, subject = self.api_claims(token)
+        with mcp_session() as db:
+            try:
+                connection, user = self.valid_connection(db, connection_id)
+            except ValueError as exc:
+                raise McpOAuthError("invalid_token", 401) from exc
+            if subject != str(user.id):
+                raise McpOAuthError("invalid_token", 401)
+            yield db, connection, user
+
+    def api_claims(self, token: str) -> tuple[UUID, str]:
+        """通常JWTや別audienceの資格情報を、DBを使わずに拒否する。"""
         try:
             payload = jwt.decode(
                 token,
@@ -431,11 +447,14 @@ class McpAuthService:
                     "strict_aud": True,
                 },
             )
-            connection, user = self.valid_connection(db, UUID(payload["connection_id"]))
-            if payload["sub"] != str(user.id):
-                raise ValueError()
-            return connection, user
-        except (jwt.PyJWTError, ValueError, KeyError, TypeError) as exc:
+            return UUID(payload["connection_id"]), payload["sub"]
+        except (
+            jwt.PyJWTError,
+            AttributeError,
+            ValueError,
+            KeyError,
+            TypeError,
+        ) as exc:
             raise McpOAuthError("invalid_token", 401) from exc
 
     def revoke(self, db: Session, user: User, connection_id: UUID) -> None:
@@ -458,10 +477,14 @@ class McpAuthService:
             raise McpOAuthError("invalid_client")
         credential = self.repository.credential(db, digest(token))
         if credential is not None:
-            connection = self.repository.connection(
-                db, credential.connection_id, lock=True
-            )
+            connection = self.repository.connection(db, credential.connection_id)
+            # 別clientの要求では行ロックを取らない。
             if connection is not None and connection.client_id == client_id:
+                connection = self.repository.connection(
+                    db, credential.connection_id, lock=True
+                )
+                if connection is None:
+                    return
                 connection.revoked_at = datetime.now(UTC)
                 db.commit()
                 self.audit(db, connection, "mcp.disconnected")

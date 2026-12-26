@@ -6,6 +6,7 @@ from sqlalchemy import event
 
 from app.core.config import settings
 from app.core.mcp import PLUGIN_CLIENT_ID
+from app.db.session import independent_engine
 from tests.routers.test_mcp import api_headers, connect, operate
 from tests.routers.test_mcp import context as context
 
@@ -134,7 +135,7 @@ def test_public_design_reads_reuse_web_permissions_and_leave_writes_closed(
         if "FROM specifications" in statement:
             queries.append(statement)
 
-    bind = db.get_bind()
+    bind = independent_engine(db.get_bind().engine, "mcp")
     event.listen(bind, "before_cursor_execute", collect_sql)
     try:
         detail = operate(direct, headers, "get_design_artifact", project.id, **args)
