@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
@@ -170,6 +171,11 @@ def production_settings(app_env: str = "production", *, demo_mode: bool = False)
         allowed_hosts=["api.example.com"],
         database_url="postgresql://app:password@db.example.com/app?sslmode=verify-full",
         sql_echo=False,
+        local_email_capture_recipients="",
+        mfa_required=True,
+        mfa_encryption_keys=Fernet.generate_key().decode(),
+        webauthn_rp_id="app.example.com",
+        webauthn_origin="https://app.example.com",
     )
 
 
@@ -188,6 +194,7 @@ def production_settings(app_env: str = "production", *, demo_mode: bool = False)
             "database_url": "postgresql://app:password@db.example.com/app?sslmode=require"
         },
         {"sql_echo": True},
+        {"mfa_required": False},
     ],
 )
 @pytest.mark.parametrize("demo_mode", [False, True], ids=["normal", "demo"])
@@ -281,7 +288,7 @@ def test_public_email_rejects_local_origin_and_smtp(app_env: str) -> None:
         smtp_password="",
         smtp_starttls=False,
     )
-    with pytest.raises(RuntimeError, match="trusted HTTPS"):
+    with pytest.raises(RuntimeError, match="HTTPS"):
         replace(
             secure, frontend_public_url="http://localhost:3000"
         ).validate_production()

@@ -182,7 +182,6 @@ class UserRepository:
         *,
         user: User,
         user_in: UserUpdate,
-        hashed_password: str | None = None,
         actor_id: int | None = None,
     ) -> User:
         """ユーザーを更新する。
@@ -191,7 +190,6 @@ class UserRepository:
             db: DBセッション。
             user: 更新対象ユーザー。
             user_in: ユーザー更新リクエストの入力値。
-            hashed_password: ハッシュ化されたパスワード。
             actor_id: 更新者ユーザーID。
 
         Returns:
@@ -201,8 +199,6 @@ class UserRepository:
             user.email = user_in.email
         if user_in.name is not None:
             user.name = user_in.name
-        if hashed_password is not None:
-            user.hashed_password = hashed_password
         if "department" in user_in.model_fields_set:
             user.department = user_in.department
         if "position" in user_in.model_fields_set:

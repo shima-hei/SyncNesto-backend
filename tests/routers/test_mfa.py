@@ -728,3 +728,50 @@ def test_password_reconfirmation_is_limited(client, create_test_user, monkeypatc
     assert confirm("password123") == 200
     assert [confirm("wrong") for _ in range(limit)] == [400] * limit
     assert confirm("password123") == 429
+
+
+def test_password_reset_requires_new_recovery_approval(
+    client, create_test_user, mfa_settings
+):
+    """承認後にパスワードを再設定したら、運営者が改めて本人確認する。"""
+    operator = create_test_user(
+        email="operator@example.com", system_role="system_admin"
+    )
+    target = create_test_user(email="target@example.com")
+    enroll_totp(client, operator)
+    data = {
+        "verification_method": "in_person",
+        "identity_confirmed": True,
+        "reason": "対面で本人情報と申請内容を照合した",
+    }
+
+    def mailed_token() -> str:
+        match = re.search(r"#token=([\w-]+)", mfa_settings[-1].text)
+        assert match is not None
+        return match.group(1)
+
+    def approve() -> str:
+        response = post(client, f"/users/{target.id}/mfa-recovery", data)
+        assert response.status_code == 204, response.text
+        return mailed_token()
+
+    recovery = approve()
+    owner = TestClient(client.app)
+    password = "New-password-for-2026!"
+    assert (
+        post(owner, "/auth/password-reset/request", {"email": target.email}).status_code
+        == 202
+    )
+    reset = mailed_token()
+    assert (
+        post(
+            owner,
+            "/auth/password-reset/confirm",
+            {"token": reset, "password": password},
+        ).status_code
+        == 200
+    )
+    body = {"token": recovery, "password": password}
+    assert post(owner, "/auth/mfa/recover", body).status_code == 400
+    body["token"] = approve()
+    assert post(owner, "/auth/mfa/recover", body).status_code == 200

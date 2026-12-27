@@ -59,6 +59,13 @@ class MfaRepository:
             .first()
         )
 
+    def consume_recovery_requests(self, db: Session, user_id: int) -> None:
+        """未使用の復旧申請を使用済みにする。再開には運営者の再承認が必要になる。"""
+        db.query(MfaRecoveryRequest).filter(
+            MfaRecoveryRequest.user_id == user_id,
+            MfaRecoveryRequest.consumed_at.is_(None),
+        ).update({"consumed_at": datetime.now(UTC)})
+
     def session(self, db: Session, session_id: UUID) -> UserSession | None:
         """通常セッションを取得する。"""
         return db.get(UserSession, session_id)

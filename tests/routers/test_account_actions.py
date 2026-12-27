@@ -24,6 +24,7 @@ from app.models.request_limit import RequestLimit
 from app.models.session import UserSession
 from app.models.tenant import Tenant, TenantMember
 from app.models.user import User
+from app.repositories.rbac import RbacRepository
 from app.services.account_action import AccountActionService
 from app.services.email import EmailService, OutgoingEmail
 from app.services.request_limit import (
@@ -64,12 +65,13 @@ class FakeEmailService(EmailService):
 @pytest.fixture(autouse=True)
 def mail(monkeypatch):
     """公開・組織管理APIの送信アダプターを共通fakeへ差し替える。"""
-    from app.routers import account_actions, auth, tenants
+    from app.routers import account_actions, auth, tenants, users
 
     fake = FakeEmailService()
     service = AccountActionService(email_service=fake)
     monkeypatch.setattr(account_actions, "service", service)
     monkeypatch.setattr(tenants, "account_action_service", service)
+    monkeypatch.setattr(users, "account_action_service", service)
     monkeypatch.setattr(tenants.service, "account_actions", service)
     monkeypatch.setattr(auth, "storage_service", FakeStorageService())
     monkeypatch.setattr(settings, "frontend_public_url", "http://localhost:3000")
@@ -730,6 +732,138 @@ def test_tenant_authority_is_rechecked_when_recipient_uses_link(
     assert _action(db, token).consumed_at is None
 
 
+def test_operator_reset_lets_only_the_mailbox_owner_choose_password(
+    client, db, create_test_user, mail
+):
+    """運営者の申請では何も変わらず、本人がリンクから設定して初めて変わる。"""
+    operator = create_test_user(
+        email="operator-reset@example.com", system_role="system_admin"
+    )
+    target = create_test_user(email="operator-reset-target@example.com")
+    old_hash = target.hashed_password
+    authorize_as(client, operator)
+
+    response = client.post(f"/users/{target.id}/password-reset")
+
+    assert response.status_code == 202, response.text
+    assert [message.to for message in mail.messages] == [target.email]
+    assert "システム運営者による申請" in mail.messages[-1].text
+    token = _token(mail.messages[-1])
+    assert token not in response.text
+    action = _action(db, token)
+    assert (action.requested_by_id, action.tenant_id) == (operator.id, None)
+    db.refresh(target)
+    assert target.hashed_password == old_hash
+
+    client.cookies.clear()
+    response = client.post(
+        "/auth/password-reset/confirm", json={"token": token, "password": NEW_PASSWORD}
+    )
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert verify_password(NEW_PASSWORD, target.hashed_password)
+
+
+@pytest.mark.parametrize("case", ["ordinary_actor", "inactive_target"])
+def test_operator_reset_requires_permission_and_active_target(
+    client, db, create_test_user, mail, case
+):
+    """運営権限のない利用者の申請と、停止中のユーザーへの送信を拒否する。"""
+    role = None if case == "ordinary_actor" else "system_admin"
+    actor = create_test_user(email="reset-actor@example.com", system_role=role)
+    target = create_test_user(email="reset-denied-target@example.com")
+    if case == "inactive_target":
+        target.is_active = False
+        db.commit()
+    authorize_as(client, actor)
+
+    assert client.post(f"/users/{target.id}/password-reset").status_code == 403
+    assert not mail.messages
+
+
+@pytest.mark.parametrize("state", ["demoted", "suspended", "deleted"])
+def test_operator_authority_is_rechecked_when_recipient_uses_link(
+    client, db, create_test_user, mail, state
+):
+    """申請後に運営者が権限を失った場合、届いているリンクも拒否する。"""
+    operator = create_test_user(
+        email="operator-recheck@example.com", system_role="system_admin"
+    )
+    target = create_test_user(email="operator-recheck-target@example.com")
+    old_hash = target.hashed_password
+    authorize_as(client, operator)
+    assert client.post(f"/users/{target.id}/password-reset").status_code == 202
+    token = _token(mail.messages[-1])
+    client.cookies.clear()
+    if state == "demoted":
+        RbacRepository().replace_system_roles_for_user(db, user=operator, roles=[])
+    elif state == "suspended":
+        operator.is_active = False
+    else:
+        operator.deleted_at = datetime.now(UTC)
+    db.commit()
+
+    _assert_invalid(
+        client.post(
+            "/auth/password-reset/confirm",
+            json={"token": token, "password": NEW_PASSWORD},
+        )
+    )
+    db.expire_all()
+    assert target.hashed_password == old_hash
+
+
+def test_operator_email_change_is_reported_to_the_previous_address(
+    client, db, create_test_user, mail
+):
+    """確定した変更だけを元の宛先へ知らせ、新しいアドレスは伝えない。"""
+    operator = create_test_user(
+        email="operator-notice@example.com", system_role="system_admin"
+    )
+    target = create_test_user(email="notice-old@example.com")
+    authorize_as(client, operator)
+    path, version = f"/users/{target.id}", target.version
+
+    # 名前だけの更新、同じアドレスの送信、競合した変更では知らせない。
+    body = {"version": version, "name": "Renamed", "email": target.email}
+    assert client.patch(path, json=body).status_code == 200
+    body = {"version": version, "email": "notice-new@example.com"}
+    assert client.patch(path, json=body).status_code == 409
+    assert not mail.messages
+
+    body["version"] = version + 1
+    assert client.patch(path, json=body).status_code == 200
+    assert [message.to for message in mail.messages] == ["notice-old@example.com"]
+    message = mail.messages[0]
+    assert "システム運営者" in message.text
+    assert "notice-new@example.com" not in message.text + message.html
+    assert "#token=" not in message.text
+
+
+def test_operator_email_change_is_kept_when_notice_cannot_be_sent(
+    client, db, create_test_user, mail, monkeypatch
+):
+    """通知の送信に失敗しても、確定した変更と応答は成功のままにする。"""
+    operator = create_test_user(
+        email="operator-notice@example.com", system_role="system_admin"
+    )
+    target = create_test_user(email="notice-old@example.com")
+    authorize_as(client, operator)
+
+    def fail(_message):
+        """配信サービスの障害を模擬する。"""
+        raise EmailUnavailableError()
+
+    monkeypatch.setattr(mail, "send", fail)
+    response = client.patch(
+        f"/users/{target.id}",
+        json={"version": target.version, "email": "notice-new@example.com"},
+    )
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert target.email == "notice-new@example.com"
+
+
 def test_unavailable_provider_returns_503_and_creates_no_link(
     client, db, create_test_user, mail
 ):
@@ -961,3 +1095,20 @@ def test_daily_budget_counts_amount(request_limit_clock):
     with pytest.raises(AccountActionRateLimitedError):
         consume_daily_budget("test-day", "user", 10, amount=3)
     consume_daily_budget("test-day", "user", 10, amount=2)
+
+
+@pytest.mark.parametrize("operation", ["password-reset", "email-change"])
+def test_other_tenant_requests_do_not_use_member_budget(
+    client, db, organization_users, mail, operation
+):
+    """所属しない組織からの申請は、本人の組織の送信回数を減らさない。"""
+    users, tenant = organization_users
+    other = db.query(Tenant).filter(Tenant.slug == "action-other").one()
+    authorize_as(client, users["foreign"])
+    client.headers["X-Tenant-ID"] = str(other.id)
+    for _ in range(2):
+        assert _member_request(client, users["member"].id, operation).status_code == 403
+    authorize_as(client, users["owner"])
+    client.headers["X-Tenant-ID"] = str(tenant.id)
+    assert _member_request(client, users["member"].id, operation).status_code == 202
+    assert len(mail.messages) == 1
