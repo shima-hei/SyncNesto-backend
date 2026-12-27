@@ -17,8 +17,8 @@ def test_public_design_annotations_and_roll_back(monkeypatch):
     service = McpOperationsService()
     monkeypatch.setattr(service, "allowed", lambda *args: True)
     for flag in (
-        "mcp_plugin_extended_tools_enabled",
-        "mcp_plugin_design_read_tools_enabled",
+        "mcp_development_tools_enabled",
+        "mcp_design_read_tools_enabled",
         "mcp_task_comments_enabled",
         "mcp_read_context_enabled",
     ):

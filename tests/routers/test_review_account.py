@@ -236,7 +236,7 @@ def test_review_public_mcp_can_read_versioned_sample_screen(
     client, review, monkeypatch
 ):
     """審査専用案件で、一覧から発見した画面の先頭ページを固定版で読む。"""
-    monkeypatch.setattr(settings, "mcp_plugin_design_read_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_design_read_tools_enabled", True)
     project_id = review["consented_project_id"]
     direct, tokens, _ = connect(client, project_id, client_id=PLUGIN_CLIENT_ID)
     headers = api_headers(direct, tokens["access_token"])
@@ -285,7 +285,7 @@ def test_review_public_mcp_can_use_documents_context_and_comments(
 ):
     """隔離された審査guestの新操作を、実際の公開OAuth経路で検証する。"""
     for name in (
-        "mcp_plugin_extended_tools_enabled",
+        "mcp_development_tools_enabled",
         "mcp_read_context_enabled",
         "mcp_task_comments_enabled",
     ):

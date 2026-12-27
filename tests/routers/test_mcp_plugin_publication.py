@@ -96,7 +96,7 @@ def test_public_document_update_distinguishes_omitted_and_empty_body(
     client, context, monkeypatch
 ):
     """タイトルだけの変更で本文を保持し、明示した空文字は保存する。"""
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     project = context[1]
     direct, tokens, _ = connect(client, project.id, client_id=PLUGIN_CLIENT_ID)
     headers = api_headers(direct, tokens["access_token"])
@@ -134,8 +134,7 @@ def test_public_client_document_patch_replay_and_flag_rollback(
     client, context, monkeypatch
 ):
     """公開接続で文書を往復し、再送・未同意案件・停止後の直接callを検証する。"""
-    monkeypatch.setattr(settings, "mcp_development_tools_enabled", False)
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     project = context[1]
     direct, tokens, _ = connect(client, project.id, client_id=PLUGIN_CLIENT_ID)
     headers = api_headers(direct, tokens["access_token"])
@@ -196,7 +195,7 @@ def test_public_client_document_patch_replay_and_flag_rollback(
         ).status_code
         == 403
     )
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", False)
+    monkeypatch.setattr(settings, "mcp_development_tools_enabled", False)
     assert (
         operate(
             direct, headers, "patch_project_document", project.id, **arguments
@@ -236,7 +235,7 @@ def test_public_design_reads_reuse_web_permissions_and_share_write_flag(
         operate(direct, headers, "get_design_artifact", project.id, **args).status_code
         == 404
     )
-    monkeypatch.setattr(settings, "mcp_plugin_design_read_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_design_read_tools_enabled", True)
     catalog = direct.get("/integrations/mcp/catalog", headers=headers).json()["tools"]
     assert len(catalog) == 36
     added = {
@@ -302,7 +301,7 @@ def test_public_design_reads_reuse_web_permissions_and_share_write_flag(
         ).status_code
         == 404
     )
-    monkeypatch.setattr(settings, "mcp_plugin_design_read_tools_enabled", False)
+    monkeypatch.setattr(settings, "mcp_design_read_tools_enabled", False)
     assert (
         operate(direct, headers, "get_design_artifact", project.id, **args).status_code
         == 404

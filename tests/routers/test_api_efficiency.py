@@ -78,7 +78,7 @@ def test_mcp_catalog_batches_current_project_permissions(
 ):
     """1案件の全ツールを一度で確認し、次の一覧には権限剥奪を反映する。"""
     for flag in (
-        "mcp_plugin_extended_tools_enabled",
+        "mcp_development_tools_enabled",
         "mcp_read_context_enabled",
         "mcp_task_comments_enabled",
     ):

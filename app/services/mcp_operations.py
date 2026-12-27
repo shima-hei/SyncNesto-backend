@@ -143,7 +143,7 @@ class McpOperationsService:
         design = {}
         if settings.mcp_design_tools_enabled:
             design = DESIGN_TOOLS
-        elif settings.mcp_plugin_design_read_tools_enabled:
+        elif settings.mcp_design_read_tools_enabled:
             design = DESIGN_READ_TOOLS
         tools = {**TOOLS, **development_tools(connection), **design}
         if settings.mcp_work_tools_enabled:

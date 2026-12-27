@@ -101,11 +101,10 @@ DEVELOPMENT_TOOLS = {
 
 def development_tools(connection: McpConnection) -> dict[str, McpTool]:
     """登録済みclientへ同じ範囲を開き、未知clientは許可しない。"""
-    enabled = (
-        settings.mcp_development_tools_enabled
-        or settings.mcp_plugin_extended_tools_enabled
-    )
-    if connection.client_id not in CLIENT_IDS or not enabled:
+    if (
+        connection.client_id not in CLIENT_IDS
+        or not settings.mcp_development_tools_enabled
+    ):
         return {}
     return {
         name: tool
