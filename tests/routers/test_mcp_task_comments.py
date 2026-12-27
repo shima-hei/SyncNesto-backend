@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.exceptions import NotFoundError
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLIENT_ID, CLIENT_IDS, PLUGIN_CLIENT_ID
 from app.models.comment_mention import CommentMention
 from app.models.mcp import McpConnection, McpOperationReceipt
 from app.models.notification import Notification
@@ -81,25 +81,25 @@ def test_input_rejects_empty_overlong_and_non_comment_updates(data):
         (True, False, CLIENT_ID),
         (True, True, PLUGIN_CLIENT_ID),
         (True, True, CLIENT_ID),
+        (True, True, "unknown-client"),
     ],
 )
 def test_comment_catalog_is_separately_opt_in(
     monkeypatch, development_enabled, comments_enabled, client_id
 ):
-    """新flagだけで審査clientを拡張せず、OFFでも旧開発操作を保持する。"""
+    """登録済みclientは同じflagで開き、OFFでも旧開発操作を保持する。"""
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", development_enabled)
     monkeypatch.setattr(settings, "mcp_task_comments_enabled", comments_enabled)
     service = McpOperationsService()
     monkeypatch.setattr(service, "allowed", lambda *args: True)
     connection = McpConnection(project_ids=[1], client_id=client_id)
-    enabled = development_enabled and comments_enabled and client_id == CLIENT_ID
+    registered = client_id in CLIENT_IDS
+    enabled = development_enabled and comments_enabled and registered
     with Session() as db:
         names = {tool["name"] for tool in service.catalog(db, connection, User())}
         assert ("list_task_comments" in names) == enabled
         assert ("create_task_comment" in names) == enabled
-        assert ("get_project_document" in names) == (
-            development_enabled and client_id == CLIENT_ID
-        )
+        assert ("get_project_document" in names) == (development_enabled and registered)
         if not enabled:
             for name in ("list_task_comments", "create_task_comment"):
                 with pytest.raises(NotFoundError):

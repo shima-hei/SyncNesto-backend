@@ -1,7 +1,7 @@
 """追加ツールの公開をOAuth clientごとの明示flagで制御する。"""
 
 from app.core.config import settings
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLIENT_IDS
 from app.models.mcp import McpConnection
 from app.schemas import mcp_development as s
 from app.schemas import mcp_read as r
@@ -29,7 +29,8 @@ DEVELOPMENT_TOOLS = {
         r.ProjectSearchInput,
         ("project:read",),
         "同意済みProject内の要件/作業/テスト/文書/画面API設計を既存read権限で横断検索。"
-        "240字の抜粋・ID/版・詳細参照をページ取得。コメント/課題/履歴は検索しない。",
+        "240字の抜粋・ID/版・詳細参照をページ取得。コメント/課題/履歴は検索しない。"
+        "コードで指定されたタスクの更新には完全一致した結果だけを使う。",
         output=r.ProjectSearchRead,
     ),
     "get_requirement_context": McpTool(
@@ -79,7 +80,8 @@ DEVELOPMENT_TOOLS = {
     "update_project_document": McpTool(
         s.ProjectDocumentUpdateInput,
         ("document:read", "document:update"),
-        "取得したversionと本文全体で更新し、旧版を保持。競合時は再取得する。",
+        "取得したversionで更新し、旧版を保持。bodyの省略は本文を保持し、"
+        "明示した空文字は本文を空にする。競合時は再取得する。",
         True,
     ),
     "link_project_document": McpTool(
@@ -98,12 +100,12 @@ DEVELOPMENT_TOOLS = {
 
 
 def development_tools(connection: McpConnection) -> dict[str, McpTool]:
-    """開発用flagで公開接続を拡張せず、未知clientも許可しない。"""
-    enabled = {
-        CLIENT_ID: settings.mcp_development_tools_enabled,
-        PLUGIN_CLIENT_ID: settings.mcp_plugin_extended_tools_enabled,
-    }.get(connection.client_id, False)
-    if not enabled:
+    """登録済みclientへ同じ範囲を開き、未知clientは許可しない。"""
+    enabled = (
+        settings.mcp_development_tools_enabled
+        or settings.mcp_plugin_extended_tools_enabled
+    )
+    if connection.client_id not in CLIENT_IDS or not enabled:
         return {}
     return {
         name: tool

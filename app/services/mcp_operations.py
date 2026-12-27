@@ -15,10 +15,11 @@ from app.core.exceptions import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
+    McpInvalidInputError,
     NotFoundError,
     VersionConflictError,
 )
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLIENT_IDS
 from app.core.schema_cache import model_json_schema
 from app.db.read_cache import read_cache
 from app.models.mcp import McpConnection
@@ -37,13 +38,14 @@ from app.schemas.test_design import TestDesignUpdate
 from app.services.audit_log import AuditLogService
 from app.services.mcp_auth import McpAuthService
 from app.services.mcp_catalog import (
+    DESIGN_READ_TOOLS,
     DESIGN_TOOLS,
-    PLUGIN_DESIGN_READ_TOOLS,
     TOOLS,
     McpTool,
 )
 from app.services.mcp_design import read_design, write_design
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS, development_tools
+from app.services.mcp_work_catalog import REQUIREMENT_DESIGN_TOOLS, WORK_TOOLS
 from app.services.open_issue_migration import (
     OPEN_ISSUE_FIELD_LABELS,
     OPEN_ISSUE_FIELD_TO_QA,
@@ -56,6 +58,7 @@ from app.services.requirement_document import RequirementDocumentService
 from app.services.requirement_item import RequirementService
 from app.services.requirement_section import RequirementSectionService
 from app.services.requirement_target_comment import RequirementTargetCommentService
+from app.services.review_account import review_work_scope
 from app.services.task import TaskService
 from app.services.task_dependency import TaskDependencyService
 from app.services.task_milestone import TaskMilestoneService
@@ -119,6 +122,8 @@ class McpOperationsService:
         permissions: tuple[str, ...],
     ) -> bool:
         """UIやツール一覧の表示を信用せず現在の権限を確認する。"""
+        if "todo:read" in permissions and is_guest(user):
+            return False
         return (
             project_id in connection.project_ids
             and self.auth.eligible(db, user, project_id)
@@ -132,16 +137,20 @@ class McpOperationsService:
 
     @staticmethod
     def tools(connection: McpConnection) -> dict[str, McpTool]:
-        """クライアントごとに明示された範囲の設計操作を選択する。"""
+        """登録済みclientはflagだけで決まる同じ範囲を共有し、未知clientは開かない。"""
+        if connection.client_id not in CLIENT_IDS:
+            return TOOLS
         design = {}
-        if connection.client_id == CLIENT_ID and settings.mcp_design_tools_enabled:
+        if settings.mcp_design_tools_enabled:
             design = DESIGN_TOOLS
-        if (
-            connection.client_id == PLUGIN_CLIENT_ID
-            and settings.mcp_plugin_design_read_tools_enabled
-        ):
-            design = PLUGIN_DESIGN_READ_TOOLS
-        return {**TOOLS, **development_tools(connection), **design}
+        elif settings.mcp_plugin_design_read_tools_enabled:
+            design = DESIGN_READ_TOOLS
+        tools = {**TOOLS, **development_tools(connection), **design}
+        if settings.mcp_work_tools_enabled:
+            tools.update(WORK_TOOLS)
+            if settings.mcp_design_tools_enabled:
+                tools.update(REQUIREMENT_DESIGN_TOOLS)
+        return tools
 
     def catalog(self, db: Session, connection: McpConnection, user: User) -> list[dict]:
         """一覧の読み取り内だけ権限を再利用し、次の要求では再取得する。"""
@@ -159,10 +168,14 @@ class McpOperationsService:
             if not permissions:
                 return True
             if permissions not in allowed:
-                allowed[permissions] = any(
-                    self.allowed(db, connection, user, project_id, permissions)
-                    for project_id in connection.project_ids
-                )
+                allowed[permissions] = False
+                for project_id in connection.project_ids:
+                    with review_work_scope(
+                        db, connection, user, project_id, permissions
+                    ):
+                        if self.allowed(db, connection, user, project_id, permissions):
+                            allowed[permissions] = True
+                            break
             return allowed[permissions]
 
         return [
@@ -177,7 +190,8 @@ class McpOperationsService:
                 ),
                 "annotations": {
                     "readOnlyHint": not tool.write,
-                    "destructiveHint": tool.write and not tool.preview,
+                    "destructiveHint": tool.write
+                    and not (tool.preview or tool.additive_only),
                     "idempotentHint": True,
                     "openWorldHint": False,
                 },
@@ -222,9 +236,31 @@ class McpOperationsService:
                 ]
             }
         try:
-            data = cast(s.WriteInput, tool.schema.model_validate(operation.arguments))
+            extra = (
+                "forbid"
+                if operation.tool in WORK_TOOLS
+                or operation.tool in REQUIREMENT_DESIGN_TOOLS
+                else None
+            )
+            data = cast(
+                s.WriteInput,
+                tool.schema.model_validate(operation.arguments, extra=extra),
+            )
         except ValidationError as exc:
-            raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+            raise McpInvalidInputError.from_validation(exc) from exc
+        with review_work_scope(db, connection, user, data.project_id, tool.permissions):
+            return self._run_authorized(db, connection, user, operation, tool, data)
+
+    def _run_authorized(
+        self,
+        db: Session,
+        connection: McpConnection,
+        user: User,
+        operation: s.McpOperation,
+        tool: McpTool,
+        data: s.WriteInput,
+    ) -> dict:
+        """審査サンプルでも同意・案件権限・更新ロックを通常と同じ順で確認する。"""
         project_id = data.project_id
         if not self.allowed(db, connection, user, project_id, tool.permissions):
             raise ForbiddenError()
@@ -237,6 +273,10 @@ class McpOperationsService:
         ):
             raise ForbiddenError()
         if not tool.write:
+            if operation.tool in WORK_TOOLS:
+                from app.services.mcp_work import read_work
+
+                return read_work(db, user, operation.tool, data)
             if operation.tool in DESIGN_TOOLS:
                 return read_design(db, user, operation.tool, data)
             if operation.tool in DEVELOPMENT_TOOLS:
@@ -265,6 +305,13 @@ class McpOperationsService:
         if receipt is not None:
             if receipt.request_hash != hashed:
                 raise ConflictError(messages.MCP_KEY_REUSED)
+            if (
+                operation.tool in WORK_TOOLS
+                and "qa:read" in tool.permissions
+                and is_guest(user)
+            ):
+                # 内部メンバーからゲストへ変わった場合、旧権限の結果を再利用しない。
+                raise ForbiddenError()
             if operation.tool == "create_task_comment":
                 from app.services.mcp_task_comments import McpTaskCommentService
 
@@ -505,28 +552,26 @@ class McpOperationsService:
                 ][:100]
             return result
         if name == "list_test_designs":
-            rows = self.designs.list_designs(db, data.project_id)
             start = (data.page - 1) * data.page_size
+            rows, total = self.designs.page_designs(
+                db, data.project_id, start, data.page_size
+            )
             return {
-                "items": [
-                    row.model_dump(mode="json")
-                    for row in rows[start : start + data.page_size]
-                ],
-                "total": len(rows),
+                "items": [row.model_dump(mode="json") for row in rows],
+                "total": total,
             }
         if name == "get_test_design":
             design = self.designs.get(db, data.project_id, data.design_id)
-            graph = self.designs.read(db, design).model_dump(
-                mode="json", include=set(TestDesignUpdate.model_fields)
-            )
             start = (data.page - 1) * data.page_size
-            rows = graph[data.component]
+            rows, total = self.designs.page_component(
+                db, design, data.component, start, data.page_size
+            )
             return {
                 **summary(design),
                 "description": design.description,
                 "component": data.component,
-                "items": rows[start : start + data.page_size],
-                "total": len(rows),
+                "items": rows,
+                "total": total,
             }
         if name == "list_tasks":
             rows, total = self.tasks.list_tasks(db, **data.model_dump())
@@ -553,6 +598,10 @@ class McpOperationsService:
     ) -> dict:
         """操作ごとの業務検証は既存Serviceに委譲する。"""
         project_id, actor_id = data.project_id, user.id
+        if name in WORK_TOOLS or name in REQUIREMENT_DESIGN_TOOLS:
+            from app.services.mcp_work import write_work
+
+            return write_work(db, user, name, data)
         if name in DESIGN_TOOLS:
             return write_design(db, user, name, data)
         if name in DEVELOPMENT_TOOLS:
@@ -712,7 +761,7 @@ class McpOperationsService:
             try:
                 updated = TestDesignUpdate.model_validate(graph)
             except ValidationError as exc:
-                raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+                raise McpInvalidInputError.from_validation(exc) from exc
             return summary(
                 self.designs.update(db, project_id, design.id, updated, actor_id)
             )
@@ -765,6 +814,12 @@ class McpOperationsService:
             )
         if name == "update_task":
             task = self.task(db, project_id, data.task_id)
+            if data.expected_task_code is not None:
+                db.refresh(task, with_for_update=True)
+                if task.project_id != project_id or task.deleted_at is not None:
+                    raise NotFoundError()
+                if task.task_code != data.expected_task_code:
+                    raise ConflictError(messages.MCP_TASK_CODE_MISMATCH)
             try:
                 updated = self.tasks.update_task(
                     db,

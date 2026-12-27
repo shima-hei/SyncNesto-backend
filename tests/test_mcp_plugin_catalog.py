@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.exceptions import ForbiddenError, NotFoundError
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLAUDE_CODE_CLIENT_ID, CLIENT_ID, PLUGIN_CLIENT_ID
 from app.models.mcp import McpConnection
 from app.models.user import User
 from app.schemas.mcp_tools import McpOperation
@@ -68,17 +68,20 @@ def enabled_domains(monkeypatch):
 @pytest.mark.parametrize(
     "client_id,development,public,extended",
     [
-        (PLUGIN_CLIENT_ID, True, False, False),
+        (PLUGIN_CLIENT_ID, True, False, True),
         (PLUGIN_CLIENT_ID, False, True, True),
-        (CLIENT_ID, False, True, False),
+        (CLIENT_ID, False, True, True),
         (CLIENT_ID, True, False, True),
+        (CLAUDE_CODE_CLIENT_ID, False, True, True),
+        (CLAUDE_CODE_CLIENT_ID, True, False, True),
+        (CLAUDE_CODE_CLIENT_ID, False, False, False),
         ("unknown-client", True, True, False),
     ],
 )
-def test_public_flag_is_independent_and_unknown_clients_stay_closed(
+def test_registered_clients_share_flags_and_unknown_clients_stay_closed(
     monkeypatch, enabled_domains, client_id, development, public, extended
 ):
-    """開発用ONだけで公開契約を変えず、最大41操作だけを提示する。"""
+    """登録済みclientは新旧どちらのflagでも同じ追加操作を得て、未知clientは開かない。"""
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", development)
     monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", public)
     service = McpOperationsService()
@@ -148,3 +151,30 @@ def test_public_calls_require_both_publication_and_current_permission(
         )
         with pytest.raises(error):
             service.execute(db, connection, User(), operation)
+
+
+@pytest.mark.parametrize("design", [False, True])
+@pytest.mark.parametrize("client_id", [CLAUDE_CODE_CLIENT_ID, PLUGIN_CLIENT_ID])
+def test_registered_clients_share_codex_catalog(
+    monkeypatch, enabled_domains, design, client_id
+):
+    """Claude Code・公開pluginはCodexと同じ開発・設計操作を同じflagで提示する。"""
+    monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_design_tools_enabled", design)
+    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", False)
+    monkeypatch.setattr(settings, "mcp_plugin_design_read_tools_enabled", True)
+    service = McpOperationsService()
+    monkeypatch.setattr(service, "allowed", lambda *args: True)
+
+    def catalog(client_id):
+        with Session() as db:
+            return service.catalog(
+                db, McpConnection(project_ids=[1], client_id=client_id), User()
+            )
+
+    shared = catalog(client_id)
+    assert shared == catalog(CLIENT_ID)
+    names = {row["name"] for row in shared}
+    assert ("create_design_artifact" in names) is design
+    # 書込みを開かない環境では、旧公開flagで読取り8操作だけを全clientへ提示する。
+    assert "get_design_artifact" in names
