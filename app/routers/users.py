@@ -1,6 +1,6 @@
 """ユーザー管理APIのルーティングを定義するモジュール。"""
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.auth import require_system_permission
@@ -128,21 +128,29 @@ def read_user(
 def update_user(
     user_id: int,
     user_in: UserUpdate,
+    background: BackgroundTasks,
     current_user: User = Depends(require_system_permission("user:update")),
     db: Session = Depends(get_db),
 ) -> UserRead:
-    """ユーザーを更新する。
+    """ユーザーを更新し、メールアドレスの変更は元のアドレスへ知らせる。
 
     Args:
         user_id: 更新対象ユーザーID。
         user_in: ユーザー更新リクエストの入力値。
+        background: 応答後に通知を送るタスク。
         current_user: 認可済みユーザー。
         db: DBセッション。
 
     Returns:
         更新されたユーザー。
     """
+    # 更新と同じロックの中で読み、並行する変更があっても直前の宛先へ知らせる。
+    old_email = user_service.get_user(db, user_id, lock=True).email
     user = user_service.update_user(db, user_id, user_in, actor_id=current_user.id)
+    if user.email != old_email:
+        background.add_task(
+            account_action_service.notify_email_changed_by_operator, old_email
+        )
     system_roles = user_service.list_system_roles_by_user(db, user.id)
     return build_user_response(user, system_roles, storage_service)
 

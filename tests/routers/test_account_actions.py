@@ -813,6 +813,57 @@ def test_operator_authority_is_rechecked_when_recipient_uses_link(
     assert target.hashed_password == old_hash
 
 
+def test_operator_email_change_is_reported_to_the_previous_address(
+    client, db, create_test_user, mail
+):
+    """確定した変更だけを元の宛先へ知らせ、新しいアドレスは伝えない。"""
+    operator = create_test_user(
+        email="operator-notice@example.com", system_role="system_admin"
+    )
+    target = create_test_user(email="notice-old@example.com")
+    authorize_as(client, operator)
+    path, version = f"/users/{target.id}", target.version
+
+    # 名前だけの更新、同じアドレスの送信、競合した変更では知らせない。
+    body = {"version": version, "name": "Renamed", "email": target.email}
+    assert client.patch(path, json=body).status_code == 200
+    body = {"version": version, "email": "notice-new@example.com"}
+    assert client.patch(path, json=body).status_code == 409
+    assert not mail.messages
+
+    body["version"] = version + 1
+    assert client.patch(path, json=body).status_code == 200
+    assert [message.to for message in mail.messages] == ["notice-old@example.com"]
+    message = mail.messages[0]
+    assert "システム運営者" in message.text
+    assert "notice-new@example.com" not in message.text + message.html
+    assert "#token=" not in message.text
+
+
+def test_operator_email_change_is_kept_when_notice_cannot_be_sent(
+    client, db, create_test_user, mail, monkeypatch
+):
+    """通知の送信に失敗しても、確定した変更と応答は成功のままにする。"""
+    operator = create_test_user(
+        email="operator-notice@example.com", system_role="system_admin"
+    )
+    target = create_test_user(email="notice-old@example.com")
+    authorize_as(client, operator)
+
+    def fail(_message):
+        """配信サービスの障害を模擬する。"""
+        raise EmailUnavailableError()
+
+    monkeypatch.setattr(mail, "send", fail)
+    response = client.patch(
+        f"/users/{target.id}",
+        json={"version": target.version, "email": "notice-new@example.com"},
+    )
+    assert response.status_code == 200, response.text
+    db.expire_all()
+    assert target.email == "notice-new@example.com"
+
+
 def test_unavailable_provider_returns_503_and_creates_no_link(
     client, db, create_test_user, mail
 ):

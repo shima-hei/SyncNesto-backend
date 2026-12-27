@@ -232,13 +232,28 @@ class AccountActionService:
             "Syncnestoのログイン情報が変更されました。全組織のログインを終了しました。\n"
             "心当たりがない場合はシステム運営者へ連絡してください。"
         )
+        self._send_notice(email, "ログイン情報の変更完了", text)
+
+    def notify_email_changed_by_operator(self, old_email: str) -> None:
+        """運営者による変更を元のアドレスへ知らせる。新しいアドレスは載せない。"""
+        text = (
+            "システム運営者が、このアドレスで登録されていたSyncnestoアカウントの"
+            "メールアドレスを変更しました。全組織のログインを終了しました。\n"
+            "今後、このアドレスではログインやパスワードの再設定ができません。\n"
+            "変更を依頼していない場合は、お問い合わせ窓口へ連絡してください。\n"
+            f"{settings.frontend_public_url.rstrip('/')}/support"
+        )
+        self._send_notice(old_email, "メールアドレスの変更", text)
+
+    def _send_notice(self, email: str, subject: str, text: str) -> None:
+        """確定済みの変更を知らせる。送信できなくても変更は取り消さない。"""
         try:
             self.email_service.send(
                 OutgoingEmail(
                     to=email,
-                    subject="[Syncnesto] ログイン情報の変更完了",
+                    subject=f"[Syncnesto] {subject}",
                     text=text,
-                    html=f"<p>{escape(text)}</p>",
+                    html=f"<p>{escape(text).replace(chr(10), '<br>')}</p>",
                     idempotency_key=f"account-notice/{uuid4()}",
                 )
             )

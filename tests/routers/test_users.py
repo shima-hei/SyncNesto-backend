@@ -26,6 +26,12 @@ def use_fake_storage_service(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.routers import users
 
     monkeypatch.setattr(users, "storage_service", FakeStorageService())
+    # 手元の配信設定が有効でも、メール変更のテストから実際の通知を送らない。
+    monkeypatch.setattr(
+        users.account_action_service,
+        "notify_email_changed_by_operator",
+        lambda _old_email: None,
+    )
 
 
 def test_create_user_returns_created_user(
