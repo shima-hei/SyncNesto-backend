@@ -294,6 +294,7 @@ POST   /users
 GET    /users
 GET    /users/{user_id}
 PATCH  /users/{user_id}
+POST   /users/{user_id}/password-reset
 DELETE /users/{user_id}
 ```
 
@@ -303,7 +304,8 @@ DELETE /users/{user_id}
 POST   /users              user:create
 GET    /users              user:read
 GET    /users/{user_id}    user:read
-PATCH  /users/{user_id}    user:update
+PATCH  /users/{user_id}    user:update（パスワードは指定不可）
+POST   /users/{user_id}/password-reset  user:update
 DELETE /users/{user_id}    user:delete
 ```
 

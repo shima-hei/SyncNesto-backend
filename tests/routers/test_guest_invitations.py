@@ -31,6 +31,7 @@ from app.models.user import User
 from app.schemas.guest_invitation import InvitationRegister
 from app.services.email import EmailService
 from app.services.guest_invitation import input_digest
+from app.services.request_limit import consume_email_request_budget
 from tests.helpers.auth import authorize_as
 from tests.routers.test_artifact_releases import context as context  # noqa: F401
 from tests.routers.test_mfa import enroll_totp
@@ -895,3 +896,16 @@ def test_names_in_invitation_mail_cannot_pose_as_links(
     assert "https://evil" not in text and "あ" * 60 not in text
     assert text.index("#token=") < text.index("evil.example")
     assert "プロジェクト: 「至急 https evil.example/login )" in text
+
+
+def test_invitation_does_not_use_password_reset_budget(
+    client, context, invitation_settings, monkeypatch
+):
+    """招待を送っても、同じ宛先の本人が使う再設定の回数を減らさない。"""
+    monkeypatch.setattr(
+        "app.routers.guest_invitations.consume_email_request_budget",
+        consume_email_request_budget,
+    )
+    create(client, context, invitation_settings)
+    for index in range(5):
+        consume_email_request_budget(EMAIL, f"192.0.2.{index + 1}")

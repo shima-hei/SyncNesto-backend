@@ -125,7 +125,10 @@ def invitation_create(
     project_id: int, data: InvitationCreate, db: Db, user: Manager, request: Request
 ):
     """明示したダミー宛先への招待を作り、送信受付結果を返す。"""
-    consume_email_request_budget(str(data.email), trusted_client_ip(request))
+    # 本人が使う再設定の回数と分け、招待の送信で再設定を止めない。
+    consume_email_request_budget(
+        f"guest-invitation:{project_id}:{data.email}", trusted_client_ip(request)
+    )
     row, token = service.prepare(db, user, project_id, data)
     return service.send(db, user, project_id, row.id, token, data) if token else row
 

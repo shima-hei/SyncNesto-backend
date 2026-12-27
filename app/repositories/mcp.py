@@ -2,9 +2,10 @@
 
 import hashlib
 from datetime import datetime
+from typing import cast
 from uuid import UUID
 
-from sqlalchemy import bindparam, delete, select, text
+from sqlalchemy import Table, bindparam, delete, select, text, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
@@ -242,6 +243,25 @@ class McpRepository:
             db.execute(_ACTIVE_CONNECTION_ACTOR, {"connection_id": connection_id})
             .tuples()
             .one_or_none()
+        )
+
+    def revoke_tenant_connections(
+        self, db: Session, user_id: int, tenant_id: int, now: datetime
+    ) -> None:
+        """組織から外した利用者の接続を失効する。他の組織の接続は変えない。
+
+        ORMの組織条件は、接続を操作者本人の分だけに絞る。管理者が他の利用者を
+        外す処理では1件も更新されないため、組織と利用者を明示して表を直接更新する。
+        """
+        table = cast(Table, McpConnection.__table__)
+        db.connection().execute(
+            update(table)
+            .where(
+                table.c.user_id == user_id,
+                table.c.tenant_id == tenant_id,
+                table.c.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
         )
 
     def list_connections(self, db: Session, user_id: int):

@@ -27,8 +27,10 @@ from app.db.session import session_local
 from app.models.account_action import AccountAction, AccountActionPurpose
 from app.models.user import User
 from app.repositories.account_action import AccountActionRepository
+from app.repositories.mfa import MfaRepository
 from app.schemas.account_action import AccountActionInspection
 from app.services.audit_log import AuditLogService
+from app.services.authorization import AuthorizationService
 from app.services.email import EmailService, OutgoingEmail
 from app.services.login_attempt import LoginAttemptService
 from app.services.onboarding import INITIAL_PASSWORD_LIFETIME
@@ -230,13 +232,28 @@ class AccountActionService:
             "Syncnestoのログイン情報が変更されました。全組織のログインを終了しました。\n"
             "心当たりがない場合はシステム運営者へ連絡してください。"
         )
+        self._send_notice(email, "ログイン情報の変更完了", text)
+
+    def notify_email_changed_by_operator(self, old_email: str) -> None:
+        """運営者による変更を元のアドレスへ知らせる。新しいアドレスは載せない。"""
+        text = (
+            "システム運営者が、このアドレスで登録されていたSyncnestoアカウントの"
+            "メールアドレスを変更しました。全組織のログインを終了しました。\n"
+            "今後、このアドレスではログインやパスワードの再設定ができません。\n"
+            "変更を依頼していない場合は、お問い合わせ窓口へ連絡してください。\n"
+            f"{settings.frontend_public_url.rstrip('/')}/support"
+        )
+        self._send_notice(old_email, "メールアドレスの変更", text)
+
+    def _send_notice(self, email: str, subject: str, text: str) -> None:
+        """確定済みの変更を知らせる。送信できなくても変更は取り消さない。"""
         try:
             self.email_service.send(
                 OutgoingEmail(
                     to=email,
-                    subject="[Syncnesto] ログイン情報の変更完了",
+                    subject=f"[Syncnesto] {subject}",
                     text=text,
-                    html=f"<p>{escape(text)}</p>",
+                    html=f"<p>{escape(text).replace(chr(10), '<br>')}</p>",
                     idempotency_key=f"account-notice/{uuid4()}",
                 )
             )
@@ -257,9 +274,19 @@ class AccountActionService:
     def _check_request_authority(
         self, db: Session, user_id: int, actor_id: int | None, tenant_id: int | None
     ) -> None:
-        """組織管理者の権限と双方の有効所属を、確認時にも再検証する。"""
+        """運営者・組織管理者の権限と双方の有効所属を、確認時にも再検証する。"""
         if tenant_id is None:
-            if actor_id is not None and actor_id != user_id:
+            if actor_id is None or actor_id == user_id:
+                return
+            actor = db.get(User, actor_id, populate_existing=True)
+            if (
+                actor is None
+                or not actor.is_active
+                or actor.deleted_at is not None
+                or not AuthorizationService().has_system_permission(
+                    db, user=actor, permission_code="user:update"
+                )
+            ):
                 raise ForbiddenError()
             return
         if actor_id is None:
@@ -364,6 +391,8 @@ class AccountActionService:
         requester = (
             "本人の申請"
             if actor_id is None or actor_id == user.id
+            else "システム運営者による申請"
+            if tenant_id is None
             else "組織管理者による登録"
             if setup
             else "組織管理者による申請"
@@ -442,6 +471,8 @@ class AccountActionService:
         action.consumed_at = now
         self.repository.revoke_actions(db, user.id, now)
         self.repository.revoke_sessions(db, user.id, now)
+        # メールを受け取れることだけで、本人確認を前提とした復旧まで進めない。
+        MfaRepository().consume_recovery_requests(db, user.id)
         self.repository.clear_login_lock(db, action.old_email)
         if user.email != action.old_email:
             self.repository.clear_login_lock(db, user.email)
