@@ -16,6 +16,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.models.comments import db_comment
 
 
 class DesignReviewRequest(Base):
@@ -63,6 +64,11 @@ class DesignReviewRequestTarget(Base):
             ondelete="CASCADE",
         ),
         CheckConstraint("version >= 1", name="ck_design_review_target_version"),
+        CheckConstraint(
+            "num_nonnulls(approved_by, approved_at, approved_version) IN (0, 3) "
+            "AND (proxy_reason IS NULL OR approved_at IS NOT NULL)",
+            name="ck_design_review_target_approval",
+        ),
         Index(
             "ix_design_review_target_specification", "project_id", "specification_id"
         ),
@@ -74,3 +80,18 @@ class DesignReviewRequestTarget(Base):
     version: Mapped[int]
     title: Mapped[str] = mapped_column(String(200))
     kind: Mapped[str] = mapped_column(String(20))
+    approved_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", name="fk_design_review_target_approved_by"),
+        comment=db_comment("承認操作者ID", "設計画面から承認したユーザー"),
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        comment=db_comment("承認日時", "設計画面から承認した日時"),
+    )
+    approved_version: Mapped[int | None] = mapped_column(
+        comment=db_comment("承認版", "設計画面からの承認で作られた設計の版")
+    )
+    proxy_reason: Mapped[str | None] = mapped_column(
+        Text,
+        comment=db_comment("代理承認の理由", "依頼先以外が承認を記録した場合だけ持つ"),
+    )

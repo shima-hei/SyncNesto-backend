@@ -3,8 +3,9 @@
 from base64 import b64encode
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
+from app.models.audit_log import AuditLog
 from app.models.specification import Specification
 from tests.helpers.auth import authorize_as
 from tests.helpers.images import png_without_image_data
@@ -596,6 +597,161 @@ def test_batch_review_and_approval_apply_only_to_locked_target_versions(
     fixed = client.get(f"{specs}/{second['id']}/revisions/{approved['version']}").json()
     assert fixed["snapshot"]["pending_api_acknowledged"] is True
     assert fixed["snapshot"]["dependencies"][0]["api_contract"]["defined"] is False
+
+
+def request_approval(client, project, specs, reviewer, count=1):
+    """レビュー中にした設計を束ね、承認を依頼した状態を作る。"""
+    rows = []
+    for _ in range(count):
+        row = create(client, specs, "screen")
+        response = client.patch(
+            f"{specs}/{row['id']}/status",
+            json={"version": row["version"], "status": "in_review"},
+        )
+        assert response.status_code == 200, response.text
+        rows.append(response.json())
+    response = client.post(
+        f"{workspace(project)}/review-requests",
+        json={
+            "request_id": str(uuid4()),
+            "kind": "approval",
+            "reviewer_id": reviewer.id,
+            "targets": [
+                {"specification_id": row["id"], "version": row["version"]}
+                for row in rows
+            ],
+        },
+    )
+    assert response.status_code == 201, response.text
+    return rows, response.json()
+
+
+def approve(client, specs, row, **values):
+    return client.patch(
+        f"{specs}/{row['id']}/status",
+        json={"version": row["version"], "status": "approved", **values},
+    )
+
+
+def test_proxy_approval_requires_reason_and_settles_the_request(
+    client, context, create_test_user, assign_project_role, db
+):
+    requester, project, specs = context
+    reviewer = create_test_user(email="busy-reviewer@example.com")
+    assign_project_role(user=reviewer, project=project, role_key="project_admin")
+    (row,), request = request_approval(client, project, specs, reviewer)
+    url = f"{specs}/{row['id']}"
+    pending = client.get(f"{url}/approval-request").json()
+    assert pending["reviewer_name"] == reviewer.name
+    assert pending["requires_proxy_reason"] is True
+
+    for values in ({}, {"proxy_reason": "  "}):
+        rejected = approve(client, specs, row, **values)
+        assert rejected.status_code == 400, rejected.text
+    assert client.get(url).json()["version"] == row["version"]
+
+    # 依頼後に内容を直して再提出しても、対応待ちの間は代理として記録する。
+    edited = client.patch(url, json={**update_data(row), "title": "改訂した画面"})
+    assert edited.status_code == 200, edited.text
+    row = client.patch(
+        f"{url}/status",
+        json={"version": edited.json()["version"], "status": "in_review"},
+    ).json()
+    assert approve(client, specs, row).status_code == 400
+    approved = approve(client, specs, row, proxy_reason=" 定例会議で口頭承認 ")
+    assert approved.status_code == 200, approved.text
+    version = approved.json()["version"]
+
+    assert client.get(f"{url}/approval-request").json() is None
+    proxy = client.get(f"{url}/revisions/{version}").json()["proxy_approval"]
+    assert proxy["reviewer_name"] == reviewer.name
+    assert proxy["recorded_by_name"] == requester.name
+    assert proxy["reason"] == "定例会議で口頭承認"
+    previous = client.get(f"{url}/revisions/{row['version']}").json()
+    assert previous["proxy_approval"] is None
+
+    base = f"{workspace(project)}/review-requests"
+    assert client.get(base).json() == []
+    settled = client.get(base, params={"pending_only": False}).json()[0]
+    assert settled["id"] == request["id"] and settled["status"] == "approved"
+    target = settled["targets"][0]
+    assert target["approved_version"] == version
+    assert target["approved_by_name"] == requester.name
+    assert target["proxy_reason"] == "定例会議で口頭承認"
+    event = db.scalar(
+        select(AuditLog).where(
+            AuditLog.event_type == "design_review_request.proxy_approved"
+        )
+    )
+    assert event.actor_user_id == requester.id
+    assert event.target_user_id == reviewer.id
+
+    assert client.get("/notifications").json()["total"] == 0
+    authorize_as(client, reviewer)
+    (notice,) = client.get("/notifications").json()["items"]
+    assert notice["type"] == "design_proxy_approved"
+    assert notice["target_type"] == "specification"
+    assert notice["target_id"] == str(row["id"])
+    assert notice["target_status"] == "available"
+    assert notice["context"]["subject_id"] == str(version)
+    assert notice["snapshot"]["actor_name"] == requester.name
+    assert notice["snapshot"]["excerpt"] == "定例会議で口頭承認"
+
+
+def test_proxy_approval_leaves_other_targets_for_the_reviewer(
+    client, context, create_test_user, assign_project_role
+):
+    _, project, specs = context
+    reviewer = create_test_user(email="batch-reviewer@example.com")
+    assign_project_role(user=reviewer, project=project, role_key="project_admin")
+    (first, second), request = request_approval(
+        client, project, specs, reviewer, count=2
+    )
+    proxied = approve(client, specs, first, proxy_reason="電話で承認")
+    assert proxied.status_code == 200, proxied.text
+    base = f"{workspace(project)}/review-requests"
+    (pending,) = client.get(base).json()
+    assert pending["status"] == "pending"
+    assert client.get(f"{specs}/{second['id']}").json()["status"] == "in_review"
+
+    authorize_as(client, reviewer)
+    decided = client.post(
+        f"{base}/{request['id']}/decision", json={"status": "approved"}
+    )
+    assert decided.status_code == 200, decided.text
+    reasons = {
+        target["specification_id"]: target["proxy_reason"]
+        for target in decided.json()["targets"]
+    }
+    assert reasons == {first["id"]: "電話で承認", second["id"]: None}
+    current = client.get(f"{specs}/{first['id']}").json()
+    assert current["version"] == proxied.json()["version"]
+    assert client.get(f"{specs}/{second['id']}").json()["status"] == "approved"
+
+
+def test_direct_approval_by_the_reviewer_needs_no_reason(
+    client, context, create_test_user, assign_project_role
+):
+    _, project, specs = context
+    reviewer = create_test_user(email="direct-reviewer@example.com")
+    assign_project_role(user=reviewer, project=project, role_key="project_admin")
+    (row,), _ = request_approval(client, project, specs, reviewer)
+    member = create_test_user(email="design-editor@example.com")
+    assign_project_role(user=member, project=project, role_key="member")
+    authorize_as(client, member)
+    denied = approve(client, specs, row, proxy_reason="承認を依頼された")
+    assert denied.status_code == 403
+
+    authorize_as(client, reviewer)
+    url = f"{specs}/{row['id']}"
+    request = client.get(f"{url}/approval-request").json()
+    assert request["requires_proxy_reason"] is False
+    approved = approve(client, specs, row)
+    assert approved.status_code == 200, approved.text
+    fixed = client.get(f"{url}/revisions/{approved.json()['version']}").json()
+    assert fixed["proxy_approval"] is None
+    assert client.get(f"{workspace(project)}/review-requests").json() == []
+    assert client.get("/notifications").json()["total"] == 0
 
 
 def test_screen_list_detailed_draft_uses_same_idempotency_and_group_filters(

@@ -10,6 +10,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.design_content import ArtifactKind
 from app.schemas.specification import (
+    SpecificationApprovalRequestRead,
     SpecificationCommentCreate,
     SpecificationCommentRead,
     SpecificationCommentUpdate,
@@ -120,7 +121,19 @@ def update_specification_status(
         data.status,
         user,
         pending_api_acknowledged=data.pending_api_acknowledged,
+        proxy_reason=data.proxy_reason,
     )
+
+
+@router.get(
+    "/{specification_id}/approval-request",
+    response_model=SpecificationApprovalRequestRead | None,
+)
+def specification_approval_request(
+    project_id: int, specification_id: int, db: Db, user: Editor
+):
+    """対応待ちの承認依頼を取得する。ない場合はnullを返す。"""
+    return service.approval_request(db, project_id, specification_id, user)
 
 
 @router.delete("/{specification_id}", status_code=204)
@@ -154,7 +167,7 @@ def read_specification_revision(
     project_id: int, specification_id: int, number: int, db: Db, user: Reader
 ):
     """選択した1版だけを取得する。"""
-    return service.revision(db, project_id, specification_id, number)
+    return service.revision_detail(db, project_id, specification_id, number)
 
 
 @router.get(

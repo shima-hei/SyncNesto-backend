@@ -20,6 +20,7 @@ from app.models.design_review_request import (
 )
 from app.models.specification import Specification, SpecificationRevision
 from app.models.user import User
+from app.repositories.design_review_request import DesignReviewRequestRepository
 from app.repositories.fixed_approval import FixedApprovalRepository
 from app.repositories.specification import pending_screen_api_counts
 from app.schemas.design_review_request import (
@@ -41,6 +42,7 @@ class DesignReviewService:
     def __init__(self):
         self.specifications = SpecificationService()
         self.reviewers = FixedApprovalRepository()
+        self.requests = DesignReviewRequestRepository()
 
     def candidates(self, db: Session, project_id: int, actor: User):
         query = self.reviewers.candidates(db, project_id, actor.id, REVIEW_PERMISSIONS)
@@ -56,6 +58,7 @@ class DesignReviewService:
         item = DesignReviewRequestTarget
         revision = SpecificationRevision
         targets: dict[UUID, list[DesignReviewTargetRead]] = defaultdict(list)
+        approvers: list[tuple[DesignReviewTargetRead, int]] = []
         for row, dependencies, actions in db.execute(
             select(
                 item,
@@ -77,17 +80,21 @@ class DesignReviewService:
                 pending_screen_api_counts(dependencies, actions)
             )
             targets[row.request_id].append(target)
+            if row.approved_by is not None:
+                approvers.append((target, row.approved_by))
         user_ids = {
             user_id
             for row in requests
             for user_id in (row.requester_id, row.reviewer_id)
-        }
+        } | {user_id for _, user_id in approvers}
         names = {
             row.id: row.name
             for row in db.execute(
                 select(User.id, User.name).where(User.id.in_(user_ids))
             )
         }
+        for target, user_id in approvers:
+            target.approved_by_name = names.get(user_id, "メンバー")
         return [
             DesignReviewRead.model_validate(
                 dict(
@@ -200,6 +207,7 @@ class DesignReviewService:
             .where(
                 item.project_id == project_id,
                 item.specification_id.in_([row.id for row in rows]),
+                item.approved_at.is_(None),
                 request.status == "pending",
             )
             .limit(1)
@@ -297,14 +305,7 @@ class DesignReviewService:
         ):
             raise BadRequestError("依頼の種類に合う判断を選んでください")
         if data.status != "cancelled":
-            item = DesignReviewRequestTarget
-            refs = list(
-                db.scalars(
-                    select(item).where(
-                        item.project_id == project_id, item.request_id == request_id
-                    )
-                ).all()
-            )
+            refs = self.requests.open_targets(db, project_id, request_id)
             rows = self._targets(db, project_id, refs)
             if data.status != "reviewed":
                 for row in rows:

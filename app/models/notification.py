@@ -24,6 +24,7 @@ class NotificationType(StrEnum):
     QA_ANSWERED = "qa_answered"
     QA_RETURNED = "qa_returned"
     QA_RESOLVED = "qa_resolved"
+    DESIGN_PROXY_APPROVED = "design_proxy_approved"
 
 
 class NotificationTargetType(StrEnum):
@@ -40,6 +41,7 @@ class NotificationTargetType(StrEnum):
     SHARED_PUBLICATION_COMMENT = "shared_publication_comment"
     QA_ITEM = "qa_item"
     QA_COMMENT = "qa_comment"
+    SPECIFICATION = "specification"
 
 
 class Notification(Base):
