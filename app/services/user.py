@@ -326,27 +326,16 @@ class UserService:
             ),
         )
 
-        email_changed = user_in.email is not None and user_in.email != user.email
-        if email_changed or user_in.password is not None:
-            ReviewAccountService().reject_identity_change(db, user)
-
         if user_in.email is not None and user_in.email != user.email:
+            ReviewAccountService().reject_identity_change(db, user)
             existing_user = self.repository.get_by_email(db, user_in.email)
             if existing_user is not None:
                 raise EmailAlreadyRegisteredError()
 
-        hashed_password = None
-        if user_in.password is not None:
-            hashed_password = get_password_hash(user_in.password)
-            if user.password_change_required:
-                mark_initial_password(user)
-
         roles_changed = "system_role_keys" in user_in.model_fields_set
         credentials_changed = (
-            hashed_password is not None
-            or (user_in.email is not None and user_in.email != user.email)
-            or (user_in.is_active is not None and user_in.is_active != user.is_active)
-        )
+            user_in.email is not None and user_in.email != user.email
+        ) or (user_in.is_active is not None and user_in.is_active != user.is_active)
         if roles_changed:
             roles = self._resolve_system_roles(db, user_in.system_role_keys or [])
         else:
@@ -364,7 +353,6 @@ class UserService:
             db,
             user=user,
             user_in=user_in,
-            hashed_password=hashed_password,
             actor_id=actor_id,
         )
         if roles_changed:

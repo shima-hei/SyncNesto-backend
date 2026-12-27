@@ -25,11 +25,12 @@
 | 現メールでの承認 | `/auth/email-change/approve` | `{token}` | 公開・現メールのリンク所持 |
 | 新メールでの確認・確定 | `/auth/email-change/confirm` | `{token}` | 公開・新メールのリンク所持 |
 | 管理者が再設定メールを申請 | `/tenants/current/members/{user_id}/password-reset` | なし | 現在組織のOwner/Admin |
+| 運営者が再設定メールを申請 | `/users/{user_id}/password-reset` | なし | system `user:update` |
 | 管理者がメール変更を申請 | `/tenants/current/members/{user_id}/email-change` | `{new_email}` | 現在組織のOwner/Admin |
 
-申請は202 `{message}`、確定は200 `{message}`。inspectは `{purpose,expires_at,new_email}`。生トークンはAPIレスポンスに含めない。本人profile PATCHはname/versionだけを受け付ける。既存のシステム運営者用 `/users` は明示的な運営permissionに基づく緊急Identity管理として維持し、組織管理者からは利用できない。
+申請は202 `{message}`、確定は200 `{message}`。inspectは `{purpose,expires_at,new_email}`。生トークンはAPIレスポンスに含めない。本人profile PATCHはname/versionだけを受け付ける。既存のシステム運営者用 `/users` は明示的な運営permissionに基づく緊急Identity管理として維持し、組織管理者からは利用できない。運営者も既存ユーザーのパスワードは指定できず（`PATCH /users/{user_id}` の `password` は422）、再設定メールだけを申請できる。
 
-管理者の申請先は現在組織に有効所属する有効なIdentityだけ。AdminはOwnerを対象に申請できず、Ownerは組織内の全Roleを対象にできる。確認時にも申請者の現在権限・所属、対象の所属、組織の状態を再検証し、降格・停止・削除後は未使用リンクを拒否する。本人の公開復旧と本人メール変更は組織所属に依存しない。
+管理者の申請先は現在組織に有効所属する有効なIdentityだけ。AdminはOwnerを対象に申請できず、Ownerは組織内の全Roleを対象にできる。確認時にも申請者の現在権限・所属、対象の所属、組織の状態を再検証し、降格・停止・削除後は未使用リンクを拒否する。運営者の申請も、確認時に運営者の有効状態と `user:update` を再検証する。本人の公開復旧と本人メール変更は組織所属に依存しない。
 
 ## 安全性と失敗時
 
@@ -48,7 +49,7 @@
 
 メールAPIの受付は配送完了の保証ではない。現在は短いタイムアウトで同期送信し、受付IDをDBへ記録する。送信受付後にDB commitが失敗すると使えないメールが届く場合があり、再申請で復旧する。BackgroundTasksは耐久キューではないため、実行中断時の自動再送を保証しない。生トークンを平文のoutboxに保存しない。耐久配送、バウンス/Webhook、署名検証は将来拡張する。
 
-運営者の緊急Identity更新もUser行をロックし、メール・パスワード・有効状態の変更と全セッション・未使用リンクの失効を同じトランザクションで確定する。途中の失効処理に失敗した場合は全体をrollbackする。停止後に再有効化しても、停止前のリンクは復活しない。ログイン時も同じUser行のロックをセッション作成まで保持し、認証情報変更との並行ログインで古い認証情報の有効セッションが残らないようにする。
+運営者の緊急Identity更新もUser行をロックし、メール・有効状態の変更と全セッション・未使用リンクの失効を同じトランザクションで確定する。途中の失効処理に失敗した場合は全体をrollbackする。停止後に再有効化しても、停止前のリンクは復活しない。ログイン時も同じUser行のロックをセッション作成まで保持し、認証情報変更との並行ログインで古い認証情報の有効セッションが残らないようにする。
 
 ### Vercel Pythonでの応答と送信の順序
 

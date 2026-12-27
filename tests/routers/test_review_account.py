@@ -15,6 +15,7 @@ from app.models.session import UserSession
 from app.models.tenant import Tenant, TenantMember
 from app.models.user import User
 from app.services.account_action import AccountActionService
+from app.services.email import EmailService
 from app.services.review_account import ReviewAccountService
 from app.services.review_fixture import ReviewFixtureService
 from tests.helpers.auth import authorize_as
@@ -391,9 +392,8 @@ def test_extended_mcp_actor_guard_keeps_review_boundaries(
         ReviewAccountService().require_mcp_actor(db, user)
 
 
-@pytest.mark.parametrize("field", ["email", "password"])
 def test_review_credentials_are_not_changed_from_user_management(
-    client, db, review, create_test_user, monkeypatch, field
+    client, db, review, create_test_user, monkeypatch
 ):
     """運営者のユーザー編集でも、審査用の認証情報は変更できない。"""
     monkeypatch.setattr(settings, "mfa_required", False)
@@ -402,8 +402,12 @@ def test_review_credentials_are_not_changed_from_user_management(
     user = db.get(User, review["user_id"])
     before = (user.email, user.hashed_password)
     path = f"/users/{user.id}"
-    value = "changed@example.com" if field == "email" else "Changed-password-2026!"
-    response = client.patch(path, json={"version": user.version, field: value})
+    response = client.patch(
+        path, json={"version": user.version, "email": "changed@example.com"}
+    )
+    assert response.status_code == 403, response.text
+    monkeypatch.setattr(EmailService, "ensure_available", lambda _self: None)
+    response = client.post(f"{path}/password-reset")
     assert response.status_code == 403, response.text
     db.refresh(user)
     assert (user.email, user.hashed_password) == before

@@ -30,6 +30,7 @@ from app.repositories.account_action import AccountActionRepository
 from app.repositories.mfa import MfaRepository
 from app.schemas.account_action import AccountActionInspection
 from app.services.audit_log import AuditLogService
+from app.services.authorization import AuthorizationService
 from app.services.email import EmailService, OutgoingEmail
 from app.services.login_attempt import LoginAttemptService
 from app.services.onboarding import INITIAL_PASSWORD_LIFETIME
@@ -258,9 +259,19 @@ class AccountActionService:
     def _check_request_authority(
         self, db: Session, user_id: int, actor_id: int | None, tenant_id: int | None
     ) -> None:
-        """組織管理者の権限と双方の有効所属を、確認時にも再検証する。"""
+        """運営者・組織管理者の権限と双方の有効所属を、確認時にも再検証する。"""
         if tenant_id is None:
-            if actor_id is not None and actor_id != user_id:
+            if actor_id is None or actor_id == user_id:
+                return
+            actor = db.get(User, actor_id, populate_existing=True)
+            if (
+                actor is None
+                or not actor.is_active
+                or actor.deleted_at is not None
+                or not AuthorizationService().has_system_permission(
+                    db, user=actor, permission_code="user:update"
+                )
+            ):
                 raise ForbiddenError()
             return
         if actor_id is None:
@@ -365,6 +376,8 @@ class AccountActionService:
         requester = (
             "本人の申請"
             if actor_id is None or actor_id == user.id
+            else "システム運営者による申請"
+            if tenant_id is None
             else "組織管理者による登録"
             if setup
             else "組織管理者による申請"
