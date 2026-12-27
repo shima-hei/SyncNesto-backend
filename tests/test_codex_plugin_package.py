@@ -85,6 +85,13 @@ def test_submission_requires_real_listing_and_preserves_oauth(tmp_path):
             | set(WORK_TOOLS)
             | set(REQUIREMENT_DESIGN_TOOLS)
         )
+        publication = manifest["extensions"]["com.openai"]["publication"]
+        notes = publication["release_notes"]
+        japanese = publication["translations"]["ja-JP"]["description"]
+        for term in ("ToDo", "Q&A", "API", "HTML"):
+            assert term in notes and term in japanese
+        assert "作成・更新" in japanese
+        assert "read-only lookup" not in notes
         covered = set()
         for case in manifest["extensions"]["com.openai"]["review"]["test_cases"][
             "positive"

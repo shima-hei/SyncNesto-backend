@@ -19,7 +19,7 @@
     "com.openai": {
       "interface": {
         "displayName": "Syncnesto",
-        "shortDescription": "Requirements, tests and tasks",
+        "shortDescription": "Designs, tasks, ToDos and Q&A",
         "longDescription": "Create and review requirements, test designs and project documents. Edit screen, API and database drafts, wireframes and HTML mockups. Link requirements to designs. Check task phases and manage ToDos and Q&A in authorized projects. Confirm customer visibility and moves to trash before acting. Use a regular Syncnesto account with editing permissions. Each operation follows current project permissions and connection consent. Apply schedule changes only after preview approval.",
         "developerName": "shime-hei",
         "category": "Productivity",
@@ -47,11 +47,11 @@
       },
       "onboardingSkill": "./skills/syncnesto-work/SKILL.md",
       "publication": {
-        "release_notes": "Adds read-only lookup for screen, API and database designs, including versioned details, diagrams, shared layout usage and related work. Design lookups require project consent and current document read permission.",
+        "release_notes": "Create and update screen, API and database designs, wireframes and HTML mockups. Link requirements to designs, look up task phases, and manage ToDos and project Q&A. Document renames preserve the body when omitted. Task updates can check the expected task code. Availability depends on the connected server, project consent and permissions.",
         "translations": {
           "ja-JP": {
-            "subtitle": "要件・テスト設計の作成とレビュー、タスク管理",
-            "description": "Syncnestoの要件定義・テスト設計・一般文書の作成とレビュー、画面・API・DB設計や図の参照、タスク・コメント・日程の管理を行います。文書は版と必要な本文範囲を指定して取得・部分更新できます。同意した案件と本人の現在の権限に従います。通常の編集権限付きアカウントが必要です。日程はプレビューへの承認後に適用します。"
+            "subtitle": "要件・設計・テスト・タスク・ToDo・Q&Aの管理",
+            "description": "Syncnestoで要件・テスト設計・一般文書を作成し、レビューできます。画面・API・DB設計、ワイヤーフレーム、HTMLモックアップの作成・更新、要件と設計の紐付け、タスクの所属工程の確認、ToDo・Q&Aの管理に対応します。接続先の機能と同意した案件の権限に従います。通常の編集権限付きアカウントが必要です。顧客公開やごみ箱への移動は確認後に、日程変更はプレビューの承認後に行います。"
           }
         }
       },
