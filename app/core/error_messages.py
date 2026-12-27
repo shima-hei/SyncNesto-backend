@@ -106,6 +106,9 @@ REQUIREMENT_PDF_UNSUPPORTED_CONTENT = (
 )
 REQUIREMENT_DETAIL_NOT_FOUND = "Requirement detail not found"
 REQUIREMENT_LINK_NOT_FOUND = "Requirement link not found"
+REQUIREMENT_LINK_URL_INVALID = (
+    "成果物リンクは http:// または https:// で始まるURLを入力してください。"
+)
 REQUIREMENT_RELATION_NOT_FOUND = "Requirement relation not found"
 REQUIREMENT_COMMENT_NOT_FOUND = "Requirement comment not found"
 REQUIREMENT_REVIEW_NOT_FOUND = "Requirement review not found"

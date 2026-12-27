@@ -61,7 +61,7 @@ class FakeStorageService:
         """FakeStorageServiceを初期化する。"""
         self.deleted_keys: list[str] = []
 
-    def for_demo(self, db: Session) -> "FakeStorageService":
+    def for_session(self, db: Session) -> "FakeStorageService":
         """通常アカウントの既存fakeとして利用する。"""
         assert not db.info.get("demo_id")
         return self

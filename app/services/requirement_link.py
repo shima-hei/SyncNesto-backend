@@ -1,9 +1,12 @@
 """要件リンクServiceを定義するモジュール。"""
 
+import re
+from urllib.parse import urlsplit
+
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.requirement import (
     RequirementLink,
 )
@@ -16,6 +19,25 @@ from app.services.requirement_change_log import (
     RequirementChangeLogTargetType,
 )
 from app.services.requirement_child_base import RequirementChildBaseService
+
+
+def _ensure_web_url(value: str | None) -> None:
+    """成果物リンクは画面で開けるhttp(s)のURLだけを保存する。"""
+    if not value:
+        return
+    try:
+        url = urlsplit(value)
+        valid = (
+            url.scheme in {"http", "https"}
+            and bool(url.hostname)
+            and url.username is None
+            and url.password is None
+            and re.search(r"[\s\\\x00-\x1f\x7f]", value) is None
+        )
+    except ValueError:
+        valid = False
+    if not valid:
+        raise BadRequestError(error_messages.REQUIREMENT_LINK_URL_INVALID)
 
 
 class RequirementLinkService(RequirementChildBaseService):
@@ -44,12 +66,14 @@ class RequirementLinkService(RequirementChildBaseService):
 
         Raises:
             NotFoundError: 要件が存在しない、またはプロジェクトに属さない場合。
+            BadRequestError: 成果物リンクがhttp(s)のURLでない場合。
         """
         requirement = self._ensure_requirement_in_project(
             db,
             project_id,
             requirement_id,
         )
+        _ensure_web_url(link_in.linked_url)
         link = self.link_repository.create(
             db,
             requirement_id=requirement_id,
@@ -83,6 +107,9 @@ class RequirementLinkService(RequirementChildBaseService):
             project_id,
             requirement_id,
         )
+        # 制限前に保存した値は、変更しない限り他の項目を更新できるようにする。
+        if link_in.linked_url != link.linked_url:
+            _ensure_web_url(link_in.linked_url)
         before_value = self._build_link_snapshot(link)
         updated_link = self.link_repository.update(db, link, link_in)
         self._record_child_change_log(

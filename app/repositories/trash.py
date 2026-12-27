@@ -26,6 +26,7 @@ from app.db.tenant_scope import MENTION_OWNERS, OWNERS
 from app.models.demo import DemoSession
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project
+from app.models.project_goal_source_event import ProjectGoalSourceEvent
 from app.models.qa import QaItem
 from app.models.requirement import Requirement, RequirementDocument, RequirementSection
 from app.models.specification import Specification
@@ -133,6 +134,19 @@ class TrashRepository:
                 .where(DemoSession.tenant_id == tenant_id)
                 .exists(),
             )
+            if model is RequirementDocument:
+                # 目標出典の履歴はDBが変更・削除を拒否するため、参照先も保持する。
+                event = ProjectGoalSourceEvent
+                statement = statement.where(
+                    ~select(event.id)
+                    .where(
+                        or_(
+                            event.document_id == model.id,
+                            event.previous_document_id == model.id,
+                        )
+                    )
+                    .exists()
+                )
             queries.append(statement)
         candidates = union_all(*queries).subquery()
         return [
@@ -362,6 +376,11 @@ class TrashRepository:
             ("tasks", "parent_task_id"),
             ("requirements", "section_id"),
             ("requirement_open_issues", "related_requirement_id"),
+            # 台帳と前提は残し、回収した資源への参照だけを外す。
+            ("requirement_document_creation_receipts", "document_id"),
+            ("project_schedule_assumptions", "source_task_id"),
+            ("project_schedule_assumptions", "source_document_id"),
+            ("project_schedule_assumptions", "source_requirement_id"),
             ("qa_items", "requirement_document_id"),
         }
         result = []

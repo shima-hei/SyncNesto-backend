@@ -21,7 +21,7 @@ from app.core.exceptions import (
 )
 from app.core.security import (
     get_password_hash,
-    spend_password_check,
+    get_placeholder_password_hash,
     verify_password,
 )
 from app.models.rbac import Role
@@ -482,7 +482,7 @@ class UserService:
         Returns:
             更新されたユーザー。
         """
-        storage_service = storage_service.for_demo(db)
+        storage_service = storage_service.for_session(db)
         avatar_key = storage_service.upload_user_avatar(
             user_id=current_user.id,
             content=content,
@@ -509,7 +509,7 @@ class UserService:
         """本人のアイコン用に容量・形式を確認して送信方式を返す。"""
         self._validate_avatar_upload_metadata(data)
         if db is not None:
-            storage_service = storage_service.for_demo(db)
+            storage_service = storage_service.for_session(db)
         return FileUploadService(storage_service).plan(
             data, user_id=current_user.id, scope="avatar"
         )
@@ -530,7 +530,7 @@ class UserService:
         storage_service: StorageService,
     ) -> User:
         """直接送信された本人のアイコンを検証して既存処理で更新する。"""
-        storage_service = storage_service.for_demo(db)
+        storage_service = storage_service.for_session(db)
         uploads = FileUploadService(storage_service)
         _, data, key = uploads.verify(token, user_id=current_user.id, scope="avatar")
         self._validate_avatar_upload_metadata(data)
@@ -644,10 +644,14 @@ class UserService:
             logger.warning("Locked login attempt: email=%s", normalized_email)
             raise InvalidCredentialsError()
 
+        # 失敗の理由によらず同じ重さの照合を行い、応答時間に差を付けない。
+        placeholder_hash = get_placeholder_password_hash()
         user = self.repository.get_by_email(db, email, lock=True)
+        password_matches = verify_password(
+            password, user.hashed_password if user else placeholder_hash
+        )
         if user is None:
             db.rollback()
-            spend_password_check(password)
             self.login_attempt_service.record_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
                 db,
@@ -659,7 +663,6 @@ class UserService:
 
         if not user.is_active:
             db.rollback()
-            spend_password_check(password)
             self.login_attempt_service.record_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
                 db,
@@ -674,7 +677,7 @@ class UserService:
             )
             raise InvalidCredentialsError()
 
-        if not verify_password(password, user.hashed_password):
+        if not password_matches:
             db.rollback()
             self.login_attempt_service.record_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(

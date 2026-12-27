@@ -12,6 +12,7 @@ from app.routers.tasks_shared import (
     task_service,
 )
 from app.schemas.task import TaskChangeLogListResponse
+from app.services.storage import StorageService
 
 router = APIRouter(tags=["tasks"])
 
@@ -51,4 +52,5 @@ def list_task_change_logs(
         page=page,
         page_size=page_size,
         presentation_data=presentation_data,
+        storage=StorageService().for_session(db),
     )

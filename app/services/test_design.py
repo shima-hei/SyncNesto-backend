@@ -46,6 +46,7 @@ from app.services.conflict import (
     raise_if_version_conflict,
 )
 from app.services.test_design_cases import (
+    build_executor_profiles,
     case_key,
     case_sources,
     case_targets,
@@ -491,17 +492,7 @@ class TestDesignService:
         design = self.get(db, project_id, design_id)
         sources = case_sources(self.read(db, design))
         cases = self.repository.cases(db, design_id)
-        names = self.repository.executor_names(
-            db, {row.executed_by for row in cases if row.executed_by is not None}
-        )
-        return [
-            present_case(
-                row,
-                sources,
-                names.get(row.executed_by) if row.executed_by is not None else None,
-            )
-            for row in cases
-        ]
+        return self._present_cases(db, cases, sources)
 
     def generate(
         self, db: Session, project_id: int, design_id: int, version: int, actor_id: int
@@ -527,16 +518,15 @@ class TestDesignService:
                 cases.append(case)
         db.commit()
         self.audit(db, design, actor_id, "cases_generated")
-        names = self.repository.executor_names(
-            db, {row.executed_by for row in cases if row.executed_by is not None}
-        )
+        return self._present_cases(db, cases, sources)
+
+    @staticmethod
+    def _present_cases(
+        db: Session, cases: list[TestCase], sources: dict[str, dict]
+    ) -> list[TestCaseRead]:
+        executors = build_executor_profiles(db, (row.executed_by for row in cases))
         return [
-            present_case(
-                row,
-                sources,
-                names.get(row.executed_by) if row.executed_by is not None else None,
-            )
-            for row in cases
+            present_case(row, sources, executors.get(row.executed_by)) for row in cases
         ]
 
     def update_case(
@@ -556,21 +546,12 @@ class TestDesignService:
         sources = case_sources(
             self._locked_case_design(db, design), only_key=case_key(case)
         )
-
-        def current() -> dict[str, object]:
-            """競合時のみ更新前の実行者名を取得する。"""
-            executor_id = case.executed_by
-            name = (
-                self.repository.executor_names(db, {executor_id}).get(executor_id)
-                if executor_id is not None
-                else None
-            )
-            return present_case(case, sources, name).model_dump(mode="json")
-
         raise_if_version_conflict(
             current_version=case.version,
             requested_version=data.version,
-            current=current,
+            current=lambda: self._present_cases(db, [case], sources)[0].model_dump(
+                mode="json"
+            ),
         )
         case.status, case.actual_result, case.notes = (
             data.status,
@@ -596,8 +577,7 @@ class TestDesignService:
         case.version += 1
         db.commit()
         self.audit(db, design, actor_id, "case_updated")
-        names = self.repository.executor_names(db, {actor_id})
-        return present_case(case, sources, names.get(actor_id))
+        return self._present_cases(db, [case], sources)[0]
 
     def refresh_case(
         self,
@@ -615,19 +595,12 @@ class TestDesignService:
             raise NotFoundError()
         key = case_key(case)
         sources = case_sources(self.read(db, design), only_key=key)
-        executor_names = self.repository.executor_names(
-            db, {case.executed_by} if case.executed_by is not None else set()
-        )
         raise_if_version_conflict(
             current_version=case.version,
             requested_version=version,
-            current=present_case(
-                case,
-                sources,
-                executor_names.get(case.executed_by)
-                if case.executed_by is not None
-                else None,
-            ).model_dump(mode="json"),
+            current=lambda: self._present_cases(db, [case], sources)[0].model_dump(
+                mode="json"
+            ),
         )
         if key not in sources:
             raise BadRequestError(error_messages.TEST_DESIGN_SOURCE_INACTIVE)
@@ -637,10 +610,4 @@ class TestDesignService:
         case.version += 1
         db.commit()
         self.audit(db, design, actor_id, "case_refreshed")
-        return present_case(
-            case,
-            sources,
-            executor_names.get(case.executed_by)
-            if case.executed_by is not None
-            else None,
-        )
+        return self._present_cases(db, [case], sources)[0]

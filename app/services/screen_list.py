@@ -70,7 +70,7 @@ class ScreenListService:
     @staticmethod
     def members(db: Session, project_id: int) -> list[ScreenListMember]:
         rows = ScreenListService.member_query(db, project_id).all()
-        storage = StorageService().for_demo(db)
+        storage = StorageService().for_session(db)
         return [
             ScreenListMember(
                 id=row.id,
@@ -354,7 +354,7 @@ class ScreenListService:
         avatars = {}
         if owner_ids:
             owners = self.member_query(db, project_id, owner_ids).all()
-            storage = StorageService().for_demo(db)
+            storage = StorageService().for_session(db)
             avatars = {
                 owner.id: storage.generate_presigned_url(owner.avatar_key)
                 for owner in owners

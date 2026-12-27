@@ -655,10 +655,10 @@ def build_requirement_target_comment_responses(
     ]
 
 
-def build_requirement_change_log_response(
+def _build_requirement_change_log_response(
     change_log: RequirementChangeLog,
     *,
-    users_by_id: dict[int, User],
+    users_by_id: dict[int, ChangeLogUserRead],
 ) -> RequirementChangeLogRead:
     """要件定義変更履歴レスポンスを組み立てる。
 
@@ -669,10 +669,6 @@ def build_requirement_change_log_response(
     Returns:
         要件定義変更履歴読み取りレスポンス。
     """
-    response_users_by_id = {
-        user_id: _build_change_log_user_response(user)
-        for user_id, user in users_by_id.items()
-    }
     field_name = cast(
         RequirementChangeLogFieldName | None,
         REQUIREMENT_CHANGE_LOG_FORMATTER.normalize_field_name(
@@ -699,7 +695,7 @@ def build_requirement_change_log_response(
             REQUIREMENT_CHANGE_LOG_FORMATTER.extract_change_value(
                 change_log.old_value,
                 field_name,
-                users_by_id=response_users_by_id,
+                users_by_id=users_by_id,
             ),
         ),
         new_value=cast(
@@ -707,13 +703,13 @@ def build_requirement_change_log_response(
             REQUIREMENT_CHANGE_LOG_FORMATTER.extract_change_value(
                 change_log.new_value,
                 field_name,
-                users_by_id=response_users_by_id,
+                users_by_id=users_by_id,
             ),
         ),
         reason=change_log.reason,
         changed_by=change_log.changed_by,
         changed_by_user=(
-            response_users_by_id.get(change_log.changed_by)
+            users_by_id.get(change_log.changed_by)
             if change_log.changed_by is not None
             else None
         ),
@@ -728,6 +724,7 @@ def build_requirement_change_log_list_response(
     total: int,
     page: int,
     page_size: int,
+    storage: StorageService,
 ) -> RequirementChangeLogListResponse:
     """要件定義変更履歴一覧レスポンスを組み立てる。
 
@@ -737,15 +734,23 @@ def build_requirement_change_log_list_response(
         total: 全件数。
         page: ページ番号。
         page_size: 1ページあたりの件数。
+        storage: 操作者のアバターURL生成に使うストレージ。
 
     Returns:
         要件定義変更履歴一覧レスポンス。
     """
+    actor_ids = {change_log.changed_by for change_log in change_logs}
+    response_users_by_id = {
+        user_id: _build_change_log_user_response(
+            user, storage if user_id in actor_ids else None
+        )
+        for user_id, user in users_by_id.items()
+    }
     return RequirementChangeLogListResponse(
         items=[
-            build_requirement_change_log_response(
+            _build_requirement_change_log_response(
                 change_log,
-                users_by_id=users_by_id,
+                users_by_id=response_users_by_id,
             )
             for change_log in change_logs
         ],

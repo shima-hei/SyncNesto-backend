@@ -3035,6 +3035,63 @@ def test_requirement_link_create_list_delete_allows_member(
     assert db.get(RequirementLink, link_id) is None
 
 
+def test_requirement_link_accepts_only_web_urls(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    create_test_project: Callable[..., Project],
+    assign_project_role: Callable[..., ProjectMember],
+    create_test_requirement_document: Callable[..., RequirementDocument],
+    db: Session,
+) -> None:
+    """新しい値はhttp(s)に限り、制限前の値は変更しなければ残せる。"""
+    user = create_test_user(email="member@example.com")
+    project = create_test_project(name="Project")
+    document = create_test_requirement_document(project=project)
+    assign_project_role(user=user, project=project, role_key="member")
+    requirement = Requirement(
+        document_id=document.id,
+        requirement_code="REQ-001",
+        requirement_type="functional",
+        title="Login",
+    )
+    db.add(requirement)
+    db.flush()
+    old = RequirementLink(
+        requirement_id=requirement.id,
+        linked_type="document",
+        linked_id="設計書",
+        linked_url="社内共有フォルダ",
+        status="completed",
+    )
+    db.add(old)
+    db.commit()
+    authorize_as(client, user)
+    base = f"/projects/{project.id}/requirements/{requirement.id}/links"
+    body = {"linked_type": "document", "linked_id": "設計書", "status": "completed"}
+    for url in (
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "//example.com",
+        "/projects/1",
+        "https://",
+        "https://user:pass@example.com",
+        "https://example.com/a b",
+        "https://[bad",
+    ):
+        assert client.post(base, json={**body, "linked_url": url}).status_code == 400
+        changed = client.patch(f"{base}/{old.id}", json={"linked_url": url})
+        assert changed.status_code == 400, url
+    for url in (None, "", "http://example.com", "HTTPS://example.com/設計?a=1#b"):
+        assert client.post(base, json={**body, "linked_url": url}).status_code == 201
+    kept = client.patch(
+        f"{base}/{old.id}",
+        json={"linked_url": "社内共有フォルダ", "status": "verified"},
+    )
+    assert kept.status_code == 200
+    assert kept.json()["linked_url"] == "社内共有フォルダ"
+    assert client.patch(f"{base}/{old.id}", json={"status": "x"}).status_code == 200
+
+
 def test_requirement_relation_create_list_delete_allows_member(
     client: TestClient,
     create_test_user: Callable[..., User],

@@ -32,7 +32,7 @@ def test_review_author_storage_only_for_custom_avatars(
         calls.append(True)
         return FakeStorageService()
 
-    monkeypatch.setattr("app.services.specification.StorageService", make_storage)
+    monkeypatch.setattr("app.presenters.user.StorageService", make_storage)
     assert client.get(url).json() == []
     draft = {"specification_version": 1, "field_path": "content/path", "body": "確認"}
     assert client.post(url, json=draft).status_code == 201
