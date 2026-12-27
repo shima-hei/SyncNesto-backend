@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import math
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from urllib.parse import parse_qs, quote, urlsplit
 
 import boto3
@@ -71,19 +72,35 @@ class PublicationDeliveryStorage:
 
     @staticmethod
     def _read(client, bucket, key, source: DeliverySource) -> bytes:
-        """上限を超えて読まず、全経路でBodyをcloseする。"""
+        """転送する本文が必要な呼出元だけに、検証済みの内容を返す。"""
+        with BytesIO() as output:
+            PublicationDeliveryStorage._verify(client, bucket, key, source, output)
+            return output.getvalue()
+
+    @staticmethod
+    def _verify(
+        client, bucket, key, source: DeliverySource, output: BytesIO | None = None
+    ) -> None:
+        """派生コピーの再照合は本文を保持せず、末尾の余分な1バイトも検出する。"""
+        if not 0 < source.byte_size <= MAX_BYTES:
+            raise SharedFileUnavailableError()
         result = client.get_object(Bucket=bucket, Key=key)
         body = result["Body"]
         try:
             if result["ContentLength"] != source.byte_size:
                 raise SharedFileUnavailableError()
-            content = body.read(source.byte_size + 1)
-            if (
-                len(content) != source.byte_size
-                or hashlib.sha256(content).hexdigest() != source.content_digest
-            ):
+            digest = hashlib.sha256()
+            remaining = source.byte_size
+            while remaining:
+                chunk = body.read(min(remaining, 256 * 1024))
+                if not chunk or len(chunk) > remaining:
+                    raise SharedFileUnavailableError()
+                digest.update(chunk)
+                if output is not None:
+                    output.write(chunk)
+                remaining -= len(chunk)
+            if body.read(1) or digest.hexdigest() != source.content_digest:
                 raise SharedFileUnavailableError()
-            return content
         finally:
             body.close()
 
@@ -94,7 +111,7 @@ class PublicationDeliveryStorage:
         key = self.key(source)
         try:
             try:
-                self._read(self.destination, self.bucket, key, source)
+                self._verify(self.destination, self.bucket, key, source)
                 return key
             except ClientError as error:
                 if error.response.get("Error", {}).get("Code") not in {
@@ -126,7 +143,7 @@ class PublicationDeliveryStorage:
                     "HTTPStatusCode"
                 ) not in {409, 412}:
                     raise
-            self._read(self.destination, self.bucket, key, source)
+            self._verify(self.destination, self.bucket, key, source)
             return key
         except (BotoCoreError, ClientError, OSError):
             raise SharedFileUnavailableError() from None

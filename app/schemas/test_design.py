@@ -87,6 +87,39 @@ class TestPatternExpectedValueInput(EntityInput):
     expected_value_id: UUID
 
 
+class ExpectedSelectionPatch(BaseModel):
+    """期待値の選択の追加と解除だけを一括で確定する。"""
+
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+    add: list[TestPatternExpectedValueInput] = Field(max_length=10000)
+    remove_ids: list[UUID] = Field(max_length=10000)
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> "ExpectedSelectionPatch":
+        """曖昧な差分や永続化できない表示順を受け付けない。"""
+        ids = [row.id for row in self.add] + self.remove_ids
+        if not ids or len(set(ids)) != len(ids):
+            raise ValueError("変更する選択IDを重複なく指定してください")
+        if len({(r.pattern_id, r.expected_value_id) for r in self.add}) != len(
+            self.add
+        ):
+            raise ValueError("選択する期待値が重複しています")
+        if any(row.position > 2147483647 for row in self.add):
+            raise ValueError("表示順が大きすぎます")
+        return self
+
+
+class ExpectedSelectionResult(BaseModel):
+    """確定した設計書の版と、取得順に並べた選択行。"""
+
+    id: int
+    project_id: int
+    version: int
+    updated_at: datetime
+    expected_selections: list[TestPatternExpectedValueInput]
+
+
 class TestItemPatternInput(EntityInput):
     """多対多の紐付け。"""
 
@@ -129,6 +162,62 @@ class TestDesignCreate(BaseModel):
 
     name: Name
     description: CellText = ""
+
+
+class TestDesignRename(BaseModel):
+    """一覧で確認した設計書と版、変更後の名称。本文は受け取らない。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: int = Field(ge=1, le=2147483647)
+    version: int = Field(ge=1, le=2147483647)
+    name: Name
+
+    @model_validator(mode="after")
+    def validate_name(self) -> "TestDesignRename":
+        """空白だけの名称とDBに保存できない文字を拒否する。"""
+        if not self.name.strip() or "\x00" in self.name:
+            raise ValueError("設計書名を入力してください。")
+        return self
+
+
+class TestDesignBulkRename(BaseModel):
+    """最大30件を指定順に保存する。重複は処理前に拒否する。"""
+
+    model_config = ConfigDict(extra="forbid")
+    changes: list[TestDesignRename] = Field(min_length=1, max_length=30)
+
+    @model_validator(mode="after")
+    def distinct_designs(self) -> "TestDesignBulkRename":
+        """同じ設計書の連続更新を受け付けない。"""
+        if len({item.id for item in self.changes}) != len(self.changes):
+            raise ValueError("同じ設計書を複数回指定できません。")
+        return self
+
+
+class TestDesignNameRead(BaseModel):
+    """保存後または版競合時の名称と版。"""
+
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    version: int
+
+
+class TestDesignRenameFailure(BaseModel):
+    """処理を止めた行。権限がある版競合の場合だけ現行値を返す。"""
+
+    id: int
+    code: str
+    message: str
+    current: TestDesignNameRead | None = None
+
+
+class TestDesignBulkRenameResult(BaseModel):
+    """確定済みの先頭行からの結果。失敗行より後は未処理。"""
+
+    project_id: int
+    saved: list[TestDesignNameRead]
+    failed: TestDesignRenameFailure | None = None
 
 
 class TestDesignUpdate(TestDesignCreate):
@@ -329,4 +418,5 @@ class TestCaseRead(TestCaseUpdate):
     active: bool
     executed_by: int | None = None
     executed_by_name: str | None = None
+    executed_by_avatar_url: str | None = None
     executed_at: datetime | None = None

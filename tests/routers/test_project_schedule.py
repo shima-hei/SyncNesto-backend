@@ -6,6 +6,7 @@ from time import time
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+import pytest
 from sqlalchemy import event
 
 from app.models.audit_log import AuditLog
@@ -227,6 +228,14 @@ def test_gantt_planning_preview_atomic_apply_and_internal_excel(
     assert {task["description"] for task in client.get(root).json()["tasks"]} == {
         "既存ガントのタスク本文"
     }
+    with pytest.MonkeyPatch.context() as limited:
+        for name in ("MAX_WORKBOOK_TASKS", "MAX_WORKBOOK_CELLS"):
+            limited.setattr(f"app.services.gantt_workbook.{name}", 0)
+            excess = client.post(
+                root + "/export", json={**export, "audience": "internal"}
+            )
+            assert excess.status_code == 400, excess.text
+            limited.undo()
     with ZipFile(BytesIO(response.content)) as workbook:
         assert sum("/worksheets/sheet" in path for path in workbook.namelist()) == 4
         assert not any("external" in path for path in workbook.namelist())

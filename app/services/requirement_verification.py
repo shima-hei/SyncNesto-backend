@@ -773,141 +773,157 @@ class RequirementVerificationService:
                     reason="no_current_cases",
                     available_targets=available,
                 )
-            material = self.candidates.material(db, page)
-            if material is None:
-                return s.VerificationCandidatePage(
-                    items=[],
-                    state="not_evaluated",
-                    reason="material_limit",
-                    available_targets=available,
-                )
-            material, material_bytes = material
-            sources = {}
-            invalid = False
-            try:
-                for design_id in {p["design_id"] for p in page}:
-                    subset = SimpleNamespace(
-                        **{
-                            kind: [
-                                schema.model_validate(r["data"])
-                                for r in material
-                                if r["kind"] == kind and r["design_id"] == design_id
-                            ]
-                            for kind, schema in MATERIAL_SCHEMAS.items()
-                        }
-                    )
-                    sources.update(
-                        {
-                            (design_id, key): value
-                            for key, value in case_sources(
-                                cast(ts.TestDesignRead, subset)
-                            ).items()
-                        }
-                    )
-            except (ValidationError, KeyError, TypeError, ValueError):
-                invalid = True
-            latest_rows = self.candidates.latest(
-                db, page, 8 * 1024 * 1024 - material_bytes
+            return self._candidate_page(
+                db, page, available, row, pairs, page_size, project_id, scope, offset
             )
-            if any(r["over_budget"] for r in latest_rows):
-                return s.VerificationCandidatePage(
-                    items=[],
-                    state="not_evaluated",
-                    reason="material_limit",
-                    available_targets=available,
-                )
-            if any(
-                r["status"] is not None
-                and r["status"]
-                not in {
-                    "not_run",
-                    "in_progress",
-                    "passed",
-                    "failed",
-                    "blocked",
-                    "not_applicable",
-                }
-                for r in latest_rows
-            ):
-                return s.VerificationCandidatePage(
-                    items=[],
-                    state="not_evaluated",
-                    reason="invalid_execution_state",
-                    available_targets=available,
-                )
-            latest = {(r["design_id"], r["source_key"]): r for r in latest_rows}
-            items = []
-            for pair in page:
-                key = pair["design_id"], pair["source_key"]
-                execution = latest.get(key)
-                state = (
-                    "inactive"
-                    if not pair["active"]
-                    else "not_generated"
-                    if execution is None
-                    else "not_run"
-                    if execution["execution_id"] is None
-                    else execution["status"]
-                )
-                comparison, reason = "not_evaluated", "not_run"
-                if invalid or (pair["active"] and key not in sources):
-                    reason = "invalid_material"
-                elif execution and execution["execution_id"]:
-                    try:
-                        old = execution["source"]
-                        current = sources[key]
-                        if not isinstance(old, dict) or not isinstance(
-                            old.get("item"), dict
-                        ):
-                            raise ValueError()
-                        if (
-                            not {"item", "pattern", "columns", "values"}.issubset(old)
-                            or not isinstance(old["columns"], dict)
-                            or not isinstance(old["values"], list)
-                        ):
-                            raise ValueError()
-                        comparison = (
-                            "same"
-                            if source_without_item_code(old)
-                            == source_without_item_code(current)
-                            else "changed"
-                        )
-                        reason = "requirement_version_not_recorded"
-                    except (KeyError, TypeError, ValueError):
-                        reason = "invalid_execution_source"
-                items.append(
-                    s.VerificationCandidate(
-                        selected=pair["active"]
-                        and any(
-                            t.item_id == pair["item_id"]
-                            and (
-                                t.pattern_scope == "all_enabled"
-                                or pair["pattern_id"] in t.pattern_ids
-                            )
-                            for t in row.targets
-                        ),
-                        item_id=pair["item_id"],
-                        item_title=pair["item_title"],
-                        design_id=pair["design_id"],
-                        pattern_id=pair["pattern_id"],
-                        pattern_name=pair["pattern_name"],
-                        case_id=execution["case_id"] if execution else None,
-                        state=state,
-                        execution_id=execution["execution_id"] if execution else None,
-                        executed_at=execution["executed_at"] if execution else None,
-                        comparison=comparison,
-                        reason=reason,
-                    )
-                )
-            result = s.VerificationCandidatePage(
-                items=items,
+
+    def _candidate_page(
+        self, db, page, available, row, pairs, page_size, project_id, scope, offset
+    ):
+        """容量制限内で比較結果と次ページを返す。"""
+        material = self.candidates.material(db, page)
+        if material is None:
+            return s.VerificationCandidatePage(
+                items=[],
+                state="not_evaluated",
+                reason="material_limit",
                 available_targets=available,
-                next_cursor=encode_cursor(project_id, scope, offset + page_size)
-                if len(pairs) > page_size
-                else None,
             )
-            if len(canonical_bytes(result.model_dump(mode="json"))) > 512 * 1024:
-                return s.VerificationCandidatePage(
-                    items=[], state="not_evaluated", reason="response_limit"
+        material, material_bytes = material
+        sources, invalid = _candidate_sources(page, material)
+        latest_rows = self.candidates.latest(db, page, 8 * 1024 * 1024 - material_bytes)
+        if any(r["over_budget"] for r in latest_rows):
+            return s.VerificationCandidatePage(
+                items=[],
+                state="not_evaluated",
+                reason="material_limit",
+                available_targets=available,
+            )
+        if any(
+            r["status"] is not None
+            and r["status"]
+            not in {
+                "not_run",
+                "in_progress",
+                "passed",
+                "failed",
+                "blocked",
+                "not_applicable",
+            }
+            for r in latest_rows
+        ):
+            return s.VerificationCandidatePage(
+                items=[],
+                state="not_evaluated",
+                reason="invalid_execution_state",
+                available_targets=available,
+            )
+        items = _candidate_items(latest_rows, page, invalid, sources, row)
+        result = s.VerificationCandidatePage(
+            items=items,
+            available_targets=available,
+            next_cursor=encode_cursor(project_id, scope, offset + page_size)
+            if len(pairs) > page_size
+            else None,
+        )
+        if len(canonical_bytes(result.model_dump(mode="json"))) > 512 * 1024:
+            return s.VerificationCandidatePage(
+                items=[], state="not_evaluated", reason="response_limit"
+            )
+        return result
+
+
+def _candidate_sources(page, material):
+    """比較元を設計単位で復元する。"""
+    sources = {}
+    invalid = False
+    try:
+        for design_id in {p["design_id"] for p in page}:
+            subset = SimpleNamespace(
+                **{
+                    kind: [
+                        schema.model_validate(r["data"])
+                        for r in material
+                        if r["kind"] == kind and r["design_id"] == design_id
+                    ]
+                    for kind, schema in MATERIAL_SCHEMAS.items()
+                }
+            )
+            sources.update(
+                {
+                    (design_id, key): value
+                    for key, value in case_sources(
+                        cast(ts.TestDesignRead, subset)
+                    ).items()
+                }
+            )
+    except (ValidationError, KeyError, TypeError, ValueError):
+        invalid = True
+    return sources, invalid
+
+
+def _candidate_items(latest_rows, page, invalid, sources, row):
+    """最新実行と比較して候補を組み立てる。"""
+    latest = {(r["design_id"], r["source_key"]): r for r in latest_rows}
+    items = []
+    for pair in page:
+        key = pair["design_id"], pair["source_key"]
+        execution = latest.get(key)
+        state = (
+            "inactive"
+            if not pair["active"]
+            else "not_generated"
+            if execution is None
+            else "not_run"
+            if execution["execution_id"] is None
+            else execution["status"]
+        )
+        comparison, reason = "not_evaluated", "not_run"
+        if invalid or (pair["active"] and key not in sources):
+            reason = "invalid_material"
+        elif execution and execution["execution_id"]:
+            try:
+                old = execution["source"]
+                current = sources[key]
+                if not isinstance(old, dict) or not isinstance(old.get("item"), dict):
+                    raise ValueError()
+                if (
+                    not {"item", "pattern", "columns", "values"}.issubset(old)
+                    or not isinstance(old["columns"], dict)
+                    or not isinstance(old["values"], list)
+                ):
+                    raise ValueError()
+                comparison = (
+                    "same"
+                    if source_without_item_code(old)
+                    == source_without_item_code(current)
+                    else "changed"
                 )
-            return result
+                reason = "requirement_version_not_recorded"
+            except (KeyError, TypeError, ValueError):
+                reason = "invalid_execution_source"
+        items.append(
+            s.VerificationCandidate(
+                selected=pair["active"]
+                and any(
+                    t.item_id == pair["item_id"]
+                    and (
+                        t.pattern_scope == "all_enabled"
+                        or pair["pattern_id"] in t.pattern_ids
+                    )
+                    for t in row.targets
+                ),
+                item_id=pair["item_id"],
+                item_title=pair["item_title"],
+                design_id=pair["design_id"],
+                pattern_id=pair["pattern_id"],
+                pattern_name=pair["pattern_name"],
+                case_id=execution["case_id"] if execution else None,
+                state=state,
+                execution_id=execution["execution_id"] if execution else None,
+                executed_at=execution["executed_at"] if execution else None,
+                comparison=comparison,
+                reason=reason,
+            )
+        )
+    return items

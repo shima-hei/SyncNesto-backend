@@ -53,6 +53,7 @@ from app.repositories.mfa import MfaRepository
 from app.schemas.mfa import MfaFactorRead, MfaFlowRead, MfaStatus, MfaTotpSetup
 from app.services.audit_log import AuditLogService
 from app.services.email import EmailService, OutgoingEmail
+from app.services.login_attempt import LoginAttemptService
 from app.services.review_account import ReviewAccountService
 from app.services.session import SessionService
 
@@ -541,7 +542,9 @@ class MfaService:
         self.audit_event(db, user, "factor_removed", metadata={"method": factor.kind})
         db.commit()
         self.notify(
-            db, user, "認証手段が削除され、既存のログインとCodex接続が失効しました。"
+            db,
+            user,
+            "認証手段が削除され、既存のログインとAIエージェントとの接続が失効しました。",
         )
 
     def recover(
@@ -636,7 +639,7 @@ class MfaService:
             OutgoingEmail(
                 to=user.email,
                 subject="Syncnesto: 追加認証の再登録",
-                text=f"本人確認後に追加認証の再登録が許可されました。既存のログイン・Codex接続は失効します。30分以内にパスワードを確認して再登録してください。\n{link}\n心当たりがない場合は運営者へご連絡ください。",
+                text=f"本人確認後に追加認証の再登録が許可されました。既存のログインとAIエージェントとの接続は失効します。30分以内にパスワードを確認して再登録してください。\n{link}\n心当たりがない場合は運営者へご連絡ください。",
                 html="",
                 idempotency_key=str(item.id),
             )
@@ -661,7 +664,9 @@ class MfaService:
         if session.revoked_at:
             raise MfaInvalidError()
         if reauthenticate:
-            if not password or not verify_password(password, locked.hashed_password):
+            if not password or not LoginAttemptService().confirm_password(
+                db, locked, password
+            ):
                 raise MfaInvalidError()
         else:
             require_recent(session)

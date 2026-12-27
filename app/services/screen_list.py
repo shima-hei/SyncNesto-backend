@@ -70,7 +70,7 @@ class ScreenListService:
     @staticmethod
     def members(db: Session, project_id: int) -> list[ScreenListMember]:
         rows = ScreenListService.member_query(db, project_id).all()
-        storage = StorageService().for_demo(db)
+        storage = StorageService().for_session(db)
         return [
             ScreenListMember(
                 id=row.id,
@@ -354,7 +354,7 @@ class ScreenListService:
         avatars = {}
         if owner_ids:
             owners = self.member_query(db, project_id, owner_ids).all()
-            storage = StorageService().for_demo(db)
+            storage = StorageService().for_session(db)
             avatars = {
                 owner.id: storage.generate_presigned_url(owner.avatar_key)
                 for owner in owners
@@ -410,15 +410,15 @@ class ScreenListService:
             edit.id is not None for edit in data.edits
         )
         can_create = any(edit.id is None for edit in data.edits)
-        permissions = self.specifications.authorization
-        for required, permission in (
-            (can_update, "document:update"),
-            (can_create, "document:create"),
-        ):
-            if required and not permissions.has_project_permission(
-                db, user=actor, project_id=project_id, permission_code=permission
-            ):
-                raise ForbiddenError()
+        required = [
+            permission
+            for needed, permission in (
+                (can_update, "document:update"),
+                (can_create, "document:create"),
+            )
+            if needed
+        ]
+        self.specifications.check_locked_permissions(db, project_id, actor, *required)
         signature = receipt_signature or digest(
             data.model_dump(mode="json", exclude_unset=True)
         )
@@ -426,6 +426,9 @@ class ScreenListService:
             db, project_id, actor, data.request_id, signature
         )
         if receipt is not None:
+            self.specifications.check_locked_permissions(
+                db, project_id, actor, *required
+            )
             return [ScreenListSaved.model_validate(row) for row in receipt.result]
         owners = {
             edit.assignee_id for edit in data.edits if edit.assignee_id is not None
@@ -448,8 +451,11 @@ class ScreenListService:
             row = self.specifications.get(db, project_id, edit.id, lock=True)
             if row.kind != "screen":
                 raise NotFoundError()
-            self.specifications.check_version(row, edit.version)
             locked[edit.id] = row
+        self.specifications.check_locked_permissions(db, project_id, actor, *required)
+        for edit in sorted(data.edits, key=lambda item: item.id or 0):
+            if edit.id is not None and edit.version is not None:
+                self.specifications.check_version(locked[edit.id], edit.version)
         new_group = None
         if data.new_group_name:
             new_group = self.workspace.save_collection(
@@ -515,10 +521,11 @@ class ScreenListService:
                 result=[row.model_dump(mode="json") for row in edited],
             )
         )
+        db.flush()
+        for row, action in changed:
+            self.specifications.audit(db, row, actor.id, action, commit=False)
         if commit:
             db.commit()
-            for row, action in changed:
-                self.specifications.audit(db, row, actor.id, action)
         return edited
 
     @staticmethod
@@ -639,6 +646,9 @@ class ScreenListService:
         if receipt:
             return ScreenListSaved.model_validate(receipt.result[0])
         source = self.specifications.get(db, project_id, source_id, lock=True)
+        self.specifications.check_locked_permissions(
+            db, project_id, actor, "document:read", "document:create"
+        )
         if source.kind != "screen":
             raise NotFoundError()
         self.specifications.check_version(source, data.source_version)
@@ -709,6 +719,4 @@ class ScreenListService:
                 )
                 db.add(SpecificationLink(specification_id=result.id, **{key: target}))
         db.commit()
-        row = self.specifications.get(db, project_id, result.id)
-        self.specifications.audit(db, row, actor.id, "created")
         return result

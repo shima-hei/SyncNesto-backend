@@ -1,6 +1,7 @@
 """本人の未処理のレビュー・承認・修正指摘をまとめて取得する。"""
 
 from collections.abc import Sequence
+from datetime import date
 from typing import NamedTuple
 
 from sqlalchemy import (
@@ -25,6 +26,7 @@ from app.models.requirement_workflow import (
     RequirementWorkflowParticipant as Participant,
 )
 from app.models.requirement_workflow import RequirementWorkflowRequest as Request
+from app.repositories.home_due import due_buckets, due_counts
 
 
 class ProjectAccess(NamedTuple):
@@ -94,12 +96,13 @@ class HomeRequirementWorkRepository:
         db: Session,
         user_id: int,
         projects: dict[ProjectAccess, list[int]],
+        today: date,
         page: int,
         page_size: int,
-    ) -> tuple[int, Sequence[RowMapping]]:
-        """対象の期日・作成順で件数とページを返す。"""
+    ) -> tuple[int, dict, Sequence[RowMapping]]:
+        """対象の期日・作成順で件数、期限別の件数、ページを返す。"""
         if not projects:
-            return 0, []
+            return 0, due_counts({}, today), []
         assigned = (
             select(Participant.request_id)
             .where(Participant.request_id == Request.id, Participant.user_id == user_id)
@@ -190,7 +193,7 @@ class HomeRequirementWorkRepository:
             )
         )
         work = union_all(request_rows, corrections).cte("requirement_work")
-        total = db.scalar(select(func.count()).select_from(work)) or 0
+        buckets = due_buckets(db, work, work.c.due_on, today)
         page_rows = (
             select(work, Project.name.label("project_name"))
             .join(Project, Project.id == work.c.project_id)
@@ -202,4 +205,8 @@ class HomeRequirementWorkRepository:
             .offset((page - 1) * page_size)
             .limit(page_size)
         )
-        return total, db.execute(page_rows).mappings().all()
+        return (
+            sum(buckets.values()),
+            due_counts(buckets, today),
+            db.execute(page_rows).mappings().all(),
+        )

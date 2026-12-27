@@ -4,7 +4,12 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
-from app.core.exceptions import BadRequestError, DuplicateResourceError, NotFoundError
+from app.core.exceptions import (
+    BadRequestError,
+    DuplicateResourceError,
+    ForbiddenError,
+    NotFoundError,
+)
 from app.models.notification import NotificationTargetType
 from app.models.requirement import (
     Requirement,
@@ -33,6 +38,7 @@ from app.services.conflict import (
     raise_if_version_conflict,
 )
 from app.services.notification import NotificationService
+from app.services.project_user import ensure_project_users
 from app.services.requirement_change_log import (
     RequirementChangeLogAction,
     RequirementChangeLogService,
@@ -82,6 +88,47 @@ REQUIREMENT_CONFLICT_CURRENT_FIELDS = (
 )
 
 
+def ensure_requirement_approval_allowed(
+    requirement_in: RequirementCreate | RequirementUpdate,
+    *,
+    can_approve: bool,
+    current: Requirement | None = None,
+) -> None:
+    """承認権限のない利用者が、要件を新しく承認済みにすることを拒否する。
+
+    画面は変更のない項目も送り返すため、保存済みの値と同じ入力と、
+    承認の取り下げ（空にする、承認済み以外へ戻す）は拒否しない。
+    """
+    if can_approve:
+        return
+    fields = requirement_in.model_fields_set
+    if (
+        (
+            "status" in fields
+            and requirement_in.status == "approved"
+            and (current is None or current.status != "approved")
+        )
+        or (
+            "approved_by" in fields
+            and requirement_in.approved_by is not None
+            and (current is None or current.approved_by != requirement_in.approved_by)
+        )
+        or (
+            "approved_at" in fields
+            and requirement_in.approved_at is not None
+            and (current is None or current.approved_at is None)
+        )
+    ):
+        raise ForbiddenError(error_messages.REQUIREMENT_ITEM_APPROVAL_FORBIDDEN)
+    if (
+        isinstance(requirement_in, RequirementUpdate)
+        and current is not None
+        and requirement_in.approved_at is not None
+    ):
+        # 画面は秒を落とした日時を送り返すため、差は拒否せず保存済みの日時を保つ。
+        requirement_in.approved_at = current.approved_at
+
+
 class RequirementService:
     """要件に関するビジネスロジックを提供する。"""
 
@@ -119,6 +166,8 @@ class RequirementService:
         project_id: int,
         requirement_in: RequirementCreate,
         actor_id: int | None = None,
+        commit: bool = True,
+        can_approve: bool = False,
     ) -> Requirement:
         """要件を作成する。
 
@@ -127,6 +176,8 @@ class RequirementService:
             project_id: 要件を作成するプロジェクトID。
             requirement_in: 要件の作成入力値。
             actor_id: 操作ユーザーID。
+            commit: Falseなら呼び出し側の操作と同じtransactionで確定する。
+            can_approve: 要件を承認する権限があるか。
 
         Returns:
             作成された要件。
@@ -140,12 +191,16 @@ class RequirementService:
             project_id=project_id,
             document_id=requirement_in.document_id,
         )
+        ensure_requirement_approval_allowed(requirement_in, can_approve=can_approve)
         if requirement_in.section_id is not None:
             self._get_section_in_document(
                 db,
                 document_id=requirement_in.document_id,
                 section_id=requirement_in.section_id,
             )
+        ensure_project_users(
+            db, project_id, requirement_in, ("owner_id", "approved_by")
+        )
         requested_requirement_code = self._normalize_requirement_code(
             requirement_in.requirement_code,
         )
@@ -212,6 +267,7 @@ class RequirementService:
                 action=RequirementChangeLogAction.CREATED,
                 new_value=self._build_revision_snapshot(requirement),
                 changed_by=actor_id,
+                commit=commit,
             )
             return requirement
         raise DuplicateResourceError(error_messages.REQUIREMENT_CODE_ALREADY_EXISTS)
@@ -357,6 +413,7 @@ class RequirementService:
         requirement_id: int,
         requirement_in: RequirementUpdate,
         actor_id: int | None = None,
+        can_approve: bool = False,
     ) -> Requirement:
         """要件を更新し、改訂履歴を作成する。
 
@@ -366,6 +423,7 @@ class RequirementService:
             requirement_id: 更新対象の要件ID。
             requirement_in: 要件の更新入力値。
             actor_id: 操作ユーザーID。
+            can_approve: 要件を承認する権限があるか。
 
         Returns:
             更新された要件。
@@ -389,6 +447,9 @@ class RequirementService:
                 REQUIREMENT_CONFLICT_CURRENT_FIELDS,
             ),
         )
+        ensure_requirement_approval_allowed(
+            requirement_in, can_approve=can_approve, current=requirement
+        )
 
         if (
             "section_id" in requirement_in.model_fields_set
@@ -400,6 +461,13 @@ class RequirementService:
                 section_id=requirement_in.section_id,
             )
 
+        ensure_project_users(
+            db,
+            project_id,
+            requirement_in,
+            ("owner_id", "approved_by"),
+            current=requirement,
+        )
         before_value = self._build_revision_snapshot(requirement)
         previous_owner_id = requirement.owner_id
         try:
@@ -643,6 +711,7 @@ class RequirementService:
         new_value: dict[str, object] | None = None,
         reason: str | None = None,
         changed_by: int | None = None,
+        commit: bool = True,
     ) -> None:
         """要件の変更履歴を記録する。"""
         self.change_log_service.record(
@@ -655,6 +724,7 @@ class RequirementService:
             new_value=new_value,
             reason=reason,
             changed_by=changed_by,
+            commit=commit,
         )
 
     def _record_requirement_update_change_log(

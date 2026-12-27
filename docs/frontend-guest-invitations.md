@@ -8,7 +8,7 @@
 
 `/{id}` GETは確認Cookieと現在sessionから次の操作を案内する。`/{id}/register` POSTは未登録の招待メール確認者自身が氏名/12〜128文字passwordを指定する。通常のlogin/TOTPまたはpasskey/復旧コード確認を完了してから `/{id}/accept` POSTで参加する。`/{id}/decline` POSTはメール確認だけでも辞退可能で、未ログインならemail_recipientとして記録し、認証済み本人と偽らない。公開入口は選択Tenantを送らず、POSTは設定Frontendの正確なOrigin、認証/MFA Cookieがあれば従来CSRFも要求する。422は入力原文を含まない。
 
-受諾時には招待/確認期限・世代・宛先本人・通常MFA・招待者の現在権限・Project/組織/Identityの状態を再検査する。同じ組織の社内所属者はゲスト参加しない。別組織internalのUser区分/他所属は維持する。曖昧な大小文字のIdentity候補を新規登録/自動紐付けしない。active参加があれば期限切れでも明示失効を必要とする。再参加は新世代で、古い公開許可を復活させない。
+受諾時には招待/確認期限・世代・宛先本人・通常MFA・招待者の現在権限・Project/組織/Identityの状態を再検査する。同じ組織の社内所属者はゲスト参加しない。別組織internalのUser区分/他所属は維持する。曖昧な大小文字のIdentity候補を新規登録/自動紐付けしない。active参加があれば期限切れでも明示失効を必要とする。参加を失効すると、同じ案件で本人宛てに残る返答待ちの招待も取り消すため、再参加には失効後の新しい招待が要る。再参加は新世代で、古い公開許可を復活させない。
 
 通常LOCALの既存 `MFA_REQUIRED=false` は保持する。新しい受諾ではこの全体flagと独立して追加認証済みsessionを必須にする。ログイン済みで未検証なら新GETのnext_step=mfaを表示し、既存 `/auth/mfa/reauth` と `/mfa` で設定/確認する。既存の任意MFA再認証はsessionのsecurity_versionを複写しないため、その場合だけ5分以内の再認証を認める。認証器/認証情報変更時の既存session一括失効と、確定時のsession/本人再照合を維持する。通常login/MFAのAPIや設定は変更しない。
 

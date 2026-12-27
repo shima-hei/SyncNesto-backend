@@ -2,11 +2,40 @@
 
 from datetime import datetime
 
-from sqlalchemy.orm import Session
+from sqlalchemy import ColumnElement, String, and_, cast, false, func, or_
+from sqlalchemy.orm import Query, Session
 
+from app.models.qa import QaItem
 from app.models.requirement import (
     RequirementChangeLog,
 )
+from app.repositories.requirement_open_issue import guest_hidden_open_issue_ids
+
+
+def of_guest_hidden_open_issue() -> ColumnElement[bool]:
+    """ゲスト種別に見せない未決事項と、そのコメントの履歴。
+
+    コメントの履歴は、保存時の値に含まれるコメント先で判定する。
+    """
+    hidden = guest_hidden_open_issue_ids()
+    codes = hidden.with_only_columns(cast(QaItem.legacy_open_issue_id, String))
+    comments = [
+        func.coalesce(
+            and_(
+                value["target_type"].as_string() == "open_issue",
+                value["target_id"].as_string().in_(codes),
+            ),
+            false(),
+        )
+        for value in (RequirementChangeLog.old_value, RequirementChangeLog.new_value)
+    ]
+    return or_(
+        and_(
+            RequirementChangeLog.target_type == "open_issue",
+            RequirementChangeLog.target_id.in_(hidden),
+        ),
+        and_(RequirementChangeLog.target_type == "comment", or_(*comments)),
+    )
 
 
 class RequirementChangeLogRepository:
@@ -44,6 +73,13 @@ class RequirementChangeLogRepository:
         db.refresh(change_log)
         return change_log
 
+    def _visible(self, db: Session) -> Query[RequirementChangeLog]:
+        """ゲスト種別の閲覧者には、移行先のQ&Aが見えない未決事項の履歴を返さない。"""
+        query = db.query(RequirementChangeLog)
+        if db.info.get("viewer_is_guest"):
+            query = query.filter(~of_guest_hidden_open_issue())
+        return query
+
     def list_paginated(
         self,
         db: Session,
@@ -60,7 +96,7 @@ class RequirementChangeLogRepository:
         changed_at_to: datetime | None = None,
     ) -> tuple[list[RequirementChangeLog], int]:
         """要件定義変更履歴一覧をページング付きで取得する。"""
-        query = db.query(RequirementChangeLog)
+        query = self._visible(db)
         if document_ids is not None:
             query = query.filter(RequirementChangeLog.document_id.in_(document_ids))
         if document_id is not None:
@@ -94,7 +130,7 @@ class RequirementChangeLogRepository:
     ) -> list[RequirementChangeLog]:
         """指定要件定義書の変更履歴一覧を取得する。"""
         return (
-            db.query(RequirementChangeLog)
+            self._visible(db)
             .filter(RequirementChangeLog.document_id == document_id)
             .order_by(RequirementChangeLog.id)
             .all()

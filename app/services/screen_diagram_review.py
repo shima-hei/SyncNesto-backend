@@ -82,7 +82,7 @@ def listing(
             select(User).where(User.id.in_({row.author_id for row in rows}))
         )
     }
-    storage = StorageService().for_demo(db)
+    storage = StorageService().for_session(db)
     return ScreenDiagramReviewRead(
         diagram_revision=revision(db, project_id),
         total=_count(db, project_id),

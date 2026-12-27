@@ -59,3 +59,20 @@ def test_decode_access_token_returns_subject() -> None:
 
     assert payload["sub"] == "user@example.com"
     assert "exp" in payload
+
+
+def test_production_hasher_keeps_recommended_argon2id(production_password_hash) -> None:
+    """テスト用に計算量を下げても、本番設定は推奨値のままで相互に照合できる。"""
+    from pwdlib import PasswordHash
+
+    def parameters(hashed: str) -> str:
+        return hashed.split("$")[3]
+
+    production = production_password_hash.hash("password123")
+    assert production.startswith("$argon2id$")
+    assert parameters(production) == parameters(
+        PasswordHash.recommended().hash("password123")
+    )
+    assert parameters(get_password_hash("password123")) != parameters(production)
+    assert verify_password("password123", production)
+    assert not verify_password("wrong-password", production)

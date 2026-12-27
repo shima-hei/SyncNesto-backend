@@ -7,7 +7,11 @@ from pathlib import Path
 
 def check(root: Path, expected: int) -> int:
     """部分成功だけで全体成功と判定しない。"""
-    results = list(root.rglob("result.json"))
+    return check_results(list(root.rglob("result.json")), expected)
+
+
+def check_results(results: list[Path], expected: int) -> int:
+    """指定した分割結果が揃い、全ケースを一度ずつ実行したことを検証する。"""
     if len(results) != expected:
         raise ValueError("required shard results are missing or duplicated")
     universe = None

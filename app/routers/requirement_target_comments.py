@@ -68,7 +68,7 @@ def create_target_comment(
     return build_requirement_target_comment_response(
         comment,
         user=_get_target_comment_author(db, comment.author_id),
-        storage=StorageService().for_demo(db),
+        storage=StorageService().for_session(db),
     )
 
 
@@ -104,7 +104,7 @@ def list_target_comments(
     return build_requirement_target_comment_responses(
         comments,
         users_by_id=shared.get_requirement_target_comment_users_by_id(db, comments),
-        storage=StorageService().for_demo(db),
+        storage=StorageService().for_session(db),
     )
 
 
@@ -146,7 +146,7 @@ def update_target_comment(
     return build_requirement_target_comment_response(
         comment,
         user=_get_target_comment_author(db, comment.author_id),
-        storage=StorageService().for_demo(db),
+        storage=StorageService().for_session(db),
     )
 
 
@@ -176,7 +176,7 @@ def reanchor_target_comment(
     return build_requirement_target_comment_response(
         comment,
         user=_get_target_comment_author(db, comment.author_id),
-        storage=StorageService().for_demo(db),
+        storage=StorageService().for_session(db),
     )
 
 
@@ -244,7 +244,7 @@ def resolve_target_comment(
     return build_requirement_target_comment_response(
         comment,
         user=_get_target_comment_author(db, comment.author_id),
-        storage=StorageService().for_demo(db),
+        storage=StorageService().for_session(db),
     )
 
 
@@ -281,5 +281,5 @@ def reopen_target_comment(
     return build_requirement_target_comment_response(
         comment,
         user=_get_target_comment_author(db, comment.author_id),
-        storage=StorageService().for_demo(db),
+        storage=StorageService().for_session(db),
     )

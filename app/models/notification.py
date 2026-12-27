@@ -21,6 +21,9 @@ class NotificationType(StrEnum):
     FIXED_APPROVAL_REQUESTED = "fixed_approval_requested"
     FIXED_APPROVAL_DECIDED = "fixed_approval_decided"
     FIXED_APPROVAL_CANCELLED = "fixed_approval_cancelled"
+    QA_ANSWERED = "qa_answered"
+    QA_RETURNED = "qa_returned"
+    QA_RESOLVED = "qa_resolved"
 
 
 class NotificationTargetType(StrEnum):
@@ -35,6 +38,8 @@ class NotificationTargetType(StrEnum):
     TEST_DESIGN_COMMENT = "test_design_comment"
     FIXED_APPROVAL = "fixed_approval"
     SHARED_PUBLICATION_COMMENT = "shared_publication_comment"
+    QA_ITEM = "qa_item"
+    QA_COMMENT = "qa_comment"
 
 
 class Notification(Base):

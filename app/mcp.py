@@ -1,7 +1,7 @@
 """既存FastAPIへ組み込む、通常DB限定のstateless HTTP MCP。"""
 
 import logging
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 from mcp.server.auth.middleware.auth_context import get_access_token
@@ -16,15 +16,19 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.core.config import settings
 from app.core.exception_handlers import get_status_code
-from app.core.exceptions import AppError, NotFoundError
+from app.core.exceptions import (
+    AppError,
+    BadRequestError,
+    McpInvalidInputError,
+    NotFoundError,
+)
 from app.core.mcp import (
     MCP_PATH,
     MCP_RESOURCE_METADATA_PATH,
     McpOAuthError,
     require_mcp_enabled,
 )
-from app.db.mcp import get_mcp_db
-from app.db.session import get_normal_db
+from app.db.session import independent_session
 from app.db.tenant_scope import reuse_tenant_scope_options
 from app.schemas.mcp_tools import McpOperation
 from app.services.mcp_auth import McpAuthService
@@ -45,7 +49,7 @@ class EmbeddedVerifier(TokenVerifier):
         """元のaccessを都度検証し、通常JWTと用途を分けた短命JWTへ交換する。"""
 
         def exchange() -> AccessToken:
-            with contextmanager(get_normal_db)() as db:
+            with independent_session("mcp") as db:
                 value = McpAuthService().exchange(db, token)
                 return AccessToken(
                     token=value["access_token"],
@@ -74,8 +78,7 @@ class EmbeddedMCP(SyncnestoMCP):
             raise operation_error(401)
 
         def execute() -> dict:
-            with contextmanager(get_mcp_db)() as db:
-                connection, user = McpAuthService().authenticate_api(db, access.token)
+            with McpAuthService().api_session(access.token) as (db, connection, user):
                 operations = McpOperationsService()
                 if path == "/integrations/mcp/catalog" and payload is None:
                     return {"tools": operations.catalog(db, connection, user)}
@@ -93,6 +96,10 @@ class EmbeddedMCP(SyncnestoMCP):
                 if isinstance(exc, McpOAuthError)
                 else get_status_code(exc)
             )
+            if status == 400 and isinstance(exc, BadRequestError):
+                # 画面にも表示する業務メッセージと、入力値を含まない項目の理由だけ返す。
+                details = exc.details if isinstance(exc, McpInvalidInputError) else ()
+                raise operation_error(status, exc.message, details) from None
             raise operation_error(status) from None
         except ValidationError:
             raise operation_error(422) from None

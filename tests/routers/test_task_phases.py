@@ -569,9 +569,10 @@ def test_archive_and_assignment_are_serialized_without_partial_task_save(
     TaskPhaseService().read(db, project.id, phase["id"], lock=True)
     entered = Event()
     bind = db.get_bind()
+    tenant_id = project.tenant_id
 
     def assign():
-        with Session(bind) as worker:
+        with Session(bind, info={"tenant_id": tenant_id}) as worker:
             entered.set()
             return TaskService().update_task(
                 worker,

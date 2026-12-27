@@ -72,6 +72,7 @@ from app.models.project_schedule import (
     ProjectScheduleAssumption,
     ProjectScheduleAssumptionTask,
 )
+from app.models.qa import QaCategory, QaChangeLog, QaComment, QaItem, QaItemLink
 from app.models.rbac import Permission, Role, RolePermission, UserRole
 from app.models.request_limit import RequestLimit
 from app.models.requirement import (
@@ -145,6 +146,7 @@ from app.models.test_design import (
     TestPatternExpectedValue,
     TestPatternValue,
 )
+from app.models.todo import Todo, TodoLink
 from app.models.user import User
 from app.models.verification_evidence import (
     VerificationEvidenceObject,
@@ -282,6 +284,13 @@ __all__ = [
     "Task",
     "TaskChangeLog",
     "TaskComment",
+    "QaCategory",
+    "QaChangeLog",
+    "QaComment",
+    "QaItem",
+    "QaItemLink",
+    "Todo",
+    "TodoLink",
     "TaskDependency",
     "User",
     "UserRole",

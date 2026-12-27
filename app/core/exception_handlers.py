@@ -5,6 +5,7 @@ import logging
 from fastapi import FastAPI, Request, status
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.core.auth_cookie import delete_auth_cookie
 from app.core.config import settings
@@ -77,12 +78,24 @@ def should_delete_auth_cookie(request: Request, exc: AppError) -> bool:
     )
 
 
+async def database_busy_handler(_request: Request, exc: Exception) -> JSONResponse:
+    """DB接続の空きを待ちきれなかった要求へ、再試行できる応答を返す。"""
+    logger.error("Database connection pool exhausted: type=%s", type(exc).__name__)
+    return JSONResponse(
+        {"message": "Service unavailable", "code": "SERVICE_UNAVAILABLE"},
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        headers={"Retry-After": "5"},
+    )
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """アプリケーション共通の例外ハンドラーを登録する。
 
     Args:
         app: 例外ハンドラーを登録するFastAPIアプリケーション。
     """
+
+    app.add_exception_handler(PoolTimeoutError, database_busy_handler)
 
     @app.exception_handler(AppError)
     async def app_error_handler(

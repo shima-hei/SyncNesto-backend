@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from cryptography.fernet import Fernet
 
 from app.core.config import settings
 from app.core.exceptions import EmailUnavailableError
@@ -70,6 +71,10 @@ def configure_gmail(monkeypatch: pytest.MonkeyPatch) -> None:
         "allowed_hosts": ["api.syncnesto.example.com"],
         "database_url": "postgresql://test:test@db.example.com/test?sslmode=verify-full",
         "sql_echo": False,
+        "mfa_required": True,
+        "mfa_encryption_keys": Fernet.generate_key().decode(),
+        "webauthn_rp_id": "syncnesto.example.com",
+        "webauthn_origin": "https://syncnesto.example.com",
     }
     for key, value in values.items():
         monkeypatch.setattr(settings, key, value)

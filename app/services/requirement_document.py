@@ -22,6 +22,7 @@ from app.services.conflict import (
     raise_duplicate_after_rollback,
     raise_if_version_conflict,
 )
+from app.services.project_user import ensure_project_users
 from app.services.requirement_change_log import (
     RequirementChangeLogAction,
     RequirementChangeLogService,
@@ -67,6 +68,8 @@ REQUIREMENT_DOCUMENT_CONFLICT_CURRENT_FIELDS = (
     "created_at",
     "updated_at",
 )
+
+REQUIREMENT_DOCUMENT_USER_FIELDS = ("author_id", "reviewer_id", "approver_id")
 
 
 class RequirementDocumentService:
@@ -114,6 +117,9 @@ class RequirementDocumentService:
             DuplicateResourceError: document_codeが重複している場合。
         """
         self._ensure_project_exists(db, project_id)
+        ensure_project_users(
+            db, project_id, document_in, REQUIREMENT_DOCUMENT_USER_FIELDS
+        )
         if (
             self.repository.get_by_project_document_code(
                 db,
@@ -257,6 +263,13 @@ class RequirementDocumentService:
                 REQUIREMENT_DOCUMENT_CONFLICT_CURRENT_FIELDS,
                 extra={"author": None, "reviewer": None, "approver": None},
             ),
+        )
+        ensure_project_users(
+            db,
+            project_id,
+            document_in,
+            REQUIREMENT_DOCUMENT_USER_FIELDS,
+            current=document,
         )
 
         if (

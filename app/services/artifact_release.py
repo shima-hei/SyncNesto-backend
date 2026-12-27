@@ -21,6 +21,7 @@ from app.core.exceptions import (
     VersionConflictError,
 )
 from app.core.mfa import require_verified
+from app.db.session import independent_engine
 from app.models.artifact_release import ArtifactRelease
 from app.models.requirement import Requirement, RequirementDocument
 from app.models.session import UserSession
@@ -86,9 +87,9 @@ class ArtifactReleaseService:
         }
         bind = original.get_bind()
         with (
-            bind.engine.connect().execution_options(
-                isolation_level="REPEATABLE READ"
-            ) as connection,
+            independent_engine(bind.engine)
+            .connect()
+            .execution_options(isolation_level="REPEATABLE READ") as connection,
             Session(bind=connection, info=context) as db,
             db.begin(),
         ):

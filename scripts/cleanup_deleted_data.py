@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 def cleanup_deleted_data(
     *, tenant_id: int, limit: int = 20, execute: bool = False
 ) -> int:
-    """標準はdry-run。例外時は行を残して次回再試行する。"""
+    """標準はdry-run。失敗した行は残して次へ進み、最後に失敗として終了する。"""
     if tenant_id < 1 or not 1 <= limit <= 100:
         raise ValueError(
             "tenant-id must be positive and limit must be between 1 and 100"
@@ -38,7 +38,7 @@ def cleanup_deleted_data(
                 )
             logger.info("Dry-run: %s candidates (limit=%s)", len(targets), limit)
             return len(targets)
-        count = 0
+        count = failed = 0
         for target in targets:
             try:
                 count += service.purge_one(db, target, now)
@@ -51,10 +51,12 @@ def cleanup_deleted_data(
                     target["kind"],
                     target["id"],
                 )
-                raise RuntimeError(
-                    "Purge failed; expired rows remain for retry"
-                ) from None
+                failed += 1
         logger.info("Purged %s resources in tenant=%s", count, tenant_id)
+        if failed:
+            raise RuntimeError(
+                f"Purge failed for {failed} resources; expired rows remain for retry"
+            )
         return count
 
 

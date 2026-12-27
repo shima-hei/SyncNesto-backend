@@ -220,6 +220,12 @@ class TaskUpdateInput(WriteInput):
     """現在のversionで一件を更新する。"""
 
     task_id: int = Field(gt=0)
+    expected_task_code: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+        description="コード指定の依頼で照合する変更前のタスクコード。完全一致が必要。",
+    )
     data: TaskUpdate
 
 

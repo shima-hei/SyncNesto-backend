@@ -15,13 +15,15 @@ from app.core.exceptions import (
     BadRequestError,
     ConflictError,
     ForbiddenError,
+    McpInvalidInputError,
     NotFoundError,
     VersionConflictError,
 )
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import CLIENT_IDS
 from app.core.schema_cache import model_json_schema
 from app.db.read_cache import read_cache
 from app.models.mcp import McpConnection
+from app.models.qa import QaItem
 from app.models.user import User
 from app.repositories.mcp import McpRepository
 from app.schemas import mcp_tools as s
@@ -36,17 +38,27 @@ from app.schemas.test_design import TestDesignUpdate
 from app.services.audit_log import AuditLogService
 from app.services.mcp_auth import McpAuthService
 from app.services.mcp_catalog import (
+    DESIGN_READ_TOOLS,
     DESIGN_TOOLS,
-    PLUGIN_DESIGN_READ_TOOLS,
     TOOLS,
     McpTool,
 )
 from app.services.mcp_design import read_design, write_design
 from app.services.mcp_development_catalog import DEVELOPMENT_TOOLS, development_tools
+from app.services.mcp_work_catalog import REQUIREMENT_DESIGN_TOOLS, WORK_TOOLS
+from app.services.open_issue_migration import (
+    OPEN_ISSUE_FIELD_LABELS,
+    OPEN_ISSUE_FIELD_TO_QA,
+    migrated_qa_item,
+    open_issue_view,
+)
+from app.services.qa import QaService, is_guest
+from app.services.qa_comment import QaCommentService
 from app.services.requirement_document import RequirementDocumentService
 from app.services.requirement_item import RequirementService
 from app.services.requirement_section import RequirementSectionService
 from app.services.requirement_target_comment import RequirementTargetCommentService
+from app.services.review_account import review_work_scope
 from app.services.task import TaskService
 from app.services.task_dependency import TaskDependencyService
 from app.services.task_milestone import TaskMilestoneService
@@ -110,6 +122,8 @@ class McpOperationsService:
         permissions: tuple[str, ...],
     ) -> bool:
         """UIやツール一覧の表示を信用せず現在の権限を確認する。"""
+        if "todo:read" in permissions and is_guest(user):
+            return False
         return (
             project_id in connection.project_ids
             and self.auth.eligible(db, user, project_id)
@@ -123,16 +137,20 @@ class McpOperationsService:
 
     @staticmethod
     def tools(connection: McpConnection) -> dict[str, McpTool]:
-        """クライアントごとに明示された範囲の設計操作を選択する。"""
+        """登録済みclientはflagだけで決まる同じ範囲を共有し、未知clientは開かない。"""
+        if connection.client_id not in CLIENT_IDS:
+            return TOOLS
         design = {}
-        if connection.client_id == CLIENT_ID and settings.mcp_design_tools_enabled:
+        if settings.mcp_design_tools_enabled:
             design = DESIGN_TOOLS
-        if (
-            connection.client_id == PLUGIN_CLIENT_ID
-            and settings.mcp_plugin_design_read_tools_enabled
-        ):
-            design = PLUGIN_DESIGN_READ_TOOLS
-        return {**TOOLS, **development_tools(connection), **design}
+        elif settings.mcp_plugin_design_read_tools_enabled:
+            design = DESIGN_READ_TOOLS
+        tools = {**TOOLS, **development_tools(connection), **design}
+        if settings.mcp_work_tools_enabled:
+            tools.update(WORK_TOOLS)
+            if settings.mcp_design_tools_enabled:
+                tools.update(REQUIREMENT_DESIGN_TOOLS)
+        return tools
 
     def catalog(self, db: Session, connection: McpConnection, user: User) -> list[dict]:
         """一覧の読み取り内だけ権限を再利用し、次の要求では再取得する。"""
@@ -150,10 +168,14 @@ class McpOperationsService:
             if not permissions:
                 return True
             if permissions not in allowed:
-                allowed[permissions] = any(
-                    self.allowed(db, connection, user, project_id, permissions)
-                    for project_id in connection.project_ids
-                )
+                allowed[permissions] = False
+                for project_id in connection.project_ids:
+                    with review_work_scope(
+                        db, connection, user, project_id, permissions
+                    ):
+                        if self.allowed(db, connection, user, project_id, permissions):
+                            allowed[permissions] = True
+                            break
             return allowed[permissions]
 
         return [
@@ -168,7 +190,8 @@ class McpOperationsService:
                 ),
                 "annotations": {
                     "readOnlyHint": not tool.write,
-                    "destructiveHint": tool.write and not tool.preview,
+                    "destructiveHint": tool.write
+                    and not (tool.preview or tool.additive_only),
                     "idempotentHint": True,
                     "openWorldHint": False,
                 },
@@ -213,9 +236,31 @@ class McpOperationsService:
                 ]
             }
         try:
-            data = cast(s.WriteInput, tool.schema.model_validate(operation.arguments))
+            extra = (
+                "forbid"
+                if operation.tool in WORK_TOOLS
+                or operation.tool in REQUIREMENT_DESIGN_TOOLS
+                else None
+            )
+            data = cast(
+                s.WriteInput,
+                tool.schema.model_validate(operation.arguments, extra=extra),
+            )
         except ValidationError as exc:
-            raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+            raise McpInvalidInputError.from_validation(exc) from exc
+        with review_work_scope(db, connection, user, data.project_id, tool.permissions):
+            return self._run_authorized(db, connection, user, operation, tool, data)
+
+    def _run_authorized(
+        self,
+        db: Session,
+        connection: McpConnection,
+        user: User,
+        operation: s.McpOperation,
+        tool: McpTool,
+        data: s.WriteInput,
+    ) -> dict:
+        """審査サンプルでも同意・案件権限・更新ロックを通常と同じ順で確認する。"""
         project_id = data.project_id
         if not self.allowed(db, connection, user, project_id, tool.permissions):
             raise ForbiddenError()
@@ -228,13 +273,17 @@ class McpOperationsService:
         ):
             raise ForbiddenError()
         if not tool.write:
+            if operation.tool in WORK_TOOLS:
+                from app.services.mcp_work import read_work
+
+                return read_work(db, user, operation.tool, data)
             if operation.tool in DESIGN_TOOLS:
                 return read_design(db, user, operation.tool, data)
             if operation.tool in DEVELOPMENT_TOOLS:
                 from app.services.mcp_development import McpDevelopmentService
 
                 return McpDevelopmentService().read(db, user, operation.tool, data)
-            return self.read(db, operation.tool, data)
+            return self.read(db, operation.tool, data, user)
         key = data.idempotency_key
         self.repository.lock_operation(db, connection.id, key)
         connection, user = self.auth.valid_connection(db, connection.id)
@@ -256,6 +305,13 @@ class McpOperationsService:
         if receipt is not None:
             if receipt.request_hash != hashed:
                 raise ConflictError(messages.MCP_KEY_REUSED)
+            if (
+                operation.tool in WORK_TOOLS
+                and "qa:read" in tool.permissions
+                and is_guest(user)
+            ):
+                # 内部メンバーからゲストへ変わった場合、旧権限の結果を再利用しない。
+                raise ForbiddenError()
             if operation.tool == "create_task_comment":
                 from app.services.mcp_task_comments import McpTaskCommentService
 
@@ -296,6 +352,60 @@ class McpOperationsService:
             raise NotFoundError()
         return row
 
+    def migrated(
+        self,
+        db: Session,
+        user: User | None,
+        target_type: str,
+        row,
+        *,
+        lock: bool = False,
+    ) -> QaItem | None:
+        """Q&Aへ移行済みのopen_issueは、移行先のQ&Aを読み書きする（OI-002）。
+
+        ツール名・引数・公開範囲は変えない。Q&Aの閲覧権限がなければ見つからない扱い。
+        """
+        if target_type != "open_issue" or user is None:
+            return None
+        item = migrated_qa_item(db, row.id, lock=lock)
+        if item is None:
+            return None
+        if item.deleted_at is not None:
+            raise NotFoundError()
+        return QaService().get_visible(db, user, item.project_id, item.id)
+
+    def comment_migrated(
+        self, db: Session, user: User, row, item: QaItem, data
+    ) -> dict:
+        """移行済みのopen_issueへの指摘は、移行先Q&Aの社内向けコメントにする。"""
+        if data.field not in OPEN_ISSUE_FIELD_TO_QA:
+            raise BadRequestError(messages.MCP_INVALID_ANCHOR)
+        if item.version != data.version:
+            raise VersionConflictError(summary(row))
+        value = getattr(item, OPEN_ISSUE_FIELD_TO_QA[data.field], None) or ""
+        if value[data.quote_start : data.quote_start + len(data.quote)] != data.quote:
+            raise ConflictError(messages.MCP_STALE_QUOTE)
+        if not QaService().authorization.has_project_permission(
+            db, user=user, project_id=item.project_id, permission_code="qa:comment"
+        ):
+            raise ForbiddenError()
+        label = OPEN_ISSUE_FIELD_LABELS[data.field]
+        comment = QaCommentService().add(
+            db,
+            user,
+            item,
+            body=f"{label}の「{data.quote}」について\n\n{data.body}",
+            audience="internal",
+        )
+        return {
+            "id": comment.id,
+            "target_type": data.target_type,
+            "target_id": data.target_id,
+            "target_anchor": None,
+            "qa_item_id": item.id,
+            "qa_code": item.qa_code,
+        }
+
     def task(self, db: Session, project_id: int, task_id: int):
         """同じ組織でも別Projectのタスクは操作しない。"""
         task = self.tasks.get_task(db, task_id)
@@ -318,7 +428,7 @@ class McpOperationsService:
             "page_size": data.page_size,
         }
 
-    def read(self, db: Session, name: str, data) -> dict:
+    def read(self, db: Session, name: str, data, user: User | None = None) -> dict:
         """参照結果を小さく保ち、必要な本文は明示的に取得する。"""
         if name in {
             "list_requirement_sections",
@@ -425,7 +535,14 @@ class McpOperationsService:
                 "requirement_item": RequirementRead,
                 "open_issue": RequirementOpenIssueRead,
             }[data.target_type]
-            result = schema.model_validate(row).model_dump(mode="json")
+            migrated = self.migrated(db, user, data.target_type, row)
+            result = schema.model_validate(
+                open_issue_view(
+                    row, migrated, guest=user is not None and is_guest(user)
+                )
+                if migrated is not None
+                else row
+            ).model_dump(mode="json")
             if data.target_type == "document":
                 result["sections"] = [
                     summary(section)
@@ -435,28 +552,26 @@ class McpOperationsService:
                 ][:100]
             return result
         if name == "list_test_designs":
-            rows = self.designs.list_designs(db, data.project_id)
             start = (data.page - 1) * data.page_size
+            rows, total = self.designs.page_designs(
+                db, data.project_id, start, data.page_size
+            )
             return {
-                "items": [
-                    row.model_dump(mode="json")
-                    for row in rows[start : start + data.page_size]
-                ],
-                "total": len(rows),
+                "items": [row.model_dump(mode="json") for row in rows],
+                "total": total,
             }
         if name == "get_test_design":
             design = self.designs.get(db, data.project_id, data.design_id)
-            graph = self.designs.read(db, design).model_dump(
-                mode="json", include=set(TestDesignUpdate.model_fields)
-            )
             start = (data.page - 1) * data.page_size
-            rows = graph[data.component]
+            rows, total = self.designs.page_component(
+                db, design, data.component, start, data.page_size
+            )
             return {
                 **summary(design),
                 "description": design.description,
                 "component": data.component,
-                "items": rows[start : start + data.page_size],
-                "total": len(rows),
+                "items": rows,
+                "total": total,
             }
         if name == "list_tasks":
             rows, total = self.tasks.list_tasks(db, **data.model_dump())
@@ -483,6 +598,10 @@ class McpOperationsService:
     ) -> dict:
         """操作ごとの業務検証は既存Serviceに委譲する。"""
         project_id, actor_id = data.project_id, user.id
+        if name in WORK_TOOLS or name in REQUIREMENT_DESIGN_TOOLS:
+            from app.services.mcp_work import write_work
+
+            return write_work(db, user, name, data)
         if name in DESIGN_TOOLS:
             return write_design(db, user, name, data)
         if name in DEVELOPMENT_TOOLS:
@@ -533,6 +652,9 @@ class McpOperationsService:
             row = self.target(
                 db, project_id, data.target_type, data.target_id, lock=True
             )
+            migrated = self.migrated(db, user, data.target_type, row, lock=True)
+            if migrated is not None:
+                return self.comment_migrated(db, user, row, migrated, data)
             self.version(row, data.version)
             fields = {
                 "document": {
@@ -639,7 +761,7 @@ class McpOperationsService:
             try:
                 updated = TestDesignUpdate.model_validate(graph)
             except ValidationError as exc:
-                raise BadRequestError(messages.MCP_INVALID_INPUT) from exc
+                raise McpInvalidInputError.from_validation(exc) from exc
             return summary(
                 self.designs.update(db, project_id, design.id, updated, actor_id)
             )
@@ -692,6 +814,12 @@ class McpOperationsService:
             )
         if name == "update_task":
             task = self.task(db, project_id, data.task_id)
+            if data.expected_task_code is not None:
+                db.refresh(task, with_for_update=True)
+                if task.project_id != project_id or task.deleted_at is not None:
+                    raise NotFoundError()
+                if task.task_code != data.expected_task_code:
+                    raise ConflictError(messages.MCP_TASK_CODE_MISMATCH)
             try:
                 updated = self.tasks.update_task(
                     db,

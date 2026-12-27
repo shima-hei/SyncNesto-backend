@@ -17,6 +17,7 @@ from app.core.exceptions import (
 from app.db.demo_scope import lock_active_demo
 from app.db.read_cache import read_cache
 from app.models.document import ProjectDocument
+from app.models.qa import QaItem
 from app.models.user import User
 from app.repositories.document import DocumentRepository
 from app.repositories.trash import RESOURCES, TrashRepository
@@ -24,6 +25,7 @@ from app.schemas.trash import TrashItem, TrashKind, TrashRead, TrashRestore
 from app.services.audit_log import AuditLogService
 from app.services.authorization import AuthorizationService
 from app.services.conflict import raise_if_version_conflict
+from app.services.qa import is_guest
 from app.services.storage import StorageService
 
 
@@ -47,7 +49,12 @@ class TrashService:
         restore: bool = False,
         permission_cache: dict[str, bool] | None = None,
     ) -> bool:
-        """削除した本文を読める権限と、元の操作権限の両方を要求する。"""
+        """削除した本文を読める権限と、元の操作権限の両方を要求する。
+
+        ToDoは社内専用のため、ゲスト種別にはごみ箱でも扱わせない。
+        """
+        if kind == "todo" and is_guest(user):
+            return False
         spec = RESOURCES[kind]
         operations = {"read", spec.operation}
         if restore:
@@ -118,7 +125,9 @@ class TrashService:
                 db, user, project_id, k, permission_cache=permission_cache
             )
         ]
-        rows, total = self.repository.list(db, project_id, kinds, q, page, page_size)
+        rows, total = self.repository.list(
+            db, project_id, kinds, q, page, page_size, guest=is_guest(user)
+        )
         items = [self.summary(row, datetime.now(UTC)) for row in rows]
         for item in items:
             if item.can_restore and not self.permitted(
@@ -154,7 +163,15 @@ class TrashService:
         if db.info.get("demo_id"):
             lock_active_demo(db)
         row, parent = self.repository.get(db, project_id, kind, resource_id)
-        if row is None or row.deleted_at is None:
+        if (
+            row is None
+            or row.deleted_at is None
+            or (
+                is_guest(user)
+                and isinstance(row, QaItem)
+                and row.visibility != "customer"
+            )
+        ):
             raise NotFoundError(error_messages.TRASH_NOT_FOUND)
         spec = RESOURCES[kind]
         version = getattr(row, "version", None)

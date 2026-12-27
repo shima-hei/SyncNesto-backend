@@ -2,16 +2,26 @@
 
 from datetime import UTC, datetime
 
+from sqlalchemy import ColumnElement, and_
 from sqlalchemy.orm import Session
 
 from app.models.comment_mention import CommentMention
 from app.models.requirement import (
     RequirementTargetComment,
 )
+from app.repositories.requirement_open_issue import guest_hidden_open_issue_ids
 from app.schemas.requirement import (
     RequirementTargetCommentCreate,
     RequirementTargetCommentUpdate,
 )
+
+
+def on_guest_hidden_open_issue() -> ColumnElement[bool]:
+    """ゲスト種別に見せない未決事項へのコメント。"""
+    return and_(
+        RequirementTargetComment.target_type == "open_issue",
+        RequirementTargetComment.target_id.in_(guest_hidden_open_issue_ids()),
+    )
 
 
 class RequirementTargetCommentRepository:
@@ -93,6 +103,11 @@ class RequirementTargetCommentRepository:
             .filter(
                 RequirementTargetComment.document_id == document_id,
                 RequirementTargetComment.deleted_at.is_(None),
+                *(
+                    [~on_guest_hidden_open_issue()]
+                    if db.info.get("viewer_is_guest")
+                    else []
+                ),
             )
             .order_by(RequirementTargetComment.id)
             .all()

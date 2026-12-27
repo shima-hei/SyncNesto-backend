@@ -25,6 +25,7 @@ class NotificationContext(BaseModel):
     requirement_id: int | None = None
     task_id: int | None = None
     design_id: int | None = None
+    qa_item_id: int | None = Field(default=None, exclude_if=lambda value: value is None)
     subject_type: str | None = None
     subject_id: str | None = None
     approval_id: UUID | None = None

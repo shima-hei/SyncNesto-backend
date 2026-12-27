@@ -24,7 +24,8 @@ from app.models.requirement_workflow import (
     RequirementWorkflowParticipant,
     RequirementWorkflowRequest,
 )
-from app.models.user import User
+from app.models.user import User, UserType
+from app.repositories.qa import QaRepository
 from app.repositories.requirement_workflow import RequirementWorkflowRepository
 from app.schemas.artifact_release import (
     ArtifactCreateRequest,
@@ -327,6 +328,9 @@ class RequirementWorkflowService:
         return self._reads(db, [row])[0]
 
     def _reads(self, db: Session, entries: list[RequirementWorkflowRequest]):
+        return self.read_requests(db, entries)
+
+    def read_requests(self, db: Session, entries: list[RequirementWorkflowRequest]):
         """固定版と担当者を表示用に結合する。"""
         versions, people, names = self.repository.display_data(db, entries)
         binding = RequirementWorkflowGuestBinding
@@ -487,6 +491,12 @@ class RequirementWorkflowService:
     def _document(
         db: Session, project_id: int, document_id: int
     ) -> RequirementDocument:
+        return RequirementWorkflowService.get_document(db, project_id, document_id)
+
+    @staticmethod
+    def get_document(
+        db: Session, project_id: int, document_id: int
+    ) -> RequirementDocument:
         document = db.scalar(
             select(RequirementDocument).where(
                 RequirementDocument.id == document_id,
@@ -625,6 +635,11 @@ class RequirementWorkflowService:
             open_issues, resolved_issues, blocking_issues = (
                 self.repository.management_issue_counts(work, document_id)
             )
+            open_qa, blocking_qa, resolved_qa = (
+                QaRepository().document_counts(work, project_id, document_id)
+                if actor.user_type == UserType.INTERNAL and permits("qa:read")
+                else (None, None, None)
+            )
             return RequirementReviewManagementRead(
                 current_review=requests.get("review"),
                 active_review_count=active,
@@ -644,6 +659,9 @@ class RequirementWorkflowService:
                 open_issue_count=open_issues,
                 resolved_issue_count=resolved_issues,
                 blocking_issue_count=blocking_issues,
+                open_qa_count=open_qa,
+                blocking_qa_count=blocking_qa,
+                resolved_qa_count=resolved_qa,
             )
 
     def list(

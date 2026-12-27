@@ -5,6 +5,7 @@ import pytest
 from app.core.config import settings
 from app.core.exceptions import NotFoundError
 from app.core.mcp import (
+    CLAUDE_CODE_CLIENT_ID,
     CLIENT_ID,
     PLUGIN_CLIENT_ID,
     require_mcp_enabled,
@@ -45,6 +46,45 @@ def test_plugin_callback_needs_exact_registration(monkeypatch):
     assert not valid_redirect_uri("unknown", callback)
     assert not valid_redirect_uri(PLUGIN_CLIENT_ID, callback + "2")
     assert valid_redirect_uri(PLUGIN_CLIENT_ID, "http://127.0.0.1:54321/callback")
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        "http://localhost:33418/callback",
+        "http://127.0.0.1:33418/callback",
+        "http://localhost:1/callback/claude",
+    ],
+)
+def test_claude_code_accepts_loopback_callbacks(callback):
+    """Claude Codeのlocalhostと旧127.0.0.1形式の固定portを受け付ける。"""
+    assert valid_redirect_uri(CLAUDE_CODE_CLIENT_ID, callback)
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        "http://localhost/callback",
+        "https://localhost:33418/callback",
+        "http://localhost:33418/other",
+        "http://localhost:33418/callback?next=evil",
+        "http://user@localhost:33418/callback",
+        "http://localhost.evil.example:33418/callback",
+        "http://evil.example:33418/callback",
+        "https://chatgpt.com/connector_platform_oauth_redirect",
+    ],
+)
+def test_claude_code_rejects_non_loopback_or_unsafe_callbacks(monkeypatch, callback):
+    """port省略・別host・別path・plugin用callbackへ拡大しない。"""
+    monkeypatch.setattr(settings, "mcp_plugin_redirect_uris", [callback])
+    assert not valid_redirect_uri(CLAUDE_CODE_CLIENT_ID, callback)
+
+
+def test_localhost_callback_is_limited_to_claude_code():
+    """既存clientの登録済みcallbackはClaude Code追加で変えない。"""
+    callback = "http://localhost:33418/callback"
+    assert not valid_redirect_uri(CLIENT_ID, callback)
+    assert not valid_redirect_uri(PLUGIN_CLIENT_ID, callback)
 
 
 @pytest.mark.parametrize(

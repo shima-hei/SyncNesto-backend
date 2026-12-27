@@ -59,7 +59,7 @@ ORM取得・更新・削除へ共通の組織条件を適用する。業務子�
 | 組織内の編集・削除 | PATCH/DELETE /tenants/current/members/{user_id} | Owner/Admin、Owner保護あり |
 | 新規Identityと所属の登録 | POST /tenants/current/users | Owner/Admin |
 
-追加は既存ユーザーのメール完全一致。全Identityの部分検索は公開しない。新規ユーザー登録はIdentityと所属を原子的に作り、ランダムな初期パスワードを登録レスポンスだけに含める。監査ログや一覧には含めない。登録済みメールは共通Identityのため、複製せず所属追加を使う。
+追加は既存ユーザーのメール完全一致。全Identityの部分検索は公開しない。新規ユーザー登録はIdentityと所属を原子的に作り、登録したメールへ本人用の初回設定リンクを送る。Identityは全組織で共通のため、作成した管理者にはパスワードもリンクも返さず、送信結果 `email_delivery` だけを返す。登録済みメールは共通Identityのため、複製せず所属追加を使う。
 
 フロントはHeaderの組織選択、`/organization` のメンバー・組織設定、`/projects/management` の組織内Project管理、`/system/tenants` の運営管理を分離する。本人・組織ごとのQueryClientを使い、切替は新しいDocumentへ移動して画面State・未完了の古い画面処理・キャッシュを持ち越さない。選択はuser_idで名前空間を分けたsessionStorageに保存し、別タブへ干渉しない。切替URLのIDも所属一覧と照合する。ログアウト・セッション失効時も新しいDocumentへ遷移する。
 

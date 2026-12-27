@@ -373,7 +373,7 @@ class SharedPublicationService:
             ).first()
             if image is None:
                 raise NotFoundError()
-            return StorageService().for_demo(db).read_uploaded_object(
+            return StorageService().for_session(db).read_uploaded_object(
                 key=image.storage_key,
                 content_type=image.content_type,
                 byte_size=image.byte_size,

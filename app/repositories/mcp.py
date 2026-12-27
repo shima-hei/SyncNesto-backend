@@ -1,9 +1,11 @@
 """MCP認可・資格情報の保存と排他制御。"""
 
 import hashlib
+from datetime import datetime
+from typing import cast
 from uuid import UUID
 
-from sqlalchemy import bindparam, select, text
+from sqlalchemy import Table, bindparam, delete, select, text, update
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
@@ -40,6 +42,7 @@ _ACTIVE_CONNECTION_ACTOR = (
     .join(User, User.id == McpConnection.user_id)
     .where(
         McpConnection.id == bindparam("connection_id"),
+        User.deleted_at.is_(None),
         _active_memberships()
         .where(
             TenantMember.user_id == McpConnection.user_id,
@@ -82,8 +85,10 @@ class McpRepository:
         ).all()
 
     def user(self, db: Session, user_id: int) -> User | None:
-        """資格情報から解決した本人を取得する。"""
-        return db.get(User, user_id)
+        """資格情報から解決した本人を取得する。削除済みの利用者は返さない。"""
+        return db.scalar(
+            select(User).where(User.id == user_id, User.deleted_at.is_(None))
+        )
 
     def membership(self, db: Session, user_id: int, tenant_id: int):
         """現在有効な組織所属だけを返す。"""
@@ -197,6 +202,20 @@ class McpRepository:
         )
         return db.scalar(query.with_for_update() if lock else query)
 
+    def purge_requests(self, db: Session, before: datetime) -> None:
+        """同意されないまま期限を過ぎた要求を、少量ずつ片付ける。"""
+        request = McpAuthorizationRequest
+        expired = (
+            select(request.id)
+            .where(request.expires_at < before, request.connection_id.is_(None))
+            .limit(100)
+            .with_for_update(skip_locked=True)
+        )
+        db.execute(
+            delete(request).where(request.id.in_(expired.scalar_subquery())),
+            execution_options={"synchronize_session": False},
+        )
+
     def code(self, db: Session, digest: str):
         """認可コードをロックして取得する。"""
         return db.scalar(
@@ -224,6 +243,25 @@ class McpRepository:
             db.execute(_ACTIVE_CONNECTION_ACTOR, {"connection_id": connection_id})
             .tuples()
             .one_or_none()
+        )
+
+    def revoke_tenant_connections(
+        self, db: Session, user_id: int, tenant_id: int, now: datetime
+    ) -> None:
+        """組織から外した利用者の接続を失効する。他の組織の接続は変えない。
+
+        ORMの組織条件は、接続を操作者本人の分だけに絞る。管理者が他の利用者を
+        外す処理では1件も更新されないため、組織と利用者を明示して表を直接更新する。
+        """
+        table = cast(Table, McpConnection.__table__)
+        db.connection().execute(
+            update(table)
+            .where(
+                table.c.user_id == user_id,
+                table.c.tenant_id == tenant_id,
+                table.c.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
         )
 
     def list_connections(self, db: Session, user_id: int):

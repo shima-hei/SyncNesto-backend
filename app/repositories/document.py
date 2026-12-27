@@ -5,6 +5,7 @@ from uuid import UUID
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, load_only
 
+from app.db.like import escape_like
 from app.models.document import (
     DocumentAttachment,
     DocumentLink,
@@ -96,7 +97,7 @@ class DocumentRepository:
             ProjectDocument.deleted_at.is_(None),
         ]
         if q:
-            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            escaped = escape_like(q)
             conditions.append(
                 or_(
                     ProjectDocument.title.ilike(f"%{escaped}%", escape="\\"),

@@ -2,16 +2,25 @@
 
 import base64
 import hashlib
+from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.core.config import settings
-from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
-from app.models.mcp import McpConnection, McpCredential
+from app.core.error_messages import MCP_PREVIEW_EXPIRED
+from app.core.mcp import CLAUDE_CODE_CLIENT_ID, CLIENT_ID, PLUGIN_CLIENT_ID
+from app.models.mcp import (
+    McpAuthorizationRequest,
+    McpConnection,
+    McpCredential,
+    McpOperationReceipt,
+)
+from app.models.notification import Notification
+from app.models.requirement import RequirementDocument
 from app.models.task import Task
 from tests.helpers.auth import authorize_as
 
@@ -136,6 +145,46 @@ def test_plugin_callback_and_client_bound_credentials(client, context, monkeypat
         ).status_code
         == 401
     )
+
+
+def test_claude_code_localhost_flow_is_client_bound(client, context):
+    """Claude Codeはlocalhost callbackで接続し、名前とtokenを他clientと分ける。"""
+    _, project, _ = context
+    callback = "http://localhost:33418/callback"
+    assert begin(client, redirect_uri=callback)[0].status_code == 400
+    response, _, _ = begin(
+        client, client_id=CLAUDE_CODE_CLIENT_ID, redirect_uri=callback
+    )
+    request_id = parse_qs(urlsplit(response.headers["location"]).query)["request_id"][0]
+    consent = client.get("/integrations/mcp/authorization-requests/" + request_id)
+    assert consent.json()["client_name"] == "Claude Code"
+    direct, tokens, code_params = connect(
+        client, project.id, client_id=CLAUDE_CODE_CLIENT_ID, redirect_uri=callback
+    )
+    assert (
+        direct.post(
+            "/oauth/token", data={**code_params, "client_id": CLIENT_ID}
+        ).status_code
+        == 400
+    )
+    refresh = {
+        "client_id": CLAUDE_CODE_CLIENT_ID,
+        "resource": settings.mcp_resource_url,
+        "grant_type": "refresh_token",
+        "refresh_token": tokens["refresh_token"],
+    }
+    assert (
+        direct.post(
+            "/oauth/token", data={**refresh, "client_id": CLIENT_ID}
+        ).status_code
+        == 400
+    )
+    api_headers(direct, tokens["access_token"])
+    rotated = direct.post("/oauth/token", data=refresh)
+    assert rotated.status_code == 200, rotated.text
+    listed = client.get("/integrations/mcp/connections").json()
+    assert [item["client_name"] for item in listed] == ["Claude Code"]
+    assert "client_id" not in listed[0]
 
 
 def test_removed_plugin_callback_cannot_be_approved(client, context, monkeypatch):
@@ -921,6 +970,19 @@ def test_schedule_preview_conflict_and_atomic_apply(client, db, context):
     )
     assert preview.status_code == 200, preview.text
     assert all(db.get(Task, row["id"]).start_date is None for row in rows)
+    assert (
+        operate(
+            direct,
+            headers,
+            "apply_task_schedule",
+            project.id,
+            preview_key=key,
+            confirmation_hash="0" * 64,
+        ).status_code
+        == 400
+    )
+    db.expire_all()
+    assert all(db.get(Task, row["id"]).start_date is None for row in rows)
     applied = operate(
         direct,
         headers,
@@ -978,6 +1040,137 @@ def test_schedule_preview_conflict_and_atomic_apply(client, db, context):
     )
     db.expire_all()
     assert str(db.get(Task, rows[0]["id"]).due_date) == "2026-10-11"
+    receipt = db.scalar(
+        select(McpOperationReceipt).where(McpOperationReceipt.operation_key == key)
+    )
+    receipt.created_at = datetime.now(UTC) - timedelta(minutes=16)
+    db.commit()
+    expired = operate(
+        direct,
+        headers,
+        "apply_task_schedule",
+        project.id,
+        preview_key=key,
+        confirmation_hash=preview.json()["confirmation_hash"],
+    )
+    assert expired.status_code == 409
+    assert expired.json()["message"] == MCP_PREVIEW_EXPIRED
+
+
+def test_public_requirement_document_draft_has_no_approval_side_effect(
+    client, db, context
+):
+    """下書きの承認者候補を保持し、承認日時と承認済み作成を拒否する。"""
+    user, project, _ = context
+    direct, tokens, _ = connect(client, project.id, client_id=PLUGIN_CLIENT_ID)
+    headers = api_headers(direct, tokens["access_token"])
+    project_id = project.id
+    notifications = db.scalar(select(func.count()).select_from(Notification))
+    data = {"title": "公開接続の下書き", "document_code": "MCP-DRAFT"}
+
+    def create(**fields):
+        return operate(
+            direct,
+            headers,
+            "create_requirement_document",
+            project_id,
+            data={**data, **fields},
+        )
+
+    assert create(status="approved").status_code == 400
+    assert create(approved_at="2026-12-07T00:00:00Z").status_code == 400
+    assert (
+        db.scalar(
+            select(RequirementDocument).where(
+                RequirementDocument.project_id == project_id
+            )
+        )
+        is None
+    )
+    saved = create(approver_id=user.id)
+    assert saved.status_code == 200, saved.text
+    row = db.get(RequirementDocument, saved.json()["id"])
+    assert (
+        row.status == "draft" and row.approved_at is None and row.approver_id == user.id
+    )
+    assert db.scalar(select(func.count()).select_from(Notification)) == notifications
+
+
+def test_public_task_dates_effort_and_dependency_scope(
+    client, db, context, create_test_project
+):
+    """公開MCPで暦日・工数を往復し、依存の循環と案件外参照を拒否する。"""
+    project = context[1]
+    other = create_test_project()
+    a = Task(project_id=project.id, task_code="A", title="Fixture A")
+    b = Task(project_id=project.id, task_code="B", title="Fixture B")
+    unrelated = Task(project_id=other.id, task_code="C", title="Fixture C")
+    db.add_all([a, b, unrelated])
+    db.commit()
+    direct, tokens, _ = connect(client, project.id, client_id=PLUGIN_CLIENT_ID)
+    headers = api_headers(direct, tokens["access_token"])
+    a_id, b_id, foreign_id = a.id, b.id, unrelated.id
+
+    def call(name, **kwargs):
+        return operate(direct, headers, name, project.id, **kwargs)
+
+    rejected = call(
+        "update_task",
+        task_id=a_id,
+        expected_task_code="B",
+        data={"version": 1, "title": "Unexpected update"},
+    )
+    assert rejected.status_code == 409
+    unchanged = call("get_task", key=False, task_id=a_id).json()
+    assert unchanged["title"] == "Fixture A" and unchanged["version"] == 1
+
+    changed = call(
+        "update_task",
+        task_id=a_id,
+        expected_task_code="A",
+        data={
+            "version": 1,
+            "start_date": "2028-02-29",
+            "due_date": "2028-03-01",
+            "estimated_minutes": 61,
+        },
+    )
+    assert changed.status_code == 200, changed.text
+    current = call("get_task", key=False, task_id=a_id).json()
+    assert (
+        current["start_date"],
+        current["due_date"],
+        current["estimated_minutes"],
+    ) == ("2028-02-29", "2028-03-01", 61)
+    cleared = call(
+        "update_task",
+        task_id=a_id,
+        data={
+            "version": current["version"],
+            "due_date": None,
+        },
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["due_date"] is None
+    assert cleared.json()["start_date"] == "2028-02-29"
+    assert cleared.json()["estimated_minutes"] == 61
+
+    def dependency(predecessor, successor):
+        return call(
+            "create_task_dependency",
+            data={
+                "predecessor_task_id": predecessor,
+                "successor_task_id": successor,
+            },
+        )
+
+    assert dependency(a_id, b_id).status_code == 200
+    assert dependency(b_id, a_id).status_code == 400
+    assert dependency(a_id, foreign_id).status_code == 404
+    assert (
+        len(call("list_task_dependencies", key=False, task_id=a_id).json()["items"])
+        == 1
+    )
 
 
 def test_patch_idempotency_distinguishes_omitted_and_null(client, context):
@@ -1122,7 +1315,14 @@ def test_execution_only_role_cannot_connect_even_with_mcp_permission(
 
 @pytest.mark.parametrize(
     "change",
-    ["disabled", "password", "tenant_removed", "tenant_disabled", "project_removed"],
+    [
+        "disabled",
+        "deleted",
+        "password",
+        "tenant_removed",
+        "tenant_disabled",
+        "project_removed",
+    ],
 )
 def test_identity_and_membership_changes_take_effect_next_call(
     client, db, context, change
@@ -1137,6 +1337,8 @@ def test_identity_and_membership_changes_take_effect_next_call(
     headers = api_headers(direct, tokens["access_token"])
     if change == "disabled":
         user.is_active = False
+    elif change == "deleted":
+        user.deleted_at = datetime.now(UTC)
     elif change == "password":
         user.hashed_password = "changed-password-hash"
     elif change == "tenant_removed":
@@ -1155,7 +1357,7 @@ def test_identity_and_membership_changes_take_effect_next_call(
         direct.get("/integrations/mcp/catalog", headers=headers).status_code
         == expected_status
     )
-    if change in {"tenant_removed", "tenant_disabled"}:
+    if change in {"deleted", "tenant_removed", "tenant_disabled"}:
         response = direct.post(
             "/oauth/token",
             data={
@@ -1219,14 +1421,12 @@ def test_operation_lock_survives_inner_rollback(test_database):
     """内部Repositoryのリトライがsavepointを戻しても再送ロックを失わない。"""
     from sqlalchemy import text
 
-    from app.db.mcp import get_mcp_db
+    from app.db.mcp import mcp_session
     from app.db.session import engine
     from app.repositories.mcp import McpRepository
 
     connection_id, key = uuid4(), uuid4().hex
-    generator = get_mcp_db()
-    session = next(generator)
-    try:
+    with mcp_session() as session:
         McpRepository().lock_operation(session, connection_id, key)
         session.execute(text("SELECT 1"))
         session.rollback()
@@ -1239,8 +1439,19 @@ def test_operation_lock_survives_inner_rollback(test_database):
                 )
                 is False
             )
-    finally:
-        generator.close()
+
+
+def test_invalid_api_credential_does_not_use_database(context, client, monkeypatch):
+    """署名が正しくない資格情報では、DB接続を割り当てない。"""
+    monkeypatch.setattr(
+        "app.services.mcp_auth.mcp_session", lambda: pytest.fail("DBへ接続した")
+    )
+    direct = TestClient(client.app)
+    response = direct.get(
+        "/integrations/mcp/catalog", headers={"Authorization": "Bearer invalid.jwt.x"}
+    )
+    assert response.status_code == 401
+    assert response.json()["error"] == "invalid_token"
 
 
 def test_cross_tenant_consent_and_targets_are_rejected(
@@ -1349,3 +1560,57 @@ def test_demo_account_cannot_authorize_mcp(client, context, demo_settings, monke
     )
     assert client.get("/integrations/mcp/connections").status_code == 403
     assert client.get("/integrations/mcp/availability").status_code == 403
+
+
+def test_abandoned_authorization_requests_are_removed(client, db, context):
+    """同意されずに期限を過ぎた要求だけを、次の開始時に片付ける。"""
+    begin(client)
+    begin(client)
+    old, recent = db.scalars(
+        select(McpAuthorizationRequest).order_by(McpAuthorizationRequest.expires_at)
+    ).all()
+    kept, removed = recent.id, old.id
+    old.expires_at = datetime.now(UTC) - timedelta(hours=2)
+    db.commit()
+    begin(client)
+    db.expire_all()
+    remaining = set(db.scalars(select(McpAuthorizationRequest.id)))
+    assert kept in remaining and removed not in remaining
+    assert len(remaining) == 2
+
+
+def test_removed_member_connection_stays_revoked_after_rejoining(
+    client, db, context, create_test_user
+):
+    """組織から外した時点で接続を失効し、再加入しても以前の接続を戻さない。"""
+    from app.models.rbac import Role
+    from app.models.tenant import TenantMember
+
+    user, project, _ = context
+    direct, tokens, _ = connect(client, project.id)
+    headers = api_headers(direct, tokens["access_token"])
+    owner = create_test_user(email="tenant-owner@example.com")
+    members = {
+        row.user_id: row
+        for row in db.scalars(
+            select(TenantMember).where(TenantMember.tenant_id == project.tenant_id)
+        )
+    }
+    members[owner.id].role_id = db.scalar(
+        select(Role.id).where(Role.key == "tenant_owner", Role.scope == "tenant")
+    )
+    db.commit()
+    authorize_as(client, owner)
+    response = client.delete(
+        f"/tenants/current/members/{user.id}",
+        params={"version": members[user.id].version},
+    )
+    assert response.status_code == 204, response.text
+    db.expire_all()
+    members[user.id].status = "active"
+    db.commit()
+    assert direct.get("/integrations/mcp/catalog", headers=headers).status_code == 401
+    connection = db.scalar(
+        select(McpConnection).where(McpConnection.user_id == user.id)
+    )
+    assert connection.revoked_at is not None

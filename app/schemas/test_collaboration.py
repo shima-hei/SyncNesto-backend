@@ -120,18 +120,39 @@ class TestDesignCommentChangeRead(BaseModel):
     created_at: datetime
 
 
+class TestDesignCommentActivityRead(BaseModel):
+    """設計コメントの投稿後の操作。長文と削除済み本文は一覧に含めない。"""
+
+    id: int
+    comment_id: int
+    current_comment_version: int
+    actor_name: str | None
+    action: str
+    created_at: datetime
+    previous_body: str | None
+    next_body: str | None
+    previous_resolved: bool | None
+    next_resolved: bool | None
+
+
 class TestExecutionRead(BaseModel):
     """一回のテスト実行履歴。"""
 
     id: UUID
     case_id: UUID
     run_number: int
+    design_version_at_execution: int | None = Field(
+        default=None,
+        ge=1,
+        description="実行結果の保存時に取得した設計書の版。未記録はnull。",
+    )
     status: str
     actual_result: str
     notes: str
     source: dict
     executed_by: int | None
     executed_by_name: str | None
+    executed_by_avatar_url: str | None = None
     executed_at: datetime
     evidence_count: int
 
