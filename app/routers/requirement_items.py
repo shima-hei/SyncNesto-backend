@@ -23,6 +23,7 @@ from app.schemas.requirement import (
     RequirementSummaryRead,
     RequirementUpdate,
 )
+from app.services.authorization import AuthorizationService
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["requirements"])
 
@@ -54,6 +55,12 @@ def create_requirement(
         project_id=project_id,
         requirement_in=requirement_in,
         actor_id=current_user.id,
+        can_approve=AuthorizationService().has_project_permission(
+            db,
+            user=current_user,
+            project_id=project_id,
+            permission_code="requirement:approve",
+        ),
     )
     return build_requirement_response(
         requirement,
@@ -256,6 +263,12 @@ def update_requirement(
         requirement_id=requirement_id,
         requirement_in=requirement_in,
         actor_id=current_user.id,
+        can_approve=AuthorizationService().has_project_permission(
+            db,
+            user=current_user,
+            project_id=project_id,
+            permission_code="requirement:approve",
+        ),
     )
     return build_requirement_response(
         requirement,

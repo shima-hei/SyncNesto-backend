@@ -19,7 +19,11 @@ from app.core.exceptions import (
     InvalidCredentialsError,
     NotFoundError,
 )
-from app.core.security import get_password_hash, verify_password
+from app.core.security import (
+    get_password_hash,
+    get_placeholder_password_hash,
+    verify_password,
+)
 from app.models.rbac import Role
 from app.models.user import User, UserType
 from app.repositories.account_action import AccountActionRepository
@@ -32,6 +36,7 @@ from app.services.conflict import build_conflict_current, raise_if_version_confl
 from app.services.file_upload import FileUploadService
 from app.services.login_attempt import LoginAttemptService
 from app.services.onboarding import check_initial_password_expiry, mark_initial_password
+from app.services.review_account import ReviewAccountService
 from app.services.session import (
     SESSION_REVOKE_REASON_CREDENTIALS_CHANGED,
     SESSION_REVOKE_REASON_PERMISSION_CHANGED,
@@ -322,22 +327,15 @@ class UserService:
         )
 
         if user_in.email is not None and user_in.email != user.email:
+            ReviewAccountService().reject_identity_change(db, user)
             existing_user = self.repository.get_by_email(db, user_in.email)
             if existing_user is not None:
                 raise EmailAlreadyRegisteredError()
 
-        hashed_password = None
-        if user_in.password is not None:
-            hashed_password = get_password_hash(user_in.password)
-            if user.password_change_required:
-                mark_initial_password(user)
-
         roles_changed = "system_role_keys" in user_in.model_fields_set
         credentials_changed = (
-            hashed_password is not None
-            or (user_in.email is not None and user_in.email != user.email)
-            or (user_in.is_active is not None and user_in.is_active != user.is_active)
-        )
+            user_in.email is not None and user_in.email != user.email
+        ) or (user_in.is_active is not None and user_in.is_active != user.is_active)
         if roles_changed:
             roles = self._resolve_system_roles(db, user_in.system_role_keys or [])
         else:
@@ -355,7 +353,6 @@ class UserService:
             db,
             user=user,
             user_in=user_in,
-            hashed_password=hashed_password,
             actor_id=actor_id,
         )
         if roles_changed:
@@ -478,7 +475,7 @@ class UserService:
         Returns:
             更新されたユーザー。
         """
-        storage_service = storage_service.for_demo(db)
+        storage_service = storage_service.for_session(db)
         avatar_key = storage_service.upload_user_avatar(
             user_id=current_user.id,
             content=content,
@@ -505,7 +502,7 @@ class UserService:
         """本人のアイコン用に容量・形式を確認して送信方式を返す。"""
         self._validate_avatar_upload_metadata(data)
         if db is not None:
-            storage_service = storage_service.for_demo(db)
+            storage_service = storage_service.for_session(db)
         return FileUploadService(storage_service).plan(
             data, user_id=current_user.id, scope="avatar"
         )
@@ -526,7 +523,7 @@ class UserService:
         storage_service: StorageService,
     ) -> User:
         """直接送信された本人のアイコンを検証して既存処理で更新する。"""
-        storage_service = storage_service.for_demo(db)
+        storage_service = storage_service.for_session(db)
         uploads = FileUploadService(storage_service)
         _, data, key = uploads.verify(token, user_id=current_user.id, scope="avatar")
         self._validate_avatar_upload_metadata(data)
@@ -640,7 +637,12 @@ class UserService:
             logger.warning("Locked login attempt: email=%s", normalized_email)
             raise InvalidCredentialsError()
 
+        # 失敗の理由によらず同じ重さの照合を行い、応答時間に差を付けない。
+        placeholder_hash = get_placeholder_password_hash()
         user = self.repository.get_by_email(db, email, lock=True)
+        password_matches = verify_password(
+            password, user.hashed_password if user else placeholder_hash
+        )
         if user is None:
             db.rollback()
             self.login_attempt_service.record_failure(db, normalized_email)
@@ -668,7 +670,7 @@ class UserService:
             )
             raise InvalidCredentialsError()
 
-        if not verify_password(password, user.hashed_password):
+        if not password_matches:
             db.rollback()
             self.login_attempt_service.record_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(

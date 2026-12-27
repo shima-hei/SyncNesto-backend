@@ -143,7 +143,7 @@ def specification_revisions(
     project_id: int, specification_id: int, db: Db, user: Reader
 ):
     """最新100版の履歴を取得する。"""
-    row = service.get(db, project_id, specification_id)
+    row = service.get(db, project_id, specification_id, include_content=False)
     return service.repository.revisions(db, row.id)
 
 

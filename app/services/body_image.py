@@ -30,6 +30,7 @@ BodyImageKind = Literal[
 MAX_PROJECT_IMAGES = 512
 MAX_BODY_IMAGES = 32
 MAX_IMAGE_PIXELS = 20_000_000
+MAX_JPEG_SCANS = 100
 MAX_MOCKUP_IMAGES = 8
 MAX_MOCKUP_IMAGE_BYTES = 65_000
 MEDIA_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
@@ -59,6 +60,9 @@ class BodyImageService(CommentImageService):
     ) -> str:
         """ファイル実体と展開後の大きさを確認する。"""
         name = super().validate_content(storage, filename, content_type, content)
+        if content.count(b"\xff\xda") > MAX_JPEG_SCANS:
+            # 段階表示の回数が極端なJPEGは、小さくても展開に時間がかかる。
+            raise BadRequestError("画像の形式・解像度を確認してください。")
         try:
             with Image.open(BytesIO(content)) as image:
                 if (
@@ -70,7 +74,10 @@ class BodyImageService(CommentImageService):
                 image.verify()
             with Image.open(BytesIO(content)) as image:
                 image.load()
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        except BadRequestError:
+            raise
+        except Exception:
+            # Pillowは壊れた画像でIndexErrorなども出す。
             raise BadRequestError("画像を読み込めませんでした。") from None
         return name
 

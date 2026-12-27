@@ -45,6 +45,9 @@ ACCOUNT_ACTION_INVALID = (
     "リンクが無効、期限切れ、または既に使用されています。再度申請してください"
 )
 ACCOUNT_ACTION_SAME_EMAIL = "現在と異なるメールアドレスを入力してください"
+PASSWORD_CHECK_LOCKED = (
+    "パスワードの確認に続けて失敗したため、しばらく待ってから再度お試しください"
+)
 ACCOUNT_ACTION_RATE_LIMITED = "申請が多すぎます。1分ほど待って再度お試しください"
 
 INVALID_SYSTEM_ROLE_KEY = "Invalid system role key: {role_key}"
@@ -65,6 +68,7 @@ PROJECT_CODE_ALREADY_EXISTS = "Project code already exists"
 PROJECT_NOT_FOUND = "Project not found"
 PROJECT_MEMBER_ALREADY_EXISTS = "Project member already exists"
 PROJECT_MEMBER_NOT_FOUND = "Project member not found"
+PROJECT_USER_INVALID = "Selected user must be an active project member"
 PROJECT_ROLE_NOT_FOUND = "Project role not found"
 LAST_PROJECT_ADMIN_REQUIRED = "At least one project admin is required"
 
@@ -79,6 +83,9 @@ LAST_TENANT_OWNER_REQUIRED = "最後の有効な組織所有者は変更・停�
 
 REQUIREMENT_DOCUMENT_CODE_ALREADY_EXISTS = "Requirement document code already exists"
 REQUIREMENT_DOCUMENT_NOT_FOUND = "Requirement document not found"
+REQUIREMENT_ITEM_APPROVAL_FORBIDDEN = (
+    "承認済みへの変更と承認者・承認日時の設定には、要件を承認する権限が必要です。"
+)
 REQUIREMENT_APPROVAL_NOT_FOUND = "Requirement approval not found"
 REQUIREMENT_APPROVAL_ALREADY_DECIDED = "Requirement approval already decided"
 REQUIREMENT_SECTION_NOT_FOUND = "Requirement section not found"
@@ -88,6 +95,9 @@ REQUIREMENT_OPEN_ISSUE_CODE_ALREADY_EXISTS = (
     "Requirement open issue code already exists"
 )
 REQUIREMENT_OPEN_ISSUE_NOT_FOUND = "Requirement open issue not found"
+REQUIREMENT_OPEN_ISSUE_MIGRATED = (
+    "この未決事項はQ&Aへ移行済みのため変更できません。移行先のQ&Aを編集してください"
+)
 REQUIREMENT_COMMENT_TARGET_NOT_FOUND = "Requirement comment target not found"
 REQUIREMENT_TARGET_COMMENT_NOT_FOUND = "Requirement target comment not found"
 UNSUPPORTED_REQUIREMENT_EXPORT_FORMAT = "Unsupported requirement export format"
@@ -96,9 +106,68 @@ REQUIREMENT_PDF_UNSUPPORTED_CONTENT = (
 )
 REQUIREMENT_DETAIL_NOT_FOUND = "Requirement detail not found"
 REQUIREMENT_LINK_NOT_FOUND = "Requirement link not found"
+REQUIREMENT_LINK_URL_INVALID = (
+    "成果物リンクは http:// または https:// で始まるURLを入力してください。"
+)
 REQUIREMENT_RELATION_NOT_FOUND = "Requirement relation not found"
 REQUIREMENT_COMMENT_NOT_FOUND = "Requirement comment not found"
 REQUIREMENT_REVIEW_NOT_FOUND = "Requirement review not found"
+
+QA_ITEM_NOT_FOUND = "Q&Aが見つかりません"
+QA_CODE_ALREADY_EXISTS = "Q&A IDが重複しました。もう一度登録してください"
+QA_CATEGORY_NOT_FOUND = "分類が見つかりません"
+QA_CATEGORY_NAME_EXISTS = "同じ名称の分類があります"
+QA_COMMENT_NOT_FOUND = "コメントが見つかりません"
+QA_LINK_NOT_FOUND = "関連が見つかりません"
+QA_LINK_EXISTS = "この項目はすでに関連付けられています"
+QA_LINK_TARGET_INVALID = "関連付ける項目が見つからないか、閲覧できません"
+QA_TRANSITION_INVALID = "現在の状態ではこの操作はできません"
+QA_ACTION_FORBIDDEN = "この操作は質問者・回答者または管理者だけが行えます"
+QA_PROXY_REASON_REQUIRED = "代理で解決する場合は理由を入力してください"
+QA_ANSWERER_INVALID = "回答者には案件のメンバーを指定してください"
+QA_EXPORT_TOO_MANY = "出力できるのは10,000件までです。条件を絞り込んでください"
+QA_IMPORT_GUEST_FORBIDDEN = "ゲストはCSVを取り込めません"
+QA_IMPORT_INVALID = "CSVを読み取れませんでした。形式を確認してください"
+QA_IMPORT_EMPTY = "取り込む行がありません"
+QA_IMPORT_TITLE_COLUMN_REQUIRED = "1行目に「件名」の列が必要です"
+QA_IMPORT_TOO_MANY = "一度に取り込めるのは1,000行までです"
+QA_IMPORT_ABORTED = (
+    "誤りのある行があるため、取り込みを中止しました。何も登録していません"
+)
+QA_IMPORT_NOTHING = "登録できる行がありません"
+QA_IMPORT_EXISTING_ROW = "IDのある行は登録済みの質問です。新規の質問だけ取り込めます"
+QA_IMPORT_TITLE_REQUIRED = "件名を入力してください"
+QA_IMPORT_TITLE_TOO_LONG = "件名は255文字以内にしてください"
+QA_IMPORT_QUESTION_TOO_LONG = "質問内容は20,000文字以内にしてください"
+QA_IMPORT_VISIBILITY_INVALID = "公開範囲は「社内限定」か「顧客公開」で入力してください"
+QA_IMPORT_DUE_DATE_INVALID = "回答希望日はYYYY-MM-DDの形式で入力してください"
+QA_IMPORT_CATEGORY_NOT_FOUND = "分類「{name}」が見つかりません"
+QA_IMPORT_ANSWERER_NOT_FOUND = "回答者「{name}」が案件のメンバーに見つかりません"
+QA_IMPORT_ANSWERER_AMBIGUOUS = (
+    "回答者「{name}」に同じ名前の人が複数います。メールアドレスで指定してください"
+)
+QA_IMPORT_ANSWERER_GUEST = "社内限定の質問の回答者に、ゲストは指定できません"
+QA_VISIBILITY_FORBIDDEN = "公開範囲は管理者だけが設定できます"
+QA_COMMENT_AUDIENCE_INVALID = "顧客向けコメントは顧客公開の質問にだけ投稿できます"
+QA_COMMENT_REPLY_AUDIENCE = "返信の公開先は、返信先のコメントと同じにしてください"
+QA_GUEST_QUESTION_LIMIT = (
+    "登録できる質問の上限に達しました。解決した質問が増えると、また登録できます"
+)
+QA_GUEST_COMMENT_LIMIT = "この質問に投稿できるコメントの上限に達しました"
+QA_MENTION_GUEST_FORBIDDEN = "社内向けの内容でゲストをメンションすることはできません"
+QA_REQUIREMENT_FORBIDDEN = (
+    "要件定義書との紐付けは要件を編集できる社内メンバーだけが設定できます"
+)
+QA_REQUIREMENT_DOCUMENT_NOT_FOUND = "要件定義書が見つかりません"
+QA_REQUIREMENT_DOCUMENT_REQUIRED = "要件へ反映するには要件定義書を紐付けてください"
+QA_BLOCKS_APPROVAL_REQUIRES_DOCUMENT = (
+    "承認前に解決が必要にするには要件定義書を選んでください"
+)
+TODO_NOT_FOUND = "ToDoが見つかりません"
+TODO_TITLE_REQUIRED = "ToDo内容を入力してください"
+TODO_ASSIGNEE_INVALID = "担当者には案件の社内メンバーを指定してください"
+TODO_ALREADY_PROMOTED = "このToDoはタスク化済みです"
+TODO_LINK_TARGET_INVALID = "関連付ける項目が見つからないか、閲覧できません"
 
 TASK_CODE_ALREADY_EXISTS = "Task code already exists"
 TASK_NOT_FOUND = "Task not found"
@@ -113,6 +182,7 @@ TASK_PHASE_NAME_EXISTS = (
     "同じ名称の工程があります。アーカイブ済みの工程も確認してください"
 )
 TASK_COMMENT_NOT_FOUND = "Task comment not found"
+TASK_TAGS_REQUIRED = "タグを空にする場合は空の配列を指定してください。"
 TASK_PARENT_NOT_FOUND = "Parent task not found"
 TASK_PARENT_FILTER_CONFLICT = "parent_task_id and root_only cannot be used together"
 TASK_PARENT_SELF_REFERENCE = "Task cannot be its own parent"
@@ -124,6 +194,7 @@ TASK_DEPENDENCY_CYCLE = "Task dependency creates a cycle"
 TASK_DONE_PROGRESS_INVALID = "Done task progress must be 100"
 TASK_PLANNING_DATES_INVALID = "Task start date must not be after due date"
 TASK_PLANNING_ASSIGNEE_INVALID = "Task assignee must be an active project member"
+TASK_REPORTER_INVALID = "Task reporter must be an active project member"
 MILESTONE_NOT_FOUND = "Milestone not found"
 BOARD_NOT_FOUND = "Board not found"
 BOARD_COLUMN_NOT_FOUND = "Board column not found"
@@ -131,6 +202,7 @@ TEST_DESIGN_LINK_IMMUTABLE = (
     "既存の紐付け先は変更できません。新しい紐付けを作成してください"
 )
 TEST_DESIGN_INVALID_ID = "設計内のIDまたは関連が競合しています"
+TEST_DESIGN_SELECTION_LIMIT = "期待値の選択は設計書全体で10,000件までです"
 TEST_DESIGN_SOURCE_INACTIVE = "生成元が削除または無効化されているため更新できません"
 
 COMMENT_MENTION_INVALID = "メンションの位置または表示名が本文と一致しません。"
@@ -255,6 +327,9 @@ REQUIREMENT_FORMAL_APPROVAL_INVALID_EXCEPTION = (
 )
 
 REQUIREMENT_REVIEW_CLOSED = "このレビューの回答は締め切られています。"
+REQUIREMENT_REVIEW_THREAD_LIMIT = (
+    "未解決の指摘が100件に達しています。解決してから追加してください。"
+)
 REQUIREMENT_REVIEW_BLOCKED = "修正依頼中の要件は確認済みにできません。"
 REQUIREMENT_REVIEW_INCOMPLETE = "未確認の要件があります。確認してから提出してください。"
 REQUIREMENT_REVIEW_INVALID_ANCHOR = "指定の位置と固定版の本文が一致しません。"

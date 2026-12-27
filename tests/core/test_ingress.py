@@ -1,8 +1,11 @@
 """公開APIがDB処理前に不正アクセスを拒否することを確認する。"""
 
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
@@ -10,6 +13,7 @@ from sqlalchemy.exc import OperationalError
 from app.core.config import settings
 from app.core.ingress import IngressMiddleware
 from app.core.middleware import register_middleware
+from app.core.security import create_access_token
 from app.main import create_app
 
 
@@ -116,6 +120,31 @@ def test_shared_budget_is_required(
     assert "database unavailable" not in response.text
 
 
+@pytest.mark.no_db
+def test_member_requests_have_separate_shared_budget(
+    ingress_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """署名を確認できたログイン済みの要求だけを、匿名の要求と別に数える。"""
+    groups = []
+    monkeypatch.setattr(
+        "app.core.ingress.consume_request_budget",
+        lambda *args: groups.append(args[3]) or 0,
+    )
+    headers = {"X-Syncnesto-BFF-Key": "s" * 48}
+    token = create_access_token(
+        subject="member@example.com",
+        session_id=uuid4(),
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    for cookie in ("", f"{settings.auth_cookie_name}=forged"):
+        ingress_client.get("/unknown", headers={**headers, "Cookie": cookie})
+    ingress_client.get(
+        "/unknown",
+        headers={**headers, "Cookie": f"{settings.auth_cookie_name}={token}"},
+    )
+    assert groups == ["anonymous", "anonymous", "member"]
+
+
 def production_settings(app_env: str = "production", *, demo_mode: bool = False):
     """公開環境で必須になる設定を揃えたコピーを作る。"""
     return replace(
@@ -142,6 +171,11 @@ def production_settings(app_env: str = "production", *, demo_mode: bool = False)
         allowed_hosts=["api.example.com"],
         database_url="postgresql://app:password@db.example.com/app?sslmode=verify-full",
         sql_echo=False,
+        local_email_capture_recipients="",
+        mfa_required=True,
+        mfa_encryption_keys=Fernet.generate_key().decode(),
+        webauthn_rp_id="app.example.com",
+        webauthn_origin="https://app.example.com",
     )
 
 
@@ -160,6 +194,7 @@ def production_settings(app_env: str = "production", *, demo_mode: bool = False)
             "database_url": "postgresql://app:password@db.example.com/app?sslmode=require"
         },
         {"sql_echo": True},
+        {"mfa_required": False},
     ],
 )
 @pytest.mark.parametrize("demo_mode", [False, True], ids=["normal", "demo"])
@@ -253,7 +288,7 @@ def test_public_email_rejects_local_origin_and_smtp(app_env: str) -> None:
         smtp_password="",
         smtp_starttls=False,
     )
-    with pytest.raises(RuntimeError, match="trusted HTTPS"):
+    with pytest.raises(RuntimeError, match="HTTPS"):
         replace(
             secure, frontend_public_url="http://localhost:3000"
         ).validate_production()

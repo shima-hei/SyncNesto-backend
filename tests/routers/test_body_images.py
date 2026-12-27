@@ -12,6 +12,7 @@ from app.services.body_image import BodyImageService
 from app.services.storage import StorageService
 from tests.fakes.storage import MemoryS3Client
 from tests.helpers.auth import authorize_as
+from tests.helpers.images import png_without_image_data
 from tests.routers.test_artifact_publications import create, publication_base
 from tests.routers.test_artifact_releases import context as context  # noqa: F401
 from tests.routers.test_publication_access import access_fixture as access_fixture  # noqa: F401
@@ -136,6 +137,15 @@ def test_shared_image_requires_the_published_node_and_current_grant(
     assert response.status_code == 200, response.text
     authorize_as(client, ctx["guests"][0][0])
     assert client.get(f"{path}/{image_id}").status_code == 404
+
+
+def test_png_without_image_data_is_rejected(client, access_fixture, body_storage):
+    """画像データのないPNGは、内部エラーにせず入力の誤りとして拒否する。"""
+    response = client.post(
+        f"/projects/{access_fixture['project'].id}/body-images/specification/upload",
+        files={"file": ("broken.png", png_without_image_data(), "image/png")},
+    )
+    assert response.status_code == 400, response.text
 
 
 def test_mockup_upload_uses_private_storage_and_keeps_fixed_image(

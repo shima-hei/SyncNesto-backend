@@ -5,8 +5,9 @@
 """
 
 from datetime import datetime
+from typing import Any
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
 
 from app.models.user import UserType
 from app.schemas.demo import DemoStatus
@@ -41,12 +42,19 @@ class UserUpdate(BaseModel):
     version: int
     email: EmailStr | None = None
     name: str | None = None
-    password: str | None = None
     department: str | None = None
     position: str | None = None
     user_type: UserType | None = None
     is_active: bool | None = None
     system_role_keys: list[str] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def reject_password(cls, data: Any) -> Any:
+        """パスワードの指定を黙って無視せず拒否する。変更なしのnullは許す。"""
+        if isinstance(data, dict) and data.get("password") is not None:
+            raise ValueError("パスワードは本人宛ての再設定メールから変更してください")
+        return data
 
 
 class UserProfileUpdate(BaseModel):

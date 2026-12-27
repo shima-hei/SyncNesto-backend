@@ -31,7 +31,7 @@ class RequirementTaskRelationRepository:
             created_by=actor_id,
         )
         db.add(relation)
-        db.commit()
+        db.flush()
         db.refresh(relation)
         return relation
 
@@ -145,7 +145,8 @@ class RequirementTaskRelationRepository:
     def delete(self, db: Session, relation: RequirementTaskRelation) -> None:
         """要件タスク関連を削除する。"""
         db.delete(relation)
-        db.commit()
+        db.flush()
+
 
 class TaskRequirementLookupRepository:
     """タスク機能から要件と要件定義書を参照するRepository。"""

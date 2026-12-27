@@ -14,8 +14,12 @@ from starlette.responses import JSONResponse, Response
 from app.core.api_version import unversioned_api_path
 from app.core.config import settings
 from app.core.mcp import is_direct_mcp_request
-from app.db.session import request_is_demo
-from app.services.request_limit import consume_request_budget
+from app.db.session import verified_request_realm
+from app.services.request_limit import (
+    RequestGroup,
+    client_network,
+    consume_request_budget,
+)
 
 BFF_KEY_HEADER = "X-Syncnesto-BFF-Key"
 CLIENT_IP_HEADER = "X-Syncnesto-Client-IP"
@@ -83,7 +87,7 @@ class IngressMiddleware(BaseHTTPMiddleware):
             "/oauth/authorize",
             "/oauth/token",
         }
-        key = (client_ip, login)
+        key = (client_network(client_ip), login)
         now = monotonic()
         start, count = self.buckets.get(key, (now, 0))
         if now - start >= self.window_seconds:
@@ -99,15 +103,19 @@ class IngressMiddleware(BaseHTTPMiddleware):
         if count >= (10 if login else 240):
             return self.limited_response(ceil(self.window_seconds - (now - start)))
         self.buckets[key] = (start, count + 1)
+        direct = is_direct_mcp_request(request.url.path, request.method)
+        realm = None if direct else verified_request_realm(request)
+        group: RequestGroup = (
+            "direct" if direct else "anonymous" if realm is None else "member"
+        )
         demo_entry = settings.demo_mode and api_path in {"/demo/start", "/demo/csrf"}
         try:
             retry_after = await run_in_threadpool(
                 consume_request_budget,
                 client_ip,
                 login,
-                not login
-                and not is_direct_mcp_request(request.url.path, request.method)
-                and (request_is_demo(request) or demo_entry),
+                not login and not direct and (realm == "demo" or demo_entry),
+                group,
             )
         except SQLAlchemyError:
             return JSONResponse(

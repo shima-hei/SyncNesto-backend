@@ -284,10 +284,13 @@ class ProjectService:
             プロジェクトロールとsystem_admin判定。
 
         Raises:
-            ForbiddenError: system_adminでもプロジェクトメンバーでもない場合。
-            NotFoundError: プロジェクトが存在しない場合。
+            ForbiddenError: プロジェクトが存在しない場合、またはメンバーではない場合。
         """
-        self.get_project(db, project_id)
+        # 番号を順に試して、参加していない案件の有無を調べられないようにする。
+        try:
+            self.get_project(db, project_id)
+        except NotFoundError:
+            raise ForbiddenError() from None
         is_system_admin = False
         role = ProjectMemberRepository().get_role_by_project_user(
             db,

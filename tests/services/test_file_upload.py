@@ -19,6 +19,9 @@ pytestmark = pytest.mark.no_db
 def uploads(monkeypatch):
     """署名付き送信を利用する。"""
     monkeypatch.setattr(settings, "file_upload_mode", "presigned")
+    monkeypatch.setattr(
+        "app.services.file_upload.consume_daily_budget", lambda *_, **__: None
+    )
     return FileUploadService(StorageService(MemoryS3Client()))
 
 

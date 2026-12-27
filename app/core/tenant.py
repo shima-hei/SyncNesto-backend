@@ -10,7 +10,7 @@ from app.db.session import get_db
 from app.models.project import Project
 from app.models.rbac import Role
 from app.models.tenant import Tenant, TenantMember
-from app.models.user import User
+from app.models.user import User, UserType
 from app.services.authorization import AuthorizationService
 from app.services.review_account import ReviewAccountService
 
@@ -50,6 +50,8 @@ def get_current_tenant(
         tenant_user_id=user.id,
         tenant_role=role.key,
         tenant_member_id=membership.id,
+        # 移行済みの未決事項など、ゲスト種別に見せない行をRepositoryで除くために使う。
+        viewer_is_guest=user.user_type == UserType.GUEST,
     )
     return tenant
 

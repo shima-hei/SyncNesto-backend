@@ -199,6 +199,8 @@ def make_service(monkeypatch, service_class=RequirementExportService):
         (service.change_log_repository, changes),
     ]:
         monkeypatch.setattr(repo, "list_by_document", lambda *_, values=rows: values)
+    # 紐付いたQ&A（OI-002）はDBなしの出力検証では空にする。
+    monkeypatch.setattr(service.qa_repository, "document_items", lambda *_, **__: [])
     record = Mock()
     monkeypatch.setattr(service.change_log_service, "record", record)
     return service, document, requirements, record

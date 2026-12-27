@@ -26,6 +26,12 @@ def use_fake_storage_service(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.routers import users
 
     monkeypatch.setattr(users, "storage_service", FakeStorageService())
+    # 手元の配信設定が有効でも、メール変更のテストから実際の通知を送らない。
+    monkeypatch.setattr(
+        users.account_action_service,
+        "notify_email_changed_by_operator",
+        lambda _old_email: None,
+    )
 
 
 def test_create_user_returns_created_user(
@@ -876,7 +882,6 @@ def _pending_password_reset(
 @pytest.mark.parametrize(
     "change",
     [
-        {"password": "Operator-recovery-2026!"},
         {"email": "operator-updated@example.com"},
         {"is_active": False},
     ],
@@ -920,6 +925,39 @@ def test_operator_credentials_update_revokes_sessions_and_pending_links(
     assert invalid.json()["code"] == "ACCOUNT_ACTION_INVALID"
 
 
+def test_operator_cannot_set_password_directly(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    db: Session,
+) -> None:
+    """運営者によるパスワード指定は、他の項目も含めて反映せず拒否する。"""
+    admin = create_test_user(email="operator@example.com", system_role="system_admin")
+    target = create_test_user(email="direct-target@example.com")
+    old_hash, old_name, version = target.hashed_password, target.name, target.version
+    _, session_id = create_session_token(target)
+    authorize_as(client, admin)
+    path = f"/users/{target.id}"
+
+    response = client.patch(
+        path,
+        json={"version": version, "name": "Changed", "password": "Operator-set-2026!"},
+    )
+
+    assert response.status_code == 422
+    db.expire_all()
+    assert (target.hashed_password, target.name) == (old_hash, old_name)
+    session = UserSessionRepository().get_by_id(db, session_id)
+    assert session is not None
+    assert session.revoked_at is None
+    # 更新前の画面が送る「変更なし」のnullでは、通常の編集を止めない。
+    response = client.patch(
+        path, json={"version": version, "name": "Changed", "password": None}
+    )
+    assert response.status_code == 200
+    db.expire_all()
+    assert (target.hashed_password, target.name) == (old_hash, "Changed")
+
+
 @pytest.mark.parametrize("failure_stage", ["sessions", "links"])
 def test_operator_credentials_update_failure_rolls_back_entire_change(
     client: TestClient,
@@ -933,7 +971,7 @@ def test_operator_credentials_update_failure_rolls_back_entire_change(
 
     admin = create_test_user(email="operator@example.com", system_role="system_admin")
     target = create_test_user(email="rollback-target@example.com")
-    old_hash, version = target.hashed_password, target.version
+    old_email, version = target.email, target.version
     action, token = _pending_password_reset(db, target, monkeypatch)
     _, session_id = create_session_token(target)
     authorize_as(client, admin)
@@ -963,11 +1001,11 @@ def test_operator_credentials_update_failure_rolls_back_entire_change(
     with pytest.raises(RuntimeError, match="test revocation failure"):
         client.patch(
             f"/users/{target.id}",
-            json={"version": version, "password": "Operator-recovery-2026!"},
+            json={"version": version, "email": "rollback-updated@example.com"},
         )
 
     db.expire_all()
-    assert target.hashed_password == old_hash
+    assert target.email == old_email
     assert target.version == version
     assert action.revoked_at is None
     session = UserSessionRepository().get_by_id(db, session_id)

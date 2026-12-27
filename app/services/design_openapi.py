@@ -10,6 +10,7 @@ from app.schemas.specification import ApiSpecification
 
 METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 PATH_KEY = re.compile(r"^/[^?#\s]*$")
+MAX_REFERENCE_DEPTH = 10
 TEMPLATE = re.compile(r"\{([^{}]+)\}")
 
 
@@ -46,6 +47,8 @@ def _parameters(parameters: object, document: dict | None):
             if pointer in seen:
                 raise BadRequestError("パラメータの参照が循環しています")
             seen.add(pointer)
+            if len(seen) > MAX_REFERENCE_DEPTH:
+                raise BadRequestError("パラメータの参照が深すぎます")
         if not isinstance(parameter, dict):
             raise BadRequestError("OpenAPIパラメータはオブジェクトにしてください")
         if "$ref" in parameter:
@@ -243,6 +246,14 @@ def operations(document: dict) -> list[tuple[str, str, dict]]:
     """操作の分解前に、パス項目からの継承とローカル参照を検証する。"""
     check_document(document)
     shared = path_metadata(document)
+    count = sum(
+        method in METHODS
+        for path, definitions in document.get("paths", {}).items()
+        if not path.startswith("x-")
+        for method in definitions
+    )
+    if count > 100:
+        raise BadRequestError("一度に取り込めるAPI操作は100件までです")
     result = []
     ids: set[str] = set()
     paths: set[str] = set()
@@ -274,6 +285,4 @@ def operations(document: dict) -> list[tuple[str, str, dict]]:
                     )
                 ids.add(operation_id)
             result.append((method.upper(), path, operation))
-    if len(result) > 100:
-        raise BadRequestError("一度に取り込めるAPI操作は100件までです")
     return result

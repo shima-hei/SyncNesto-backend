@@ -13,6 +13,7 @@ from app.core.exceptions import (
     NotFoundError,
     VersionConflictError,
 )
+from app.db.session import independent_engine
 from app.models.user import User
 from app.repositories.artifact_publication_access import PublicationAccessRepository
 from app.repositories.guest_activity import PUBLICATION_SHARED, GuestActivityRepository
@@ -35,6 +36,7 @@ from app.services.artifact_publication_projection import NAMESPACE
 from app.services.artifact_release import SOURCE_PERMISSIONS
 from app.services.artifact_release_snapshot import digest
 from app.services.audit_log import AuditLogService
+from app.services.guest_invitation import GuestInvitationService
 from app.services.publication_access_context import (
     PublicationAccessContext,
     retry_publication_operation,
@@ -59,6 +61,7 @@ class ArtifactPublicationAccessService:
         self.context = PublicationAccessContext()
         self.repository = PublicationAccessRepository()
         self.preview = ArtifactPublicationService()
+        self.invitations = GuestInvitationService()
 
     def _publication(self, db, actor, project_id, identity, *, body=True):
         """本文のない停止操作と、全source readが必要な取得を区別する。"""
@@ -340,7 +343,7 @@ class ArtifactPublicationAccessService:
                     ),
                 )
             )
-        with original.get_bind().engine.connect() as connection:
+        with independent_engine(original.get_bind().engine).connect() as connection:
             return tuple(connection.scalars(query))
 
     def _validate_share(self, publication, data, expected):
@@ -589,6 +592,7 @@ class ArtifactPublicationAccessService:
                 data.reason,
                 db.scalar(select(func.clock_timestamp())),
             )
+            self.invitations.revoke_pending(db, actor, project_id, row["user_id"], data)
             return self._record(
                 db,
                 actor,

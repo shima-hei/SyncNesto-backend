@@ -53,6 +53,7 @@ from app.repositories.mfa import MfaRepository
 from app.schemas.mfa import MfaFactorRead, MfaFlowRead, MfaStatus, MfaTotpSetup
 from app.services.audit_log import AuditLogService
 from app.services.email import EmailService, OutgoingEmail
+from app.services.login_attempt import LoginAttemptService
 from app.services.review_account import ReviewAccountService
 from app.services.session import SessionService
 
@@ -661,7 +662,9 @@ class MfaService:
         if session.revoked_at:
             raise MfaInvalidError()
         if reauthenticate:
-            if not password or not verify_password(password, locked.hashed_password):
+            if not password or not LoginAttemptService().confirm_password(
+                db, locked, password
+            ):
                 raise MfaInvalidError()
         else:
             require_recent(session)

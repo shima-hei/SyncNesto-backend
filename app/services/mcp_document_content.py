@@ -39,7 +39,12 @@ def headings(body: str) -> list[dict]:
         elif marker:
             fence = (marker[1][0], len(marker[1]))
         elif match := ATX.match(raw):
-            title = re.sub(r"[ \t]+#+[ \t]*$", "", match[2] or "").strip()
+            # 長い空白でも一度の走査で済むよう、閉じの#は末尾から外す。
+            title = (match[2] or "").rstrip(" \t")
+            body_end = title.rstrip("#")
+            if body_end != title and body_end.endswith((" ", "\t")):
+                title = body_end
+            title = title.strip()
             result.append(
                 {
                     "level": len(match[1]),

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.db.session import session_local
 from app.models.request_limit import RequestLimit
 from app.repositories.request_limit import RequestLimitRepository
+from app.services.request_limit import client_network
 
 
 @pytest.fixture
@@ -43,10 +44,42 @@ def test_parallel_requests_do_not_exceed_limit(stable_window: None) -> None:
 def test_global_limit_bounds_new_ip_counters(db: Session, stable_window: None) -> None:
     """IPを変えても全体上限以降は新しい行を作らない。"""
     repository = RequestLimitRepository(db)
-    assert repository.consume("login:first", 10, global_limit=2) == 0
-    assert repository.consume("login:second", 10, global_limit=2) == 0
-    assert repository.consume("login:third", 10, global_limit=2) > 0
+    limits = {"group": "anonymous", "group_limit": 2}
+    assert repository.consume("login:first", 10, **limits) == 0
+    assert repository.consume("login:second", 10, **limits) == 0
+    assert repository.consume("login:third", 10, **limits) > 0
     assert db.scalar(select(func.count()).select_from(RequestLimit)) == 3
+
+
+def test_one_client_or_group_cannot_exhaust_others(
+    db: Session, stable_window: None
+) -> None:
+    """個別上限で拒否した要求は全体に数えず、別の種類の要求も止めない。"""
+    repository = RequestLimitRepository(db)
+    results = [
+        repository.consume("api:noisy", 1, group="direct", group_limit=2)
+        for _ in range(5)
+    ]
+    assert results.count(0) == 1
+    assert repository.consume("api:other", 1, group="direct", group_limit=2) == 0
+    assert repository.consume("api:third", 1, group="direct", group_limit=2) > 0
+    assert repository.consume("api:member", 1, group="member", group_limit=2) == 0
+    # メール・本人確認の上限は、入口で数えた要求を全体の回数へ二重に加えない。
+    assert repository.consume("mfa-user:one", 1) == 0
+    assert (
+        db.scalar(select(RequestLimit.count).where(RequestLimit.key == "global:member"))
+        == 1
+    )
+
+
+@pytest.mark.no_db
+def test_ipv6_clients_share_one_network_counter() -> None:
+    """同じ/64のIPv6は1件、IPv4と別の/64は別の利用元として数える。"""
+    assert client_network("2001:db8:1:2::1") == client_network("2001:db8:1:2:ffff::9")
+    assert client_network("2001:db8:1:2::1") != client_network("2001:db8:1:3::1")
+    assert client_network("::ffff:192.0.2.1") == client_network("192.0.2.1")
+    assert client_network("192.0.2.1") != client_network("192.0.2.2")
+    assert client_network("unknown") == "unknown"
 
 
 def test_expired_counters_cleaned_and_budget_reset(db: Session) -> None:

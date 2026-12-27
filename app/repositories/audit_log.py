@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
@@ -96,8 +96,16 @@ class AuditLogRepository:
         Returns:
             作成された監査ログ。
         """
+        if tenant_id is None:
+            tenant_id = db.info.get("tenant_id")
+        if tenant_id is None and project_id is not None:
+            # 組織に所属しないゲストの操作も、案件を持つ組織の画面に表示する。
+            project = Project.__table__
+            tenant_id = db.scalar(
+                select(project.c.tenant_id).where(project.c.id == project_id)
+            )
         audit_log = AuditLog(
-            tenant_id=tenant_id if tenant_id is not None else db.info.get("tenant_id"),
+            tenant_id=tenant_id,
             event_type=event_type,
             actor_user_id=actor_user_id,
             target_user_id=target_user_id,

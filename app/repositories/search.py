@@ -21,6 +21,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import Subquery
 
+from app.db.like import escape_like
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project, ProjectMember
 from app.models.rbac import Permission, Role, RolePermission
@@ -41,7 +42,7 @@ READ_PERMISSIONS = (
 
 def escaped_pattern(q: str) -> str:
     """LIKEの特殊文字も検索語そのものとして扱う。"""
-    return "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    return "%" + escape_like(q) + "%"
 
 
 class SearchRepository:
@@ -201,170 +202,8 @@ class SearchRepository:
                 query = query.where(Project.id == project_id)
             return query
 
-        queries = [
-            source(
-                "requirement_document",
-                "requirement",
-                RequirementDocument,
-                RequirementDocument.title,
-                RequirementDocument.document_code,
-                (RequirementDocument.purpose, RequirementDocument.target_system_name)
-                + (
-                    (
-                        RequirementDocument.project_goal,
-                        RequirementDocument.project_scope,
-                        RequirementDocument.project_completion_criteria,
-                    )
-                    if include_objectives
-                    else ()
-                ),
-                "requirement:read",
-                conditions=(RequirementDocument.deleted_at.is_(None),),
-            ),
-            source(
-                "requirement",
-                "requirement",
-                Requirement,
-                Requirement.title,
-                Requirement.requirement_code,
-                (
-                    Requirement.description,
-                    Requirement.rationale,
-                    Requirement.acceptance_criteria,
-                ),
-                "requirement:read",
-                parent=RequirementDocument,
-                container=Requirement.document_id,
-                conditions=(
-                    Requirement.deleted_at.is_(None),
-                    RequirementDocument.deleted_at.is_(None),
-                ),
-            ),
-            source(
-                "task",
-                "task",
-                Task,
-                Task.title,
-                Task.task_code,
-                (Task.description,),
-                "task:read",
-                conditions=(Task.deleted_at.is_(None),),
-            ),
-            source(
-                "test_design",
-                "test",
-                TestDesign,
-                TestDesign.name,
-                literal(""),
-                (TestDesign.description,),
-                "test_plan:read",
-                conditions=(TestDesign.deleted_at.is_(None),),
-            ),
-            source(
-                "test_item",
-                "test",
-                TestItem,
-                func.coalesce(func.nullif(TestItem.content, ""), TestItem.code),
-                TestItem.code,
-                (
-                    TestItem.target_feature,
-                    TestItem.viewpoint,
-                    TestItem.content,
-                    TestItem.preconditions,
-                    TestItem.test_data,
-                    TestItem.steps,
-                    TestItem.expected_result,
-                    TestItem.notes,
-                ),
-                "test_plan:read",
-                parent=TestDesign,
-                container=TestItem.design_id,
-                conditions=(
-                    TestItem.deleted_at.is_(None),
-                    TestItem.is_spacer.is_(False),
-                    TestDesign.deleted_at.is_(None),
-                ),
-            ),
-            source(
-                "test_case",
-                "test",
-                TestCase,
-                func.coalesce(
-                    func.nullif(TestCase.source["item"]["content"].astext, ""),
-                    TestCase.source["item"]["code"].astext,
-                    literal("テストケース"),
-                ),
-                TestCase.source["item"]["code"].astext,
-                tuple(
-                    TestCase.source["item"][key].astext
-                    for key in (
-                        "target_feature",
-                        "viewpoint",
-                        "content",
-                        "preconditions",
-                        "test_data",
-                        "steps",
-                        "expected_result",
-                        "notes",
-                    )
-                )
-                + (TestCase.actual_result, TestCase.notes),
-                "test_case:read",
-                parent=TestDesign,
-                container=TestCase.design_id,
-                conditions=(TestDesign.deleted_at.is_(None),),
-            ),
-            source(
-                "document",
-                "document",
-                ProjectDocument,
-                ProjectDocument.title,
-                literal(""),
-                (ProjectDocument.body,),
-                "document:read",
-                conditions=(ProjectDocument.deleted_at.is_(None),),
-            ),
-            source(
-                "specification",
-                "document",
-                Specification,
-                Specification.title,
-                literal(""),
-                (Specification.summary, cast(Specification.content, String)),
-                "document:read",
-                conditions=(Specification.deleted_at.is_(None),),
-            ),
-        ]
-        if smart_link:
-            queries.extend(
-                [
-                    source(
-                        "project",
-                        "project",
-                        Project,
-                        Project.name,
-                        Project.project_code,
-                        (),
-                        "project:read",
-                        conditions=(Project.deleted_at.is_(None),),
-                    ),
-                    source(
-                        "document_attachment",
-                        "document",
-                        DocumentAttachment,
-                        DocumentAttachment.filename,
-                        literal(""),
-                        (),
-                        "document:read",
-                        parent=ProjectDocument,
-                        container=DocumentAttachment.document_id,
-                        conditions=(
-                            DocumentAttachment.deleted_at.is_(None),
-                            ProjectDocument.deleted_at.is_(None),
-                        ),
-                    ),
-                ]
-            )
+        queries = _resource_queries(source, include_objectives)
+        _link_queries(smart_link, queries, source)
         return union_all(*(query for query in queries if query is not None)).subquery()
 
     @staticmethod
@@ -540,4 +379,177 @@ class SearchRepository:
             total,
             [dict(item) for item in items],
             dict(selected) if selected else None,
+        )
+
+
+def _resource_queries(source, include_objectives):
+    """検索対象ごとの列と必要権限を定義する。"""
+    queries = [
+        source(
+            "requirement_document",
+            "requirement",
+            RequirementDocument,
+            RequirementDocument.title,
+            RequirementDocument.document_code,
+            (RequirementDocument.purpose, RequirementDocument.target_system_name)
+            + (
+                (
+                    RequirementDocument.project_goal,
+                    RequirementDocument.project_scope,
+                    RequirementDocument.project_completion_criteria,
+                )
+                if include_objectives
+                else ()
+            ),
+            "requirement:read",
+            conditions=(RequirementDocument.deleted_at.is_(None),),
+        ),
+        source(
+            "requirement",
+            "requirement",
+            Requirement,
+            Requirement.title,
+            Requirement.requirement_code,
+            (
+                Requirement.description,
+                Requirement.rationale,
+                Requirement.acceptance_criteria,
+            ),
+            "requirement:read",
+            parent=RequirementDocument,
+            container=Requirement.document_id,
+            conditions=(
+                Requirement.deleted_at.is_(None),
+                RequirementDocument.deleted_at.is_(None),
+            ),
+        ),
+        source(
+            "task",
+            "task",
+            Task,
+            Task.title,
+            Task.task_code,
+            (Task.description,),
+            "task:read",
+            conditions=(Task.deleted_at.is_(None),),
+        ),
+        source(
+            "test_design",
+            "test",
+            TestDesign,
+            TestDesign.name,
+            literal(""),
+            (TestDesign.description,),
+            "test_plan:read",
+            conditions=(TestDesign.deleted_at.is_(None),),
+        ),
+        source(
+            "test_item",
+            "test",
+            TestItem,
+            func.coalesce(func.nullif(TestItem.content, ""), TestItem.code),
+            TestItem.code,
+            (
+                TestItem.target_feature,
+                TestItem.viewpoint,
+                TestItem.content,
+                TestItem.preconditions,
+                TestItem.test_data,
+                TestItem.steps,
+                TestItem.expected_result,
+                TestItem.notes,
+            ),
+            "test_plan:read",
+            parent=TestDesign,
+            container=TestItem.design_id,
+            conditions=(
+                TestItem.deleted_at.is_(None),
+                TestItem.is_spacer.is_(False),
+                TestDesign.deleted_at.is_(None),
+            ),
+        ),
+        source(
+            "test_case",
+            "test",
+            TestCase,
+            func.coalesce(
+                func.nullif(TestCase.source["item"]["content"].astext, ""),
+                TestCase.source["item"]["code"].astext,
+                literal("テストケース"),
+            ),
+            TestCase.source["item"]["code"].astext,
+            tuple(
+                TestCase.source["item"][key].astext
+                for key in (
+                    "target_feature",
+                    "viewpoint",
+                    "content",
+                    "preconditions",
+                    "test_data",
+                    "steps",
+                    "expected_result",
+                    "notes",
+                )
+            )
+            + (TestCase.actual_result, TestCase.notes),
+            "test_case:read",
+            parent=TestDesign,
+            container=TestCase.design_id,
+            conditions=(TestDesign.deleted_at.is_(None),),
+        ),
+        source(
+            "document",
+            "document",
+            ProjectDocument,
+            ProjectDocument.title,
+            literal(""),
+            (ProjectDocument.body,),
+            "document:read",
+            conditions=(ProjectDocument.deleted_at.is_(None),),
+        ),
+        source(
+            "specification",
+            "document",
+            Specification,
+            Specification.title,
+            literal(""),
+            (Specification.summary, cast(Specification.content, String)),
+            "document:read",
+            conditions=(Specification.deleted_at.is_(None),),
+        ),
+    ]
+    return queries
+
+
+def _link_queries(smart_link, queries, source):
+    """リンク専用の検索対象を追加する。"""
+    if smart_link:
+        queries.extend(
+            [
+                source(
+                    "project",
+                    "project",
+                    Project,
+                    Project.name,
+                    Project.project_code,
+                    (),
+                    "project:read",
+                    conditions=(Project.deleted_at.is_(None),),
+                ),
+                source(
+                    "document_attachment",
+                    "document",
+                    DocumentAttachment,
+                    DocumentAttachment.filename,
+                    literal(""),
+                    (),
+                    "document:read",
+                    parent=ProjectDocument,
+                    container=DocumentAttachment.document_id,
+                    conditions=(
+                        DocumentAttachment.deleted_at.is_(None),
+                        ProjectDocument.deleted_at.is_(None),
+                    ),
+                ),
+            ]
         )

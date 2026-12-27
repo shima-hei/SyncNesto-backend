@@ -2,7 +2,9 @@
 パスワードハッシュ化など、認証関連の共通処理を提供するモジュール。
 """
 
+import secrets
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import Any
 from uuid import UUID
 
@@ -37,7 +39,17 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     Returns:
         パスワードが一致する場合はTrue、一致しない場合はFalse。
     """
-    return password_hash.verify(plain_password, hashed_password)
+    try:
+        return password_hash.verify(plain_password, hashed_password)
+    except UnicodeEncodeError:
+        # UTF-8にできない文字列はハッシュ化できず、保存済みの値と一致しない。
+        return False
+
+
+@lru_cache(maxsize=1)
+def get_placeholder_password_hash() -> str:
+    """照合先のユーザーがいない場合に使う、誰のパスワードでもないハッシュを返す。"""
+    return get_password_hash(secrets.token_urlsafe(32))
 
 
 def create_access_token(

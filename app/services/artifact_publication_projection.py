@@ -245,130 +245,7 @@ def build_projection(
             id_map.update({n["id"]: str(row.id) for n in projected_nodes})
             consumed.update(p.id for p in parts)
             continue
-        fields = PAYLOAD_FIELDS.get(row.node_kind)
-        if row.node_kind == "requirement_document" and version == "public-preview-v2":
-            fields = (*PAYLOAD_FIELDS["requirement_document"], *OBJECTIVE_FIELDS)
-        interior = (
-            set(row.payload)
-            & {"design_dependencies", "design_placement", "design_edge_placements"}
-            if row.node_kind == "specification"
-            else set()
-        )
-        if fields is None or set(row.payload) != (set(fields) | interior):
-            raise invalid_projection()
-        payload = {k: copy.deepcopy(row.payload[k]) for k in fields}
-        if row.node_kind == "specification":
-            content = payload["content"]
-            try:
-                schema = {
-                    "api": ApiSpecification,
-                    "screen": ScreenSpecification,
-                    "database": DatabaseSpecification,
-                }[payload["kind"]]
-                schema.model_validate(content)
-                # 既存型のdefault_factoryで新しい参照UUIDを発生させない。
-                for key in (
-                    "request_fields",
-                    "response_fields",
-                    "responses",
-                    "fields",
-                    "actions",
-                    "states",
-                ):
-                    if any("id" not in item for item in content.get(key, [])):
-                        raise invalid_projection()
-            except (KeyError, TypeError, ValidationError):
-                raise invalid_projection() from None
-            # 公開対象に含まれない設計IDを接続や処理ステップから取り除く。
-            visible_designs = selected_designs
-            if "design_dependencies" in interior:
-                try:
-                    visible_designs = {
-                        dependency["id"]
-                        for dependency in row.payload["design_dependencies"]
-                        if approved_versions.get(dependency["id"])
-                        == dependency["version"]
-                    }
-                except (KeyError, TypeError):
-                    raise invalid_projection() from None
-                if row.source_id in approved_versions:
-                    visible_designs.add(row.source_id)
-            if placement := row.payload.get("design_placement"):
-                if not (
-                    isinstance(placement, dict)
-                    and isinstance(placement.get("hidden"), bool)
-                    and all(
-                        type(placement.get(axis)) is int
-                        and 0 <= placement[axis] <= 100000
-                        for axis in ("x", "y")
-                    )
-                ):
-                    raise invalid_projection()
-                payload["diagram_position"] = {
-                    key: placement[key] for key in ("x", "y", "hidden")
-                }
-            content.pop("collection_id", None)
-            content.pop("mappings", None)
-            content.pop("shared_layouts", None)
-            content.pop("layout_images", None)
-            for state in content.get("states", []):
-                state.pop("audience_id", None)
-            preview = content.get("representative_preview") or {}
-            if "annotations" in content:
-                content["annotations"] = [
-                    item
-                    for item in content["annotations"]
-                    if item.get("target_kind") != "image"
-                    or (
-                        preview.get("kind") == "image"
-                        and item.get("target_id") == preview.get("target_id")
-                    )
-                ]
-            for field in content.get("fields", []):
-                if field.get("options_api_id") not in visible_designs:
-                    field.pop("options_api_id", None)
-            for board in content.get("artboards", []):
-                for layer in board.get("components", []):
-                    layer.pop("part_pin", None)
-            if "transitions" in content:
-                content["transitions"] = [
-                    item
-                    for item in content["transitions"]
-                    if item["target_id"] in visible_designs
-                ]
-            transition_ids = {
-                item["id"] for item in content.get("transitions", []) if "id" in item
-            }
-            if "design_edge_placements" in interior:
-                payload["diagram_style"] = "orthogonal"
-                try:
-                    payload["_edge_routes"] = {
-                        item["id"]: ScreenEdgeRoute.model_validate(
-                            item["route"]
-                        ).model_dump(mode="json")
-                        for item in row.payload["design_edge_placements"]
-                        if item["id"] in transition_ids
-                    }
-                except (KeyError, TypeError, ValidationError):
-                    raise invalid_projection() from None
-            for key in ("constraints", "relationships"):
-                if key in content:
-                    content[key] = [
-                        item
-                        for item in content[key]
-                        if item.get("target_id") is None
-                        or item["target_id"] in visible_designs
-                    ]
-            for steps in (
-                content.get("processing_steps", []),
-                *(event.get("steps", []) for event in content.get("actions", [])),
-            ):
-                for step in steps:
-                    if step.get("specification_id") not in visible_designs:
-                        step.pop("specification_id", None)
-                        step.pop("api_use", None)
-                    if step.get("transition_id") not in transition_ids:
-                        step.pop("transition_id", None)
+        payload = _public_payload(row, version, selected_designs, approved_versions)
         node_id = str(uuid5(identity, str(row.id)))
         id_map[node_id] = str(row.id)
         node = dict(
@@ -393,6 +270,296 @@ def build_projection(
     ids = {n["id"] for n in nodes}
     if any(n["parent_id"] and n["parent_id"] not in ids for n in nodes):
         raise invalid_projection()
+    return _finish_projection(preservation, version, release, id_map, nodes)
+
+
+def _add_design_diagram_links(nodes: dict[int, dict]) -> None:
+    """同じ公開版に含まれる承認済み同種ノードへの接続のみを投影する。"""
+    for node in nodes.values():
+        payload = node["payload"]
+        kind, content = payload["kind"], payload["content"]
+        if kind == "screen":
+            groups = (("transition", content.get("transitions", [])),)
+        elif kind == "database":
+            groups = (
+                (
+                    "foreign_key",
+                    [
+                        constraint
+                        for constraint in content.get("constraints", [])
+                        if constraint.get("kind") == "foreign_key"
+                    ],
+                ),
+                ("logical", content.get("relationships", [])),
+            )
+        else:
+            continue
+        links = []
+        routes = payload.get("_edge_routes", {})
+        for relation, entries in groups:
+            for item in entries:
+                target = nodes.get(item.get("target_id"))
+                if target is None or target["payload"]["kind"] != kind:
+                    continue
+                links.append(
+                    dict(
+                        target_ordinal=target["ordinal"],
+                        kind=relation,
+                        name=item.get("name", ""),
+                        detail=item.get("condition", "")
+                        if relation == "transition"
+                        else (item.get("cardinality") or ""),
+                        **(
+                            {
+                                "mode": item.get("mode"),
+                                "route": routes.get(item.get("id")),
+                            }
+                            if relation == "transition" and "diagram_style" in payload
+                            else {}
+                        ),
+                    )
+                )
+        payload["diagram_links"] = links
+
+
+PUBLIC_CONTENT_FIELDS = {
+    "api": (
+        "type",
+        "operation",
+        "provisional",
+        "detail_confirmed",
+        "processing_steps",
+        "method",
+        "path",
+        "authentication",
+        "authorization",
+        "request_fields",
+        "response_fields",
+        "responses",
+        "notes",
+    ),
+    "screen": (
+        "type",
+        "screen_kind",
+        "transitions",
+        "artboards",
+        "mockups",
+        "annotations",
+        "representative_preview",
+        "route",
+        "audience",
+        "reference_url",
+        "fields",
+        "actions",
+        "states",
+        "notes",
+    ),
+    "database": (
+        "type",
+        "namespace",
+        "physical_name",
+        "notes",
+        "columns",
+        "constraints",
+        "indexes",
+        "relationships",
+    ),
+}
+PUBLIC_STATE_FIELDS = (
+    "id",
+    "name",
+    "description",
+    "destination",
+    "audience",
+    "event_id",
+    "message",
+    "field_id",
+    "display",
+    "access",
+    "value",
+)
+PUBLIC_LAYER_FIELDS = (
+    "id",
+    "name",
+    "description",
+    "kind",
+    "x",
+    "y",
+    "width",
+    "height",
+    "hidden",
+    "locked",
+    "parent_id",
+    "layout",
+    "gap",
+    "padding",
+    "columns",
+    "column_span",
+    "table_rows",
+    "field_id",
+    "event_id",
+)
+
+
+def _public_fields(source: dict, allowed: tuple[str, ...]) -> dict:
+    """保存済みのキー順を保ち、将来増える社内項目は公開しない。"""
+    return {key: value for key, value in source.items() if key in allowed}
+
+
+def _validate_specification(payload):
+    """保存された識別子と設計本文を検証する。"""
+    content = payload["content"]
+    try:
+        schema = {
+            "api": ApiSpecification,
+            "screen": ScreenSpecification,
+            "database": DatabaseSpecification,
+        }[payload["kind"]]
+        schema.model_validate(content)
+        # 既存型のdefault_factoryで新しい参照UUIDを発生させない。
+        for key in (
+            "request_fields",
+            "response_fields",
+            "responses",
+            "fields",
+            "actions",
+            "states",
+        ):
+            if any("id" not in item for item in content.get(key, [])):
+                raise invalid_projection()
+    except (KeyError, TypeError, ValidationError):
+        raise invalid_projection() from None
+    # 公開対象に含まれない設計IDを接続や処理ステップから取り除く。
+    payload["content"] = _public_fields(content, PUBLIC_CONTENT_FIELDS[payload["kind"]])
+    return payload["content"]
+
+
+def _visible_designs(selected_designs, interior, row, approved_versions):
+    """公開する版が一致した設計を選ぶ。"""
+    visible_designs = selected_designs
+    if "design_dependencies" in interior:
+        try:
+            visible_designs = {
+                dependency["id"]
+                for dependency in row.payload["design_dependencies"]
+                if approved_versions.get(dependency["id"]) == dependency["version"]
+            }
+        except (KeyError, TypeError):
+            raise invalid_projection() from None
+        if row.source_id in approved_versions:
+            visible_designs.add(row.source_id)
+    return visible_designs
+
+
+def _diagram_position(row, payload):
+    """公開可能な座標だけを転記する。"""
+    if placement := row.payload.get("design_placement"):
+        if not (
+            isinstance(placement, dict)
+            and isinstance(placement.get("hidden"), bool)
+            and all(
+                type(placement.get(axis)) is int and 0 <= placement[axis] <= 100000
+                for axis in ("x", "y")
+            )
+        ):
+            raise invalid_projection()
+        payload["diagram_position"] = {
+            key: placement[key] for key in ("x", "y", "hidden")
+        }
+
+
+def _public_design_content(content, visible_designs, interior, payload, row):
+    """公開範囲に合わせて参照を絞る。"""
+    if "states" in content:
+        content["states"] = [
+            _public_fields(state, PUBLIC_STATE_FIELDS) for state in content["states"]
+        ]
+    preview = content.get("representative_preview") or {}
+    if "annotations" in content:
+        content["annotations"] = [
+            item
+            for item in content["annotations"]
+            if item.get("target_kind") != "image"
+            or (
+                preview.get("kind") == "image"
+                and item.get("target_id") == preview.get("target_id")
+            )
+        ]
+    for field in content.get("fields", []):
+        if field.get("options_api_id") not in visible_designs:
+            field.pop("options_api_id", None)
+    for board in content.get("artboards", []):
+        if "components" in board:
+            board["components"] = [
+                _public_fields(layer, PUBLIC_LAYER_FIELDS)
+                for layer in board["components"]
+            ]
+    if "transitions" in content:
+        content["transitions"] = [
+            item
+            for item in content["transitions"]
+            if item["target_id"] in visible_designs
+        ]
+    transition_ids = {
+        item["id"] for item in content.get("transitions", []) if "id" in item
+    }
+    if "design_edge_placements" in interior:
+        payload["diagram_style"] = "orthogonal"
+        try:
+            payload["_edge_routes"] = {
+                item["id"]: ScreenEdgeRoute.model_validate(item["route"]).model_dump(
+                    mode="json"
+                )
+                for item in row.payload["design_edge_placements"]
+                if item["id"] in transition_ids
+            }
+        except (KeyError, TypeError, ValidationError):
+            raise invalid_projection() from None
+    for key in ("constraints", "relationships"):
+        if key in content:
+            content[key] = [
+                item
+                for item in content[key]
+                if item.get("target_id") is None or item["target_id"] in visible_designs
+            ]
+    for steps in (
+        content.get("processing_steps", []),
+        *(event.get("steps", []) for event in content.get("actions", [])),
+    ):
+        for step in steps:
+            if step.get("specification_id") not in visible_designs:
+                step.pop("specification_id", None)
+                step.pop("api_use", None)
+            if step.get("transition_id") not in transition_ids:
+                step.pop("transition_id", None)
+
+
+def _public_payload(row, version, selected_designs, approved_versions):
+    """種類ごとの公開項目だけを複製する。"""
+    fields = PAYLOAD_FIELDS.get(row.node_kind)
+    if row.node_kind == "requirement_document" and version == "public-preview-v2":
+        fields = (*PAYLOAD_FIELDS["requirement_document"], *OBJECTIVE_FIELDS)
+    interior = (
+        set(row.payload)
+        & {"design_dependencies", "design_placement", "design_edge_placements"}
+        if row.node_kind == "specification"
+        else set()
+    )
+    if fields is None or set(row.payload) != (set(fields) | interior):
+        raise invalid_projection()
+    payload = {k: copy.deepcopy(row.payload[k]) for k in fields}
+    if row.node_kind == "specification":
+        content = _validate_specification(payload)
+        visible_designs = _visible_designs(
+            selected_designs, interior, row, approved_versions
+        )
+        _diagram_position(row, payload)
+        _public_design_content(content, visible_designs, interior, payload, row)
+    return payload
+
+
+def _finish_projection(preservation, version, release, id_map, nodes):
+    """添付と公開内容のダイジェストを確定する。"""
     files = []
     if preservation is not None:
         for index, item in enumerate(preservation.manifest["files"]):
@@ -451,52 +618,3 @@ def build_projection(
         size,
         version,
     )
-
-
-def _add_design_diagram_links(nodes: dict[int, dict]) -> None:
-    """同じ公開版に含まれる承認済み同種ノードへの接続のみを投影する。"""
-    for node in nodes.values():
-        payload = node["payload"]
-        kind, content = payload["kind"], payload["content"]
-        if kind == "screen":
-            groups = (("transition", content.get("transitions", [])),)
-        elif kind == "database":
-            groups = (
-                (
-                    "foreign_key",
-                    [
-                        constraint
-                        for constraint in content.get("constraints", [])
-                        if constraint.get("kind") == "foreign_key"
-                    ],
-                ),
-                ("logical", content.get("relationships", [])),
-            )
-        else:
-            continue
-        links = []
-        routes = payload.get("_edge_routes", {})
-        for relation, entries in groups:
-            for item in entries:
-                target = nodes.get(item.get("target_id"))
-                if target is None or target["payload"]["kind"] != kind:
-                    continue
-                links.append(
-                    dict(
-                        target_ordinal=target["ordinal"],
-                        kind=relation,
-                        name=item.get("name", ""),
-                        detail=item.get("condition", "")
-                        if relation == "transition"
-                        else (item.get("cardinality") or ""),
-                        **(
-                            {
-                                "mode": item.get("mode"),
-                                "route": routes.get(item.get("id")),
-                            }
-                            if relation == "transition" and "diagram_style" in payload
-                            else {}
-                        ),
-                    )
-                )
-        payload["diagram_links"] = links

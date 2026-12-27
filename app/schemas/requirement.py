@@ -1,10 +1,10 @@
 """要件定義schemaを定義するモジュール。"""
 
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from app.schemas.change_log import (
     ChangeLogUserRead,
@@ -15,8 +15,18 @@ from app.schemas.change_log import (
 )
 from app.schemas.comment_image import CommentImageCreateFields, CommentImageReadFields
 from app.schemas.comment_mention import CommentMentionOccurrence
+from app.schemas.design_content import validate_document_tree
 from app.schemas.project_objective import ObjectiveFields
 from app.schemas.user import UserSummary
+
+
+def _limited_tree(value: dict) -> dict:
+    """保存後に応答へ変換できなくなる深さや要素数の値を、保存前に拒否する。"""
+    validate_document_tree(value)
+    return value
+
+
+JsonObject = Annotated[dict, AfterValidator(_limited_tree)]
 
 
 class RequirementDocumentBase(ObjectiveFields):
@@ -319,6 +329,9 @@ class RequirementOpenIssueRead(RequirementOpenIssueBase):
     updated_by: int | None = None
     created_at: datetime
     updated_at: datetime
+    # Q&Aへ移行済みの場合だけ持つ（OI-002）。移行済みの未決事項は読み取り専用。
+    migrated_qa_id: int | None = None
+    migrated_qa_code: str | None = None
 
     model_config = {"from_attributes": True}
 
@@ -411,7 +424,7 @@ class RequirementTargetCommentCreate(CommentImageCreateFields):
 
     target_type: str
     target_id: int
-    target_anchor: dict | None = None
+    target_anchor: JsonObject | None = None
     parent_comment_id: int | None = None
     body: str
 
@@ -526,14 +539,14 @@ class RequirementDetailCreate(BaseModel):
     """要件詳細作成リクエストで受け取るschema。"""
 
     detail_type: str
-    detail_json: dict
+    detail_json: JsonObject
 
 
 class RequirementDetailUpdate(BaseModel):
     """要件詳細更新リクエストで受け取るschema。"""
 
     detail_type: str | None = None
-    detail_json: dict | None = None
+    detail_json: JsonObject | None = None
 
 
 class RequirementDetailRead(BaseModel):

@@ -49,6 +49,8 @@ BODY_HEIGHT = PAGE_HEIGHT - MARGIN * 2
 MAX_PDF_BYTES = 3_000_000  # base64/JSONを含め、Functionの4.5 MB以内に余裕を残す。
 FONT_REGULAR = "SyncnestoBIZRegular"
 FONT_BOLD = "SyncnestoBIZBold"
+MAX_PARAGRAPH_LENGTH = 50_000
+MAX_TEXT_LENGTH = 1_000_000
 _FONT_DIRECTORY = Path(__file__).resolve().parents[1] / "assets/fonts/biz-ud-gothic"
 _RENDER_LOCK = RLock()
 
@@ -121,6 +123,7 @@ class PdfBuilder:
     def __init__(self) -> None:
         """呼出元の描画ロック内で、書体とリクエスト専用の状態を準備する。"""
         self.coverage = _register_fonts()
+        self.length = 0
         self.parser = export_markdown_parser()
         self.style = ParagraphStyle(
             "RequirementBody",
@@ -135,6 +138,11 @@ class PdfBuilder:
 
     def validate(self, value: str, location: str) -> None:
         """欠字や未対応の結合列を、変換前のUnicode code point位置で拒否する。"""
+        self.length += len(value)
+        if self.length > MAX_TEXT_LENGTH:
+            raise RequirementPdfExportError(
+                location, "本文が長すぎます。文書を分けて出力してください"
+            )
         for offset, char in enumerate(value):
             cp = ord(char)
             if char in "\n\r\t":
@@ -163,6 +171,11 @@ class PdfBuilder:
         literal: bool = False,
     ) -> Paragraph:
         """信頼した固定markupだけを、CJK折返しの段落へ渡す。"""
+        if len(markup) > MAX_PARAGRAPH_LENGTH:
+            # 1段落の折返しは、長さの二乗で時間がかかる。
+            raise RequirementPdfExportError(
+                markup[:20], "1つの段落が長すぎます。空行で分けてください"
+            )
         style = ParagraphStyle(
             "RequirementParagraph",
             parent=self.style,

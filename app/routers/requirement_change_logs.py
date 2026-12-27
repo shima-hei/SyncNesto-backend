@@ -11,6 +11,7 @@ from app.models.user import User
 from app.presenters.requirement import build_requirement_change_log_list_response
 from app.routers import requirements_shared as shared
 from app.schemas.requirement import RequirementChangeLogListResponse
+from app.services.storage import StorageService
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["requirements"])
 
@@ -75,4 +76,5 @@ def list_requirement_change_logs(
         total=total,
         page=page,
         page_size=page_size,
+        storage=StorageService().for_session(db),
     )

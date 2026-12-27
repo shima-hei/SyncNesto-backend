@@ -324,6 +324,12 @@ class TestExecution(Base):
     id: Mapped[UUID] = mapped_column(Uuid, primary_key=True, default=uuid4)
     case_id: Mapped[UUID] = mapped_column(ForeignKey("test_cases.id"), index=True)
     run_number: Mapped[int] = mapped_column(Integer)
+    design_version_at_execution: Mapped[int | None] = mapped_column(
+        Integer,
+        comment=db_comment(
+            "保存時の設計書版", "実行結果の保存時に取得した版。未記録はNULL"
+        ),
+    )
     status: Mapped[str] = mapped_column(String(30))
     actual_result: Mapped[str] = mapped_column(Text, default="")
     notes: Mapped[str] = mapped_column(Text, default="")

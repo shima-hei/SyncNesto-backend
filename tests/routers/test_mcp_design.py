@@ -3,10 +3,12 @@
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.mcp import PLUGIN_CLIENT_ID
+from app.models.audit_log import AuditLog
 from app.models.mcp import McpConnection
 from app.models.user import User
 from app.services.mcp_operations import McpOperationsService
@@ -631,3 +633,37 @@ def test_http_screen_import_and_duplicate_share_existing_mcp_projection(
         (item,) = looked_up.json()["items"]
         assert item["id"] == expected["id"] and item["title"] == expected["title"]
         assert item["version"] == 1 and item["status"] == "draft"
+
+
+def test_mcp_design_writes_leave_target_in_business_audit(design_mcp, db):
+    """画面と同じ種別で対象を記録し、再送では増やさない。"""
+    design = design_mcp(
+        "create_design_artifact",
+        data={"title": "画面", "content": {"type": "screen", "route": "/audit"}},
+    ).json()
+    key = str(uuid4())
+    data = {"specification_version": 1, "field_path": "summary", "body": "確認"}
+    for _ in range(2):
+        saved = design_mcp(
+            "create_design_comment", design_id=design["id"], data=data, key=key
+        )
+        assert saved.is_success, saved.text
+    resolved = design_mcp(
+        "update_design_comment",
+        design_id=design["id"],
+        comment_id=saved.json()["id"],
+        data={"version": saved.json()["version"], "is_resolved": True},
+    )
+    assert resolved.is_success, resolved.text
+    events = [
+        (row.event_type, row.resource_id)
+        for row in db.scalars(
+            select(AuditLog)
+            .where(AuditLog.event_type.like("specification.comment%"))
+            .order_by(AuditLog.id)
+        )
+    ]
+    assert events == [
+        ("specification.commented", design["id"]),
+        ("specification.comment_resolved", design["id"]),
+    ]
