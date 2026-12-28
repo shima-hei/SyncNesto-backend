@@ -208,13 +208,23 @@ class QaItem(Base):
     impact_scope: Mapped[str | None] = mapped_column(
         Text, comment=db_comment("影響範囲", "未決事項としての影響範囲")
     )
+    # 未決事項（requirement_open_issues、OI-003で廃止）から移したQ&Aだけが持つ。
+    # 過去の記録が旧IDを指すため、旧ID・元のコード・元の要件定義書を残す。
     legacy_open_issue_id: Mapped[int | None] = mapped_column(
-        ForeignKey(
-            "requirement_open_issues.id", name="fk_qa_items_legacy_open_issue_id"
-        ),
+        Integer,
         comment=db_comment(
             "移行元の未決事項ID",
-            "未決事項から移行したQ&Aだけが持つ。移行済みの未決事項は読み取り専用",
+            "廃止した未決事項の旧ID。承認・履歴・コメント・関連・通知の旧IDから引く",
+        ),
+    )
+    legacy_open_issue_code: Mapped[str | None] = mapped_column(
+        String(100),
+        comment=db_comment("移行元の未決事項コード", "廃止した未決事項のISSUE-n"),
+    )
+    legacy_document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("requirement_documents.id"),
+        comment=db_comment(
+            "移行元の要件定義書ID", "廃止した未決事項が属していた要件定義書"
         ),
     )
     version: Mapped[int] = mapped_column(

@@ -8,7 +8,6 @@ from app.routers import (
     requirement_children,
     requirement_documents,
     requirement_items,
-    requirement_open_issues,
     requirement_sections,
     requirement_target_comments,
 )
@@ -18,7 +17,6 @@ router.include_router(requirement_approvals.router)
 router.include_router(requirement_documents.router)
 router.include_router(requirement_sections.router)
 router.include_router(requirement_items.router)
-router.include_router(requirement_open_issues.router)
 router.include_router(requirement_target_comments.router)
 router.include_router(requirement_target_comments.anchor_router)
 router.include_router(requirement_children.router)

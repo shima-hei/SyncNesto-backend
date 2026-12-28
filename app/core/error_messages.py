@@ -91,13 +91,6 @@ REQUIREMENT_APPROVAL_ALREADY_DECIDED = "Requirement approval already decided"
 REQUIREMENT_SECTION_NOT_FOUND = "Requirement section not found"
 REQUIREMENT_CODE_ALREADY_EXISTS = "Requirement code already exists"
 REQUIREMENT_NOT_FOUND = "Requirement not found"
-REQUIREMENT_OPEN_ISSUE_CODE_ALREADY_EXISTS = (
-    "Requirement open issue code already exists"
-)
-REQUIREMENT_OPEN_ISSUE_NOT_FOUND = "Requirement open issue not found"
-REQUIREMENT_OPEN_ISSUE_MIGRATED = (
-    "この未決事項はQ&Aへ移行済みのため変更できません。移行先のQ&Aを編集してください"
-)
 REQUIREMENT_COMMENT_TARGET_NOT_FOUND = "Requirement comment target not found"
 REQUIREMENT_TARGET_COMMENT_NOT_FOUND = "Requirement target comment not found"
 UNSUPPORTED_REQUIREMENT_EXPORT_FORMAT = "Unsupported requirement export format"
@@ -234,6 +227,7 @@ TRASH_PARENT_DELETED = "親のデータを先に復元してください。"
 MCP_INVALID_INPUT = "MCPの入力を確認してください"
 MCP_KEY_REUSED = "同じ再送キーを異なる操作に使用できません"
 MCP_DRAFT_ONLY = "MCPで作成する要件定義は下書きにしてください"
+MCP_TASK_CODE_MISMATCH = "タスクコードが一致しません。対象を再確認してください"
 MCP_INVALID_ANCHOR = "指摘する対象・フィールド・セルを指定してください"
 MCP_STALE_QUOTE = "引用箇所が変わりました。再取得してレビューしてください"
 MCP_EXISTING_ID = "追加操作に既存のIDを使用できません"

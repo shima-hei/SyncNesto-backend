@@ -18,6 +18,7 @@ class McpTool:
     write: bool = False
     preview: bool = False
     output: type[BaseModel] | None = None
+    additive_only: bool = False
 
 
 TOOLS = {
@@ -125,7 +126,10 @@ TOOLS = {
     "update_task": McpTool(
         s.TaskUpdateInput,
         ("task:update",),
-        "タスクをversionで更新。意図するフィールドだけ送信。",
+        "タスクをversionで更新。意図するフィールドだけ送信。"
+        "コードで指定された場合はget_taskで対象のtask_codeを照合する。"
+        "確認したコードをexpected_task_codeに指定する。"
+        "一致しない、または一致を確認できない場合は更新しない。",
         True,
     ),
     "create_task_dependency": McpTool(
@@ -152,7 +156,14 @@ TOOLS = {
     ),
 }
 
-# 開発接続の設計操作。公開接続には下の読み取り操作だけを追加できる。
+# 設計本文の上限より、MCPの1回の入力上限が先に効く場合がある。
+DESIGN_WRITE_LIMIT = (
+    "1回の入力はUTF-8で256KiBまで。HTMLモックアップはhtml10万字・css5万字まで保存できるが、"
+    "日本語の多いHTMLは文字数の上限より先に入力上限に達する。大きい場合は設計を先に作り、"
+    "patch_design_artifactsでモックアップを1件ずつ追加する。"
+)
+
+# 設計操作。MCP_DESIGN_TOOLS_ENABLEDで全登録clientへ同じ範囲を開く。
 DESIGN_TOOLS = {
     "list_design_screens": McpTool(
         ds.DesignScreenListInput,
@@ -202,19 +213,20 @@ DESIGN_TOOLS = {
     "apply_design_api_merge": McpTool(
         ds.DesignApiMergeApplyInput,
         ("document:update",),
-        "影響を利用者へ提示して統合の確認を得た後、プレビューのfingerprintで仮APIと画面参照を統合する。",
+        "影響を提示し確認後、プレビューのfingerprintで仮APIを統合済みにし、画面参照を移す。利用要求を保留に戻し契約パスと版を消去する。",
         True,
     ),
     "create_design_artifact": McpTool(
         ds.DesignArtifactCreate,
         ("document:create",),
-        "画面・API・DB設計の下書きを作る。",
+        "画面・API・DB設計の下書きを作る。" + DESIGN_WRITE_LIMIT,
         True,
+        additive_only=True,
     ),
     "update_design_artifact": McpTool(
         ds.DesignArtifactUpdate,
         ("document:update",),
-        "版付きで設計内容を下書きに保存する。",
+        "版付きで設計内容を下書きに保存する。" + DESIGN_WRITE_LIMIT,
         True,
     ),
     "list_design_collections": McpTool(
@@ -248,7 +260,7 @@ DESIGN_TOOLS = {
     "decide_design_review_request": McpTool(
         ds.DesignReviewDecisionInput,
         ("document:update",),
-        "利用者が確認したレビュー判断を固定対象に反映する。承認前に未確定APIと利用要求を提示し、確認が得られた場合は記録する。",
+        "利用者の確認後に依頼の判断を確定し、承認・差戻しでは対象設計の状態も変更する。承認前に未確定APIと利用要求を提示し確認を得る。",
         True,
     ),
     "list_screen_diagram_comments": McpTool(
@@ -288,12 +300,15 @@ DESIGN_TOOLS = {
     "get_design_items": McpTool(
         ds.DesignItemsInput,
         ("document:read",),
-        "項目・遷移・処理・レイヤー・カラムなどを構成と版で絞ってページ取得する。HTML原本はget_design_artifactのmockupsを明示する。",
+        "項目・遷移・処理・レイヤー・カラムなどを構成と版で絞ってページ取得する。"
+        "components・steps・api_use_itemsは、artboards・actions・stepsで取得した親のIDをparent_idに指定する。"
+        "HTML原本はget_design_artifactのmockupsを明示する。",
     ),
     "patch_design_artifacts": McpTool(
         ds.DesignArtifactPatchBatch,
         ("document:update",),
-        "利用者が確認した変更を指定の版と項目UUIDで一括保存する。いずれかに競合や不正な参照があれば全件を取り消す。",
+        "利用者が確認した変更を指定の版と項目UUIDで一括保存する。いずれかに競合や不正な参照があれば全件を取り消す。"
+        + DESIGN_WRITE_LIMIT,
         True,
     ),
     "get_design_collection": McpTool(
@@ -306,6 +321,7 @@ DESIGN_TOOLS = {
         ("document:create",),
         "利用者が確認したグループ・仕様セット・DBモデルの初版を保存する。新規は版0を指定する。",
         True,
+        additive_only=True,
     ),
     "update_design_collection": McpTool(
         ds.DesignCollectionUpdate,
@@ -347,8 +363,8 @@ DESIGN_TOOLS = {
     ),
 }
 
-# 新しい設計操作を開発用に追加しても公開カタログは変えない。
-PLUGIN_DESIGN_READ_TOOLS = {
+# 設計の書込みを開けない環境で、全clientに読取りだけを提示する。
+DESIGN_READ_TOOLS = {
     name: DESIGN_TOOLS[name]
     for name in (
         "search_design_apis",

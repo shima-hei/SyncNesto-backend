@@ -21,7 +21,7 @@ from app.core.exceptions import (
 from app.models.notification import NotificationTargetType, NotificationType
 from app.models.project import Project
 from app.models.qa import QA_OPEN_STATUSES, QaCategory, QaChangeLog, QaItem, QaItemLink
-from app.models.requirement import RequirementDocument, RequirementOpenIssue
+from app.models.requirement import RequirementDocument
 from app.models.todo import Todo, TodoLink
 from app.models.user import User, UserType
 from app.repositories.comment_mention import CommentMentionRepository
@@ -60,6 +60,7 @@ from app.services.authorization import AuthorizationService
 from app.services.conflict import raise_if_version_conflict
 from app.services.notification import NotificationService
 from app.services.qa_guest_notice import QaGuestAccess
+from app.services.review_account import in_review_work_sample
 
 QUESTION_FIELDS = ("title", "question", "answerer_id", "due_date", "category_id")
 LOGGED_FIELDS = (*QUESTION_FIELDS, "visibility", "answer")
@@ -86,7 +87,7 @@ GUEST_QUESTION_CHARS_LIMIT = 300_000
 
 def is_guest(user: User) -> bool:
     """ゲスト種別のユーザーは、案件メンバーでも顧客公開の内容だけを扱う。"""
-    return user.user_type == UserType.GUEST
+    return user.user_type == UserType.GUEST and not in_review_work_sample(user)
 
 
 def now() -> datetime:
@@ -155,19 +156,6 @@ class QaPresenter:
             if document_ids
             else {}
         )
-        legacy_ids = {
-            item.legacy_open_issue_id
-            for item in items
-            if item.legacy_open_issue_id and not guest
-        }
-        legacy_codes: dict[int, str] = {}
-        if legacy_ids:
-            for issue_id, issue_code in db.execute(
-                select(RequirementOpenIssue.id, RequirementOpenIssue.issue_code).where(
-                    RequirementOpenIssue.id.in_(legacy_ids)
-                )
-            ):
-                legacy_codes[issue_id] = issue_code
         today = date.today()
         return [
             QaItemRead(
@@ -196,7 +184,8 @@ class QaPresenter:
                 requirement_document=documents.get(item.requirement_document_id or 0),
                 blocks_approval=False if guest else item.blocks_approval,
                 impact_scope=None if guest else item.impact_scope,
-                legacy_open_issue_code=legacy_codes.get(item.legacy_open_issue_id or 0),
+                legacy_open_issue_id=None if guest else item.legacy_open_issue_id,
+                legacy_open_issue_code=None if guest else item.legacy_open_issue_code,
                 version=item.version,
                 created_at=item.created_at,
                 updated_at=item.updated_at,
@@ -1010,9 +999,12 @@ class QaService:
             .eligible_users(db, project_id, "qa:read")
             .filter(User.id == answerer_id)
         )
-        if visibility != "customer":
-            query = query.filter(User.user_type == UserType.INTERNAL)
-        if query.first() is None:
+        candidate = query.first()
+        if candidate is None or (
+            visibility != "customer"
+            and candidate.user_type != UserType.INTERNAL
+            and not in_review_work_sample(candidate, project_id)
+        ):
             raise BadRequestError(error_messages.QA_ANSWERER_INVALID)
 
     def _validate_category(

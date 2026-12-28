@@ -3,7 +3,9 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from app.core.mcp import CLIENT_NAMES
 
 
 class McpProjectChoice(BaseModel):
@@ -50,9 +52,16 @@ class McpConnectionRead(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
     id: UUID
+    client_id: str = Field(exclude=True)
     tenant_id: int
     project_ids: list[int]
     scopes: list[str]
     expires_at: datetime
     revoked_at: datetime | None
     created_at: datetime
+
+    @computed_field
+    @property
+    def client_name(self) -> str:
+        """接続元の表示名。client IDそのものは返さない。"""
+        return CLIENT_NAMES.get(self.client_id, "AIエージェント")

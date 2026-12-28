@@ -194,7 +194,9 @@ class QaItemRead(BaseModel):
     requirement_document: QaRequirementDocumentRead | None
     blocks_approval: bool
     impact_scope: str | None
-    # 未決事項から移行したQ&Aの元の未決事項コード（OI-002）。ゲストには返さない。
+    # 未決事項から移行したQ&Aの元のIDとコード（OI-002・OI-003）。ゲストには返さない。
+    # 旧IDは、未決事項を対象にした過去のレビューコメントを引くために使う。
+    legacy_open_issue_id: int | None = None
     legacy_open_issue_code: str | None = None
     version: int
     created_at: datetime

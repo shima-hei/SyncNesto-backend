@@ -6,7 +6,12 @@ from uuid import UUID
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import BadRequestError, NotFoundError, VersionConflictError
+from app.core.exceptions import (
+    BadRequestError,
+    McpInvalidInputError,
+    NotFoundError,
+    VersionConflictError,
+)
 from app.models.user import User
 from app.schemas.design_workspace import CollectionRead
 from app.schemas.mcp_design import (
@@ -237,8 +242,9 @@ def patch_artifacts(db: Session, actor: User, data: DesignArtifactPatchBatch) ->
                     }
                 )
             except ValidationError as exc:
-                raise BadRequestError(
-                    "変更後の設計内容が不正です。構成と参照先を確認してください"
+                # 変更後の設計全体を検証するため、どの設計の誤りかを位置に含める。
+                raise McpInvalidInputError.from_validation(
+                    exc, prefix=f"design_id={patch.design_id}"
                 ) from exc
             updates.append((row, command))
     for row, command in updates:

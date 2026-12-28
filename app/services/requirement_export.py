@@ -15,7 +15,6 @@ from app.models.requirement import (
     Requirement,
     RequirementChangeLog,
     RequirementDocument,
-    RequirementOpenIssue,
     RequirementSection,
     RequirementTargetComment,
 )
@@ -23,7 +22,6 @@ from app.repositories.qa import QaRepository
 from app.repositories.requirement_change_log import RequirementChangeLogRepository
 from app.repositories.requirement_document import RequirementDocumentRepository
 from app.repositories.requirement_item import RequirementRepository
-from app.repositories.requirement_open_issue import RequirementOpenIssueRepository
 from app.repositories.requirement_section import RequirementSectionRepository
 from app.repositories.requirement_target_comment import (
     RequirementTargetCommentRepository,
@@ -64,10 +62,7 @@ QA_STATUS_LABELS = {
 
 @dataclass(frozen=True)
 class ExportOpenIssue:
-    """出力の未決事項の章の1件。未移行の未決事項と、紐付いたQ&Aを同じ形にする。
-
-    OI-002：要件定義書に紐付いたQ&A（移行済みの未決事項を含む）から章を作る。
-    """
+    """出力の未決事項の章の1件。要件定義書に紐付いたQ&Aから作る（OI-002・OI-003）。"""
 
     id: str
     issue_code: str
@@ -79,22 +74,6 @@ class ExportOpenIssue:
     description: str | None
     resolution: str | None
     related_requirement_id: int | None
-
-    @classmethod
-    def from_issue(cls, issue: RequirementOpenIssue) -> "ExportOpenIssue":
-        return cls(
-            id=str(issue.id),
-            issue_code=issue.issue_code,
-            title=issue.title,
-            # 未移行の未決事項は従来の出力を変えない（状態はコードのまま）。
-            status=issue.status,
-            assignee_id=issue.assignee_id,
-            due_date=issue.due_date,
-            impact_scope=issue.impact_scope,
-            description=issue.description,
-            resolution=issue.resolution,
-            related_requirement_id=issue.related_requirement_id,
-        )
 
     @classmethod
     def from_qa(cls, item: QaItem, requirement_id: int | None) -> "ExportOpenIssue":
@@ -134,7 +113,6 @@ class RequirementExportService:
         document_repository: RequirementDocumentRepository | None = None,
         section_repository: RequirementSectionRepository | None = None,
         requirement_repository: RequirementRepository | None = None,
-        open_issue_repository: RequirementOpenIssueRepository | None = None,
         target_comment_repository: RequirementTargetCommentRepository | None = None,
         change_log_repository: RequirementChangeLogRepository | None = None,
         change_log_service: RequirementChangeLogService | None = None,
@@ -145,7 +123,6 @@ class RequirementExportService:
             document_repository: 要件定義書Repository。
             section_repository: 要件定義セクションRepository。
             requirement_repository: 要件Repository。
-            open_issue_repository: 未決事項Repository。
             target_comment_repository: 汎用コメントRepository。
             change_log_repository: 変更履歴Repository。
             change_log_service: 変更履歴Service。
@@ -155,9 +132,7 @@ class RequirementExportService:
         )
         self.section_repository = section_repository or RequirementSectionRepository()
         self.requirement_repository = requirement_repository or RequirementRepository()
-        self.open_issue_repository = (
-            open_issue_repository or RequirementOpenIssueRepository()
-        )
+        # 未決事項の章は要件定義書に紐付いたQ&Aから作る（OI-002・OI-003）。
         self.qa_repository = QaRepository()
         self.target_comment_repository = (
             target_comment_repository or RequirementTargetCommentRepository()
@@ -750,19 +725,15 @@ class RequirementExportService:
     def _open_issues(
         self, db: Session, document: RequirementDocument, *, customer_only: bool
     ) -> list[ExportOpenIssue]:
-        """未移行の未決事項と、要件定義書に紐付いたQ&Aを章の順に並べる。
+        """要件定義書に紐付いたQ&Aを章の順に並べる。
 
-        移行済みのQ&Aは元の未決事項の順、その後に新しく紐付いたQ&Aを並べる。
+        移行したQ&Aは元の未決事項の順、その後に新しく紐付いたQ&Aを並べる。
         ゲストの出力では、顧客公開のQ&Aだけを載せる（Q&Aの公開範囲と同じ）。
         """
-        issues = [
-            ExportOpenIssue.from_issue(issue)
-            for issue in self.open_issue_repository.list_by_document(db, document.id)
-        ]
         items = self.qa_repository.document_items(
             db, document.project_id, document.id, customer_only=customer_only
         )
-        return issues + [
+        return [
             ExportOpenIssue.from_qa(item, requirement_id)
             for item, requirement_id in items
         ]

@@ -188,23 +188,42 @@ DesignItemSection = Literal[
 ]
 
 
+# 子の構成は親のIDで絞る。親の構成で取得したIDを渡す。
+PARENT_SECTIONS: dict[str, str] = {
+    "components": "artboards",
+    "steps": "actions",
+    "api_use_items": "steps",
+}
+PARENT_ID_DESCRIPTION = (
+    "componentsはartboards、stepsはactions、api_use_itemsはstepsで取得した親のID。"
+    "この3構成では必須、それ以外の構成では指定しない。"
+)
+
+
+def validate_parent_id(section: str, parent_id: UUID | None) -> None:
+    """親が必要な構成と不要な構成を、次に取得する構成が分かる文で拒否する。"""
+    parent = PARENT_SECTIONS.get(section)
+    if parent is not None and parent_id is None:
+        raise ValueError(
+            f"{section}にはparent_idが必要です。"
+            f"先に{parent}を取得し、親のIDを指定してください"
+        )
+    if parent is None and parent_id is not None:
+        raise ValueError(f"{section}ではparent_idを指定しないでください")
+
+
 class DesignItemsInput(PageInput):
     """指定した構成項目だけを下書きまたは固定版からページ取得する。"""
 
     design_id: int = Field(gt=0)
     revision: int | None = Field(default=None, gt=0)
     section: DesignItemSection
-    parent_id: UUID | None = None
+    parent_id: UUID | None = Field(default=None, description=PARENT_ID_DESCRIPTION)
     item_ids: set[UUID] | None = Field(default=None, max_length=50)
 
     @model_validator(mode="after")
     def validate_parent(self):
-        if (self.section in {"components", "steps", "api_use_items"}) != (
-            self.parent_id is not None
-        ):
-            raise ValueError(
-                "レイヤーにはアートボード、処理にはイベント、要求項目には処理のIDを指定してください"
-            )
+        validate_parent_id(self.section, self.parent_id)
         return self
 
 
@@ -213,19 +232,14 @@ class DesignItemEdit(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     section: DesignItemSection
-    parent_id: UUID | None = None
+    parent_id: UUID | None = Field(default=None, description=PARENT_ID_DESCRIPTION)
     item_id: UUID
     mode: Literal["add", "update", "remove"]
     values: dict = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_edit(self):
-        if (self.section in {"components", "steps", "api_use_items"}) != (
-            self.parent_id is not None
-        ):
-            raise ValueError(
-                "レイヤーにはアートボード、処理にはイベント、要求項目には処理のIDを指定してください"
-            )
+        validate_parent_id(self.section, self.parent_id)
         if "id" in self.values or (self.mode == "remove" and self.values):
             raise ValueError("項目IDは変更できません。削除には値を指定しないでください")
         return self

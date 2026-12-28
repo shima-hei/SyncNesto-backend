@@ -6,7 +6,7 @@ from alembic import op
 from app.models.comments import db_comment
 
 revision = "a9c4e2d7b518"
-down_revision = "d4e8f1a2b3c5"
+down_revision = "f2b7c9d4e6a1"
 branch_labels = None
 depends_on = None
 

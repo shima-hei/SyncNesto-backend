@@ -29,10 +29,14 @@ Terraformの現在の `APP_ENV=production` は変更不要。
 
 ## 依存関係
 
-BackendのPR CIにロック済み本番依存の `pip-audit` を追加する。
-uvで固定バージョンの依存一覧をexportし、監査で依存解決やアプリの実行を行わない。
-既知の脆弱性・収集エラーでは失敗する。
-監査ツール自体は `pip-audit==2.10.1` に固定し、アプリの本番依存には追加しない。
+BackendのPR CIで、ロック済みの本番依存（`mcp` extraを含む）を `uv audit` で監査する。
+監査で依存解決やアプリの実行を行わず、既知の脆弱性・収集エラーでは失敗する。
+`uv audit` は試験的機能のため、監査jobのuvは `0.13.8` に固定する。
+
+修正版がなく、アプリが影響を受けないと確認した脆弱性だけ、IDを指定して
+`--ignore-until-fixed` で除外する。修正版が公開されると除外は自動で終わり、監査が失敗する。
+現在の対象はPillowの `GHSA-rr9w-vmjp-9cg9`。整数の除算・剰余を行うImageMathだけの問題で、
+Backendは画像の形式・寸法の検査にだけPillowを使い、ImageMathを使わない。
 
 `.github/dependabot.yml` でuvとGitHub Actionsの更新PRを用意する。
 `.github/workflows/dependency-audit.yml` は週次と手動で本番依存を監査し、デプロイしない。
@@ -76,6 +80,6 @@ E2E確認と公開環境の確認は含まない。公開環境・GitHub CIへ�
 
 ## 一次資料
 
-- [pip-auditの利用方法と安全性モデル](https://pypi.org/project/pip-audit/)
+- [uv auditのコマンド仕様](https://docs.astral.sh/uv/reference/cli/#uv-audit)
 - [GitHub Dependabotの対応ecosystem](https://docs.github.com/en/code-security/reference/supply-chain-security/supported-ecosystems-and-repositories)
 - [Next.jsのCSP](https://nextjs.org/docs/app/guides/content-security-policy)
