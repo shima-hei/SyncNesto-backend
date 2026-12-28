@@ -7,13 +7,11 @@ from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.models.requirement import (
     Requirement,
     RequirementDocument,
-    RequirementOpenIssue,
     RequirementSection,
     RequirementTargetComment,
 )
 from app.repositories.requirement_document import RequirementDocumentRepository
 from app.repositories.requirement_item import RequirementRepository
-from app.repositories.requirement_open_issue import RequirementOpenIssueRepository
 from app.repositories.requirement_section import RequirementSectionRepository
 from app.repositories.requirement_target_comment import (
     RequirementTargetCommentRepository,
@@ -29,6 +27,7 @@ from app.schemas.requirement import (
 from app.services.comment_image import bind_comment_images
 from app.services.comment_mention import CommentMentionService
 from app.services.conflict import build_conflict_current, raise_if_version_conflict
+from app.services.legacy_open_issue import legacy_qa_item
 from app.services.notification import NotificationService
 from app.services.requirement_change_log import (
     RequirementChangeLogAction,
@@ -66,7 +65,6 @@ class RequirementTargetCommentService:
         document_repository: RequirementDocumentRepository | None = None,
         section_repository: RequirementSectionRepository | None = None,
         requirement_repository: RequirementRepository | None = None,
-        open_issue_repository: RequirementOpenIssueRepository | None = None,
         anchor_validator: RequirementCommentAnchorValidator | None = None,
         change_log_service: RequirementChangeLogService | None = None,
         user_repository: UserRepository | None = None,
@@ -78,7 +76,6 @@ class RequirementTargetCommentService:
             document_repository: 要件定義書Repository。
             section_repository: 要件定義セクションRepository。
             requirement_repository: 要件Repository。
-            open_issue_repository: 未決事項Repository。
             anchor_validator: 要件詳細コメントのアンカー検証サービス。
             change_log_service: 要件定義変更履歴サービス。
             user_repository: ユーザーRepository。
@@ -89,9 +86,6 @@ class RequirementTargetCommentService:
         )
         self.section_repository = section_repository or RequirementSectionRepository()
         self.requirement_repository = requirement_repository or RequirementRepository()
-        self.open_issue_repository = (
-            open_issue_repository or RequirementOpenIssueRepository()
-        )
         self.anchor_validator = anchor_validator or RequirementCommentAnchorValidator()
         self.change_log_service = change_log_service or RequirementChangeLogService()
         self.user_repository = user_repository or UserRepository()
@@ -120,6 +114,7 @@ class RequirementTargetCommentService:
             project_id=project_id,
             target_type=comment_in.target_type,
             target_id=comment_in.target_id,
+            for_write=True,
         )
         self.anchor_validator.validate(
             db,
@@ -459,8 +454,13 @@ class RequirementTargetCommentService:
         project_id: int,
         target_type: str,
         target_id: int,
+        for_write: bool = False,
     ) -> CommentTarget:
-        """コメント対象を取得し、プロジェクト所属を確認する。"""
+        """コメント対象を取得し、プロジェクト所属を確認する。
+
+        廃止した未決事項（OI-003）は、過去のコメントを読むときだけ移行先Q&Aに残した
+        元の要件定義書から引く。新しいコメントの対象にはできない（Q&Aで議論する）。
+        """
         if target_type == RequirementCommentTargetType.DOCUMENT:
             document = self._get_document_in_project(
                 db,
@@ -482,13 +482,14 @@ class RequirementTargetCommentService:
                 requirement_id=target_id,
             )
             return CommentTarget(requirement.document_id, target_type, target_id)
-        if target_type == RequirementCommentTargetType.OPEN_ISSUE:
-            issue = self._get_open_issue_in_project(
-                db,
-                project_id=project_id,
-                issue_id=target_id,
+        if target_type == RequirementCommentTargetType.OPEN_ISSUE and not for_write:
+            item = legacy_qa_item(db, target_id)
+            if item is None or item.legacy_document_id is None:
+                raise NotFoundError(error_messages.REQUIREMENT_COMMENT_TARGET_NOT_FOUND)
+            self._get_document_in_project(
+                db, project_id=project_id, document_id=item.legacy_document_id
             )
-            return CommentTarget(issue.document_id, target_type, target_id)
+            return CommentTarget(item.legacy_document_id, target_type, target_id)
         raise NotFoundError(error_messages.REQUIREMENT_COMMENT_TARGET_NOT_FOUND)
 
     def _get_parent_comment_for_target(
@@ -557,24 +558,6 @@ class RequirementTargetCommentService:
             document_id=requirement.document_id,
         )
         return requirement
-
-    def _get_open_issue_in_project(
-        self,
-        db: Session,
-        *,
-        project_id: int,
-        issue_id: int,
-    ) -> RequirementOpenIssue:
-        """プロジェクト内の未決事項を取得する。"""
-        issue = self.open_issue_repository.get_by_id(db, issue_id)
-        if issue is None:
-            raise NotFoundError(error_messages.REQUIREMENT_COMMENT_TARGET_NOT_FOUND)
-        self._get_document_in_project(
-            db,
-            project_id=project_id,
-            document_id=issue.document_id,
-        )
-        return issue
 
     def _record_change_log(
         self,

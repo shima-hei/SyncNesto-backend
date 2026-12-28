@@ -7,7 +7,6 @@ from app.core.exceptions import NotFoundError
 from app.models.requirement import (
     Requirement,
     RequirementDocument,
-    RequirementOpenIssue,
     RequirementRelation,
     RequirementSection,
 )
@@ -56,9 +55,11 @@ class RequirementRelationService(RequirementChildBaseService):
         models = {
             "requirement_item": Requirement,
             "section": RequirementSection,
-            "open_issue": RequirementOpenIssue,
             "document": RequirementDocument,
         }
+        if relation_in.target_type == "open_issue":
+            # 未決事項は廃止した（OI-003）。関連付けはQ&Aの関連先で行う。
+            raise NotFoundError(error_messages.REQUIREMENT_RELATION_NOT_FOUND)
         model = models.get(relation_in.target_type)
         if model is not None:
             try:

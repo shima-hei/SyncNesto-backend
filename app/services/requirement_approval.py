@@ -13,12 +13,12 @@ from app.models.requirement import RequirementApproval, RequirementDocument
 from app.repositories.requirement_approval import RequirementApprovalRepository
 from app.repositories.requirement_document import RequirementDocumentRepository
 from app.repositories.requirement_item import RequirementRepository
-from app.repositories.requirement_open_issue import RequirementOpenIssueRepository
 from app.repositories.requirement_section import RequirementSectionRepository
 from app.schemas.requirement import (
     RequirementApprovalDecisionCreate,
     RequirementApprovalRequestCreate,
 )
+from app.services.legacy_open_issue import legacy_qa_item
 from app.services.requirement_change_log import (
     RequirementChangeLogService,
 )
@@ -50,7 +50,6 @@ class RequirementApprovalService:
         document_repository: RequirementDocumentRepository | None = None,
         section_repository: RequirementSectionRepository | None = None,
         requirement_repository: RequirementRepository | None = None,
-        open_issue_repository: RequirementOpenIssueRepository | None = None,
         change_log_service: RequirementChangeLogService | None = None,
     ) -> None:
         """RequirementApprovalServiceを初期化する。
@@ -60,7 +59,6 @@ class RequirementApprovalService:
             document_repository: 要件定義書Repository。
             section_repository: 要件定義セクションRepository。
             requirement_repository: 要件Repository。
-            open_issue_repository: 未決事項Repository。
             change_log_service: 要件定義変更履歴Service。
         """
         self.repository = repository or RequirementApprovalRepository()
@@ -69,9 +67,6 @@ class RequirementApprovalService:
         )
         self.section_repository = section_repository or RequirementSectionRepository()
         self.requirement_repository = requirement_repository or RequirementRepository()
-        self.open_issue_repository = (
-            open_issue_repository or RequirementOpenIssueRepository()
-        )
         self.change_log_service = change_log_service or RequirementChangeLogService()
 
     def request_approval(
@@ -101,6 +96,7 @@ class RequirementApprovalService:
             project_id=project_id,
             target_type=approval_in.target_type,
             target_id=approval_in.target_id,
+            for_read=False,
         )
         if not settings.legacy_requirement_approval_creation_enabled:
             raise LegacyRequirementApprovalCreationDisabledError()
@@ -258,8 +254,13 @@ class RequirementApprovalService:
         project_id: int,
         target_type: str,
         target_id: int,
+        for_read: bool = True,
     ) -> RequirementDocument:
-        """承認対象が属する要件定義書を取得する。"""
+        """承認対象が属する要件定義書を取得する。
+
+        廃止した未決事項（OI-003）は過去の承認を読むときだけ、移行先Q&Aに残した
+        元の要件定義書から引く。新しい承認の対象にはできない。
+        """
         if target_type == RequirementApprovalTargetType.DOCUMENT:
             document = self.document_repository.get_by_id(db, target_id)
         elif target_type == RequirementApprovalTargetType.SECTION:
@@ -276,11 +277,11 @@ class RequirementApprovalService:
                 if requirement is not None
                 else None
             )
-        elif target_type == RequirementApprovalTargetType.OPEN_ISSUE:
-            issue = self.open_issue_repository.get_by_id(db, target_id)
+        elif target_type == RequirementApprovalTargetType.OPEN_ISSUE and for_read:
+            item = legacy_qa_item(db, target_id)
             document = (
-                self.document_repository.get_by_id(db, issue.document_id)
-                if issue is not None
+                self.document_repository.get_by_id(db, item.legacy_document_id)
+                if item is not None and item.legacy_document_id is not None
                 else None
             )
         else:

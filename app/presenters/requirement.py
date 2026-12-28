@@ -2,7 +2,6 @@
 
 from typing import cast
 
-from app.models.qa import QaItem
 from app.models.requirement import (
     Requirement,
     RequirementApproval,
@@ -11,7 +10,6 @@ from app.models.requirement import (
     RequirementDetail,
     RequirementDocument,
     RequirementLink,
-    RequirementOpenIssue,
     RequirementRelation,
     RequirementReview,
     RequirementRevision,
@@ -42,8 +40,6 @@ from app.schemas.requirement import (
     RequirementDocumentRead,
     RequirementLinkRead,
     RequirementListResponse,
-    RequirementOpenIssueListResponse,
-    RequirementOpenIssueRead,
     RequirementRead,
     RequirementRelationRead,
     RequirementRelationTargetSummaryRead,
@@ -292,52 +288,6 @@ def build_requirement_list_response(
             build_requirement_response(requirement, users_by_id, storage_service)
             for requirement in requirements
         ],
-        total=total,
-        page=page,
-        page_size=page_size,
-    )
-
-
-def build_requirement_open_issue_response(
-    issue: RequirementOpenIssue,
-    migrated: QaItem | None = None,
-) -> RequirementOpenIssueRead:
-    """未決事項レスポンスを組み立てる。
-
-    Args:
-        issue: レスポンスへ変換する未決事項。
-        migrated: Q&Aへ移行済みの場合の移行先。内容は移行時点の記録のまま返す。
-
-    Returns:
-        未決事項読み取りレスポンス。
-    """
-    response = RequirementOpenIssueRead.model_validate(issue)
-    if migrated is not None:
-        response.migrated_qa_id = migrated.id
-        response.migrated_qa_code = migrated.qa_code
-    return response
-
-
-def build_requirement_open_issue_list_response(
-    issues: list[RequirementOpenIssue],
-    *,
-    total: int,
-    page: int,
-    page_size: int,
-) -> RequirementOpenIssueListResponse:
-    """未決事項一覧レスポンスを組み立てる。
-
-    Args:
-        issues: レスポンスへ変換する未決事項一覧。
-        total: 全件数。
-        page: ページ番号。
-        page_size: 1ページあたりの件数。
-
-    Returns:
-        未決事項一覧レスポンス。
-    """
-    return RequirementOpenIssueListResponse(
-        items=[build_requirement_open_issue_response(issue) for issue in issues],
         total=total,
         page=page,
         page_size=page_size,

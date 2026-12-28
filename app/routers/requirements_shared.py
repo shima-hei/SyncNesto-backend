@@ -16,7 +16,6 @@ from app.services.requirement import (
     RequirementChildService,
     RequirementDocumentService,
     RequirementExportService,
-    RequirementOpenIssueService,
     RequirementSectionService,
     RequirementService,
     RequirementTargetCommentService,
@@ -29,7 +28,6 @@ document_service = RequirementDocumentService()
 export_service = RequirementExportService()
 section_service = RequirementSectionService()
 requirement_service = RequirementService()
-open_issue_service = RequirementOpenIssueService()
 change_log_service = RequirementChangeLogService()
 target_comment_service = RequirementTargetCommentService()
 requirement_child_service = RequirementChildService()
