@@ -42,6 +42,7 @@ TARGET_PERMISSIONS = {
     Target.TEST_DESIGN_COMMENT: "test_plan:read",
     Target.QA_ITEM: "qa:read",
     Target.QA_COMMENT: "qa:read",
+    Target.SPECIFICATION: "document:read",
 }
 Comment = (
     RequirementComment

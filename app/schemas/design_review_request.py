@@ -26,6 +26,10 @@ class DesignReviewTargetRead(DesignReviewReference):
     kind: ArtifactKind
     pending_api_count: int = 0
     unmapped_requirement_count: int = 0
+    approved_at: datetime | None = None
+    approved_version: int | None = None
+    approved_by_name: str | None = None
+    proxy_reason: str | None = None
 
 
 class DesignReviewCreate(BaseModel):
