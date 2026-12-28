@@ -37,9 +37,14 @@ if settings.is_public_environment:
 POOL_SIZE, POOL_OVERFLOW = 5, 10
 REQUEST_CONCURRENCY = POOL_SIZE + POOL_OVERFLOW
 
+# 例外の文面に、SQLへ渡した本文やトークンのハッシュを含めない。
+# 値の確認が必要なローカル調査だけ、SQL_ECHO=trueで表示する（公開環境では使えない）。
+HIDE_PARAMETERS = not settings.sql_echo
+
 engine = create_engine(
     settings.database_url,
     echo=settings.sql_echo,
+    hide_parameters=HIDE_PARAMETERS,
     connect_args=connect_args,
     pool_size=POOL_SIZE,
     max_overflow=POOL_OVERFLOW,
@@ -60,6 +65,7 @@ def independent_engine(
     return create_engine(
         primary.url,
         echo=settings.sql_echo,
+        hide_parameters=HIDE_PARAMETERS,
         connect_args=connect_args,
         pool_size=1,
         max_overflow=3,
@@ -89,7 +95,10 @@ REQUEST_SLOT = Depends(_request_slot, max_concurrency=REQUEST_CONCURRENCY)
 def _demo_factory(database_url: str) -> sessionmaker[Session]:
     """専用接続を遅延生成し、通常engineを変更しない。"""
     demo_engine = create_engine(
-        database_url, echo=settings.sql_echo, connect_args=connect_args
+        database_url,
+        echo=settings.sql_echo,
+        hide_parameters=HIDE_PARAMETERS,
+        connect_args=connect_args,
     )
     return sessionmaker(
         autocommit=False, autoflush=False, bind=demo_engine, info={"data_realm": "demo"}

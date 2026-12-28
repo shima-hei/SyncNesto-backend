@@ -192,7 +192,7 @@ def request_member_password_reset(
 ):
     """有効な組織内ユーザーの登録先へ、本人が選ぶ再設定リンクを送信する。"""
     consume_email_request_budget(
-        f"user:{user_id}", client_ip_context.get() or "unknown"
+        f"tenant-member:{tenant.id}:{user_id}", client_ip_context.get() or "unknown"
     )
     account_action_service.request_password_reset(
         db, user_id=user_id, actor_id=user.id, tenant_id=tenant.id
@@ -218,7 +218,7 @@ def request_member_email_change(
 ):
     """管理者が申請し、旧メール承認・新メール確認の両方を本人に求める。"""
     consume_email_request_budget(
-        f"user:{user_id}", client_ip_context.get() or "unknown"
+        f"tenant-member:{tenant.id}:{user_id}", client_ip_context.get() or "unknown"
     )
     account_action_service.request_email_change(
         db,

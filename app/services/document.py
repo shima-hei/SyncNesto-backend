@@ -125,14 +125,19 @@ class DocumentService:
         document_id: int,
         data: DocumentUpdate,
         actor_id: int,
+        *,
+        preserve_omitted_body: bool = False,
     ) -> ProjectDocument:
         """競合を拒否し、変更があるときだけ新しい本文版を追加する。"""
         row = self.get(db, project_id, document_id, lock=True)
         self.check_version(row, data.version)
-        if (row.title, row.body) == (data.title, data.body):
+        keep_body = preserve_omitted_body and "body" not in data.model_fields_set
+        body = row.body if keep_body else data.body
+        if (row.title, row.body) == (data.title, body):
             return row
-        retain_body_images(db, project_id, "document", actor_id, data.body)
-        row.title, row.body = data.title, data.body
+        if not keep_body:
+            retain_body_images(db, project_id, "document", actor_id, body)
+        row.title, row.body = data.title, body
         row.version += 1
         row.updated_by = actor_id
         self.repository.append_revision(db, row, actor_id)

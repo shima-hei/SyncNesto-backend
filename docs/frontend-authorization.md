@@ -283,7 +283,7 @@ Set-Cookie: csrf_token=; Max-Age=0; Path=/; SameSite=Lax
 
 Next.jsのServer Guardは、ブラウザへ更新Cookieを返せない内部の `GET /auth/me` に `X-Syncnesto-Session-Refresh: skip` を付けます。この要求は通常と同じ認証を行い、期限延長やCookieの再発行を省略します。更新CookieはブラウザからAPIを呼んだ際にBFFが中継します。
 
-システム権限変更時は対象ユーザーの既存セッションを失効します。バックエンドでは `sessions.revoked_reason` に `permission_changed` を保存します。運営者が共通Identityのメール・パスワード・有効状態を変更した場合も、更新と同じトランザクションで全セッションと未使用の本人確認リンクを失効し、理由は `credentials_changed` を保存します。両方を変更した場合のセッション理由は `permission_changed` です。組織・Project所属の変更は次回のAPI認可で即時反映し、他組織のログインを終了しません。
+システム権限変更時は対象ユーザーの既存セッションを失効します。バックエンドでは `sessions.revoked_reason` に `permission_changed` を保存します。運営者が共通Identityのメール・有効状態を変更した場合も、更新と同じトランザクションで全セッションと未使用の本人確認リンクを失効し、理由は `credentials_changed` を保存します。両方を変更した場合のセッション理由は `permission_changed` です。組織・Project所属の変更は次回のAPI認可で即時反映し、他組織のログインを終了しません。
 
 対象操作:
 
@@ -493,7 +493,8 @@ system_role_keys
 POST   /users              user:create
 GET    /users              user:read, page/page_size/q/is_active/without_active_membership対応
 GET    /users/{user_id}    user:read
-PATCH  /users/{user_id}    user:update, version必須
+PATCH  /users/{user_id}    user:update, version必須。passwordは指定不可（422）
+POST   /users/{user_id}/password-reset  user:update, 本人へ再設定メールを送信（202）
 DELETE /users/{user_id}    user:delete
 ```
 

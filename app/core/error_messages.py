@@ -99,6 +99,9 @@ REQUIREMENT_PDF_UNSUPPORTED_CONTENT = (
 )
 REQUIREMENT_DETAIL_NOT_FOUND = "Requirement detail not found"
 REQUIREMENT_LINK_NOT_FOUND = "Requirement link not found"
+REQUIREMENT_LINK_URL_INVALID = (
+    "成果物リンクは http:// または https:// で始まるURLを入力してください。"
+)
 REQUIREMENT_RELATION_NOT_FOUND = "Requirement relation not found"
 REQUIREMENT_COMMENT_NOT_FOUND = "Requirement comment not found"
 REQUIREMENT_REVIEW_NOT_FOUND = "Requirement review not found"
@@ -224,6 +227,7 @@ TRASH_PARENT_DELETED = "親のデータを先に復元してください。"
 MCP_INVALID_INPUT = "MCPの入力を確認してください"
 MCP_KEY_REUSED = "同じ再送キーを異なる操作に使用できません"
 MCP_DRAFT_ONLY = "MCPで作成する要件定義は下書きにしてください"
+MCP_TASK_CODE_MISMATCH = "タスクコードが一致しません。対象を再確認してください"
 MCP_INVALID_ANCHOR = "指摘する対象・フィールド・セルを指定してください"
 MCP_STALE_QUOTE = "引用箇所が変わりました。再取得してレビューしてください"
 MCP_EXISTING_ID = "追加操作に既存のIDを使用できません"

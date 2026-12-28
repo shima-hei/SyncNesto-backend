@@ -159,7 +159,9 @@ class Settings:
     bff_shared_secret: str = os.getenv("BFF_SHARED_SECRET", "")
     mcp_enabled: bool = get_bool_env("MCP_ENABLED")
     mcp_design_tools_enabled: bool = get_bool_env("MCP_DESIGN_TOOLS_ENABLED")
+    mcp_work_tools_enabled: bool = get_bool_env("MCP_WORK_TOOLS_ENABLED")
     mcp_development_tools_enabled: bool = get_bool_env("MCP_DEVELOPMENT_TOOLS_ENABLED")
+    # 旧公開client専用flag。統合後は全clientの同じ範囲を開く移行用の別名として読む。
     mcp_plugin_extended_tools_enabled: bool = get_bool_env(
         "MCP_PLUGIN_EXTENDED_TOOLS_ENABLED"
     )
@@ -538,6 +540,8 @@ class Settings:
             raise RuntimeError("Production requires a strong SECRET_KEY")
         if not self.auth_cookie_secure or not self.csrf_cookie_secure:
             raise RuntimeError("Production requires Secure auth and CSRF cookies")
+        if not self.mfa_required:
+            raise RuntimeError("Production requires MFA_REQUIRED=true")
         if self.allow_bearer_token_response or self.allow_authorization_header:
             raise RuntimeError("Production requires Cookie-only authentication")
         if not self.allowed_hosts or any("*" in host for host in self.allowed_hosts):

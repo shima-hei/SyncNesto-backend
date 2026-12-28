@@ -1,6 +1,6 @@
 """要件追跡、対象コメント、実行証跡の振る舞いを検証する。"""
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import event, select
@@ -692,3 +692,34 @@ def test_presigned_uploads_have_daily_total(client, direct_evidence, monkeypatch
     assert evidence_plan(client, url, content).status_code == 200
     assert evidence_plan(client, url, content).status_code == 429
     assert evidence_plan(client, url).status_code == 200
+
+
+def test_failed_evidence_save_removes_file_from_same_storage(
+    client, db, direct_evidence, context, monkeypatch
+):
+    """DB保存に失敗したファイルを、保存したものと同じストレージから消す。"""
+    user, project, url, _, _ = context
+    case, evidence_url, _ = direct_evidence
+    used, removed = MemoryS3Client(), []
+    bound = StorageService(used)
+    monkeypatch.setattr(bound, "delete_object", removed.append)
+    service = collaboration_router.evidence_service
+    monkeypatch.setattr(service.storage, "for_session", lambda session: bound)
+
+    def fail():
+        raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(db, "commit", fail)
+    with pytest.raises(RuntimeError, match="commit failed"):
+        service.upload(
+            db,
+            project.id,
+            int(url.rsplit("/", 1)[1]),
+            UUID(case["id"]),
+            UUID(evidence_url.split("/")[-2]),
+            "a.txt",
+            "text/plain",
+            b"test",
+            user.id,
+        )
+    assert removed == list(used.objects) and len(removed) == 1

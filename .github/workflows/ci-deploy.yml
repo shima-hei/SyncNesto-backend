@@ -38,12 +38,14 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: 0.10.11
+          version: 0.13.8
           python-version: '3.14'
       - name: Audit locked runtime dependencies
-        run: |
-          uv export --frozen --no-dev --extra mcp --no-emit-project --no-hashes --output-file /tmp/runtime-requirements.txt --quiet
-          uvx --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip --strict --progress-spinner off -r /tmp/runtime-requirements.txt
+        # GHSA-rr9w-vmjp-9cg9: Pillow の ImageMath だけの問題で、アプリでは使っていない。
+        # 修正版が公開されると無視は自動で終わり、監査が失敗する。Pillow更新後は指定を消してよい。
+        run: >-
+          uv audit --frozen --no-dev --no-extra dev --preview-features audit-command
+          --ignore-until-fixed GHSA-rr9w-vmjp-9cg9
 
   tests:
     needs: preflight
