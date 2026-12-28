@@ -375,12 +375,12 @@ class TrashRepository:
         allowed = {
             ("tasks", "parent_task_id"),
             ("requirements", "section_id"),
-            ("requirement_open_issues", "related_requirement_id"),
             # 台帳と前提は残し、回収した資源への参照だけを外す。
             ("requirement_document_creation_receipts", "document_id"),
             ("project_schedule_assumptions", "source_task_id"),
             ("project_schedule_assumptions", "source_document_id"),
             ("project_schedule_assumptions", "source_requirement_id"),
+            ("qa_items", "legacy_document_id"),
             ("qa_items", "requirement_document_id"),
         }
         result = []
