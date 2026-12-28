@@ -240,6 +240,12 @@ MFA_UNAVAILABLE = "追加認証の設定を確認できません。運営者に�
 MFA_LAST_FACTOR = "最後の認証手段は削除できません。先に別の手段を登録してください"
 
 # API・画面設計書
+DESIGN_PROXY_REASON_REQUIRED = (
+    "承認依頼中の設計です。依頼先以外の方が承認を記録する場合は理由を入力してください"
+)
+DESIGN_APPROVAL_REQUEST_CHANGED = (
+    "この設計の承認依頼が更新されました。画面を更新して確認してください"
+)
 SPECIFICATION_NOT_FOUND = "設計書が見つかりません。"
 SPECIFICATION_REVISION_NOT_FOUND = "版が見つかりません。"
 SPECIFICATION_KIND_IMMUTABLE = "設計書の種類は変更できません。"

@@ -17,6 +17,7 @@ from app.models.requirement import (
     RequirementSection,
     RequirementTargetComment,
 )
+from app.models.specification import Specification
 from app.models.task import Task, TaskComment
 from app.models.test_design import (
     ExpectedValue,
@@ -271,7 +272,13 @@ class NotificationRepository:
                 Project.deleted_at.is_(None),
             )
         )
+        queries[Target.SPECIFICATION] = (
+            select(Specification.id)
+            .join(Project, Project.id == Specification.project_id)
+            .where(Specification.deleted_at.is_(None), Project.deleted_at.is_(None))
+        )
         models = {
+            Target.SPECIFICATION: Specification,
             Target.QA_ITEM: QaItem,
             Target.QA_COMMENT: QaComment,
             Target.TASK: Task,

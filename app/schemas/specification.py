@@ -4,7 +4,14 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    StringConstraints,
+    model_validator,
+)
 
 from app.schemas.comment_image import CommentImageCreateFields, CommentImageReadFields
 from app.schemas.design_content import (
@@ -339,6 +346,32 @@ class SpecificationStatusUpdate(BaseModel):
     version: int = Field(ge=1)
     status: SpecificationStatus
     pending_api_acknowledged: bool = False
+    proxy_reason: (
+        Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)] | None
+    ) = Field(
+        default=None,
+        description="承認依頼の依頼先以外が承認を記録する場合に必須。それ以外では使わない",
+    )
+
+
+class SpecificationApprovalRequestRead(BaseModel):
+    """設計に残っている承認依頼と、代理の記録になるかどうか。"""
+
+    requester_name: str
+    reviewer_name: str
+    version: int
+    created_at: datetime
+    requires_proxy_reason: bool
+
+
+class SpecificationProxyApprovalRead(BaseModel):
+    """依頼先の承認を、別の人が代理で記録した内容。"""
+
+    model_config = ConfigDict(from_attributes=True)
+    reviewer_name: str
+    recorded_by_name: str
+    reason: str
+    recorded_at: datetime
 
 
 class SpecificationCommentCreate(CommentImageCreateFields):
@@ -386,6 +419,7 @@ class SpecificationRevisionRead(BaseModel):
     snapshot: dict
     created_by: int
     created_at: datetime
+    proxy_approval: SpecificationProxyApprovalRead | None = None
 
 
 class SpecificationRevisionSummary(BaseModel):
