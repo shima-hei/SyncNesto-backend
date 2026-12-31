@@ -1542,6 +1542,81 @@ def test_broken_mockup_image_does_not_break_screen_list(client, context):
     assert "data:image/png" not in preview.json()["document"]
 
 
+def test_screen_thumbnail_uses_matching_wireframe_without_squashing(client, context):
+    """代表がHTMLでも同じ状態のワイヤーを使い、長い画面は上部だけを写す。"""
+    _, project, specs = context
+    state, group = str(uuid4()), str(uuid4())
+    icon = f'<img src="data:image/png;base64,{"A" * 4000}" alt="">'
+
+    def board(name, components, state_id=None):
+        return {
+            "id": str(uuid4()),
+            "name": name,
+            "width": 1000,
+            "height": 3000,
+            "state_id": state_id,
+            "components": components,
+        }
+
+    def layer(kind, x, y, **values):
+        return {
+            "id": str(uuid4()),
+            "name": kind,
+            "kind": kind,
+            "x": x,
+            "y": y,
+            "width": 200,
+            "height": 60,
+        } | values
+
+    mockups = [
+        {"id": str(uuid4()), "name": "基本", "html": f"{icon}<h1>受付</h1><p>本文</p>"},
+        {"id": str(uuid4()), "name": "確認", "html": "<p>確認</p>", "state_id": state},
+    ]
+    content = {
+        "states": [{"id": state, "name": "確認"}],
+        "mockups": mockups,
+        "artboards": [
+            board("旧案", [layer("table", 0, 0)]),
+            board(
+                "基本",
+                [
+                    layer("container", 100, 60, id=group, width=950, height=900),
+                    layer("heading", 100, 60, parent_id=group),
+                    layer("text", 0, 0, hidden=True),
+                    layer("button", 0, 600),
+                ],
+            ),
+            board("確認", [layer("modal", 500, 300)], state),
+        ],
+    }
+    screen = create(client, specs, "screen")
+
+    def thumbnail(target, **changes):
+        nonlocal screen
+        data = update_data(screen)
+        data["content"] |= content | changes
+        data["content"]["representative_preview"] = {
+            "kind": "html",
+            "target_id": target["id"],
+        }
+        saved = client.patch(f"{specs}/{screen['id']}", json=data)
+        assert saved.status_code == 200, saved.text
+        screen = saved.json()
+        [node] = diagram(client, project, "screen", thumbnails=True)["nodes"]
+        return node["thumbnail"]
+
+    # 横1000なら縦600までを枠に収め、枠の外・非表示は除き、入れ子は親の位置を足す。
+    assert thumbnail(mockups[0]) == [
+        {"x": 0.1, "y": 0.1, "width": 0.9, "height": 0.9, "kind": "container"},
+        {"x": 0.2, "y": 0.2, "width": 0.2, "height": 0.1, "kind": "heading"},
+    ]
+    assert [part["kind"] for part in thumbnail(mockups[1])] == ["modal"]
+    # ワイヤーがなければHTMLから作り、先頭の埋め込み画像で本文を失わない。
+    parts = thumbnail(mockups[0], artboards=[])
+    assert [part["kind"] for part in parts][-2:] == ["heading", "p"]
+
+
 def test_change_impact_records_acknowledgement_without_editing_target(client, context):
     _, project, specs = context
     screen = create(client, specs, "screen")
