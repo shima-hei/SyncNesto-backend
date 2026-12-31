@@ -9,10 +9,10 @@ from app.core.auth import get_current_user
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.search import (
-    SearchCategory,
     SearchProjectsRead,
     SearchQuery,
     SearchRead,
+    SearchResultCategory,
 )
 from app.schemas.smart_link import SmartLinkGroup, SmartLinkRead, SmartLinkResolve
 from app.services.search import SearchService
@@ -54,7 +54,7 @@ def find_smart_links(
 @router.get("", response_model=SearchRead)
 def search_resources(
     q: Annotated[SearchQuery, Query()],
-    category: SearchCategory | None = None,
+    category: SearchResultCategory | None = None,
     project_id: int | None = Query(default=None, ge=1),
     page: int = Query(default=1, ge=1, le=500),
     page_size: int = Query(default=20, ge=1, le=50),
