@@ -113,20 +113,13 @@ class HomeService:
             )
         )
 
-    def requirement_work(
-        self, db: Session, user: User, timezone: str, page: int, page_size: int
-    ) -> HomeRequirementWorkRead:
-        """アクティブな組織の、本人の依頼・修正指摘だけを返す。"""
-        today = home_today(timezone)
-        result = HomeRequirementWorkRead(
-            today=today,
-            timezone=timezone,
-            due_counts=HomeDueCounts.model_validate(due_counts({}, today)),
-            total=0,
-            items=[],
-            page=page,
-            page_size=page_size,
-        )
+    def requirement_projects(
+        self, db: Session, user: User, *, requested: bool = False
+    ) -> dict[ProjectAccess, list[int]]:
+        """アクティブな組織で依頼を読める案件を、できる操作ごとにまとめる。
+
+        requestedなら、本人の対応待ちではなく本人が出した依頼のある案件を調べる。
+        """
         tenant_id = db.info.get("tenant_id")
         if (
             tenant_id is None
@@ -137,9 +130,14 @@ class HomeService:
             or user.user_type != UserType.INTERNAL.value
             or user.password_change_required
         ):
-            return result
+            return {}
+        candidates = (
+            self.requirements.requested_projects
+            if requested
+            else self.requirements.candidate_projects
+        )
         projects: dict[ProjectAccess, list[int]] = defaultdict(list)
-        for project_id in self.requirements.candidate_projects(db, tenant_id, user.id):
+        for project_id in candidates(db, tenant_id, user.id):
 
             def permits(code: str, scope: int = project_id) -> bool:
                 return self.authorization.has_project_permission(
@@ -161,6 +159,23 @@ class HomeService:
                 and permits("requirement:update"),
             )
             projects[access].append(project_id)
+        return projects
+
+    def requirement_work(
+        self, db: Session, user: User, timezone: str, page: int, page_size: int
+    ) -> HomeRequirementWorkRead:
+        """アクティブな組織の、本人の依頼・修正指摘だけを返す。"""
+        today = home_today(timezone)
+        result = HomeRequirementWorkRead(
+            today=today,
+            timezone=timezone,
+            due_counts=HomeDueCounts.model_validate(due_counts({}, today)),
+            total=0,
+            items=[],
+            page=page,
+            page_size=page_size,
+        )
+        projects = self.requirement_projects(db, user)
         total, counts, rows = self.requirements.work(
             db, user.id, projects, today, page, page_size
         )

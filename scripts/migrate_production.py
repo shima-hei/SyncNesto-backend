@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 import certifi
 from alembic.migration import MigrationContext
 from dotenv import dotenv_values
-from sqlalchemy import create_engine
+from sqlalchemy import Connection, Engine, create_engine, inspect
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 
 
@@ -45,9 +45,9 @@ def migration_targets(
     return targets
 
 
-def current_revisions(uri: str) -> tuple[str, ...]:
-    """管理用の接続で現在のAlembicリビジョンだけを読み取る。"""
-    engine = create_engine(
+def read_engine(uri: str) -> Engine:
+    """事前確認だけに使う、TLSを検証する接続を作る。"""
+    return create_engine(
         uri,
         connect_args={
             "sslrootcert": certifi.where(),
@@ -55,10 +55,20 @@ def current_revisions(uri: str) -> tuple[str, ...]:
         },
         hide_parameters=True,
     )
+
+
+def begin_read_only(connection: Connection) -> None:
+    """このtransactionの書き込みを禁止し、長い読み取りも打ち切る。"""
+    connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+    connection.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+
+
+def current_revisions(uri: str) -> tuple[str, ...]:
+    """管理用の接続で現在のAlembicリビジョンだけを読み取る。"""
+    engine = read_engine(uri)
     try:
         with engine.begin() as connection:
-            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
-            connection.exec_driver_sql("SET LOCAL statement_timeout = '10s'")
+            begin_read_only(connection)
             return MigrationContext.configure(connection).get_current_heads()
     finally:
         engine.dispose()
@@ -93,6 +103,48 @@ def check_target(realm: str, uri: str, known_revisions: set[str]) -> bool:
         return False
 
     print(f"{realm} migration preflight: {', '.join(revisions) or 'base'}.")
+    return True
+
+
+def count_unmigrated_open_issues(connection: Connection) -> int:
+    """Q&Aへ移していない未決事項を、削除済みも含めて数える。廃止後は常に0。"""
+    schema = inspect(connection)
+    if not schema.has_table("requirement_open_issues"):
+        return 0
+    query = "SELECT count(*) FROM requirement_open_issues o"
+    if schema.has_table("qa_items") and "legacy_open_issue_id" in {
+        column["name"] for column in schema.get_columns("qa_items")
+    }:
+        query += (
+            " WHERE NOT EXISTS ("
+            "SELECT 1 FROM qa_items q WHERE q.legacy_open_issue_id = o.id)"
+        )
+    return connection.exec_driver_sql(query).scalar_one()
+
+
+def check_open_issues(realm: str, uri: str) -> bool:
+    """旧テーブルの廃止で止まるDBがないか、どのDBも変更する前に確かめる。
+
+    通常DBだけ廃止が済んでデモDBで止まると、旧版のAPIが動かなくなるため。
+    """
+    engine = read_engine(uri)
+    try:
+        with engine.begin() as connection:
+            begin_read_only(connection)
+            count = count_unmigrated_open_issues(connection)
+    except SQLAlchemyError:
+        print(f"{realm} open issue check could not read the database.", file=sys.stderr)
+        return False
+    finally:
+        engine.dispose()
+    if count:
+        print(
+            f"{realm} has {count} open issues not migrated to Q&A; "
+            "nothing was changed.",
+            file=sys.stderr,
+        )
+        return False
+    print(f"{realm} open issue check: no remaining rows.")
     return True
 
 
@@ -138,6 +190,10 @@ def main() -> int:
         return 2
     checked = [check_target(realm, uri, known_revisions) for realm, uri in targets]
     if not all(checked):
+        return 2
+    # 片方のDBだけに適用しないよう、全てのDBを確かめてから進む。
+    ready = [check_open_issues(realm, uri) for realm, uri in targets]
+    if not all(ready):
         return 2
 
     for realm, uri in targets:

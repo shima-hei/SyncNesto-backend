@@ -14,10 +14,10 @@ from app.models.requirement import (
     Requirement,
     RequirementComment,
     RequirementDocument,
-    RequirementOpenIssue,
     RequirementSection,
     RequirementTargetComment,
 )
+from app.models.specification import Specification
 from app.models.task import Task, TaskComment
 from app.models.test_design import (
     ExpectedValue,
@@ -34,7 +34,7 @@ from app.repositories.fixed_approval_notification import (
     FixedApprovalNotificationRepository,
 )
 from app.repositories.guest_activity import SHARED_QA_TARGET
-from app.repositories.requirement_open_issue import guest_hidden_open_issue_ids
+from app.repositories.qa import guest_hidden_open_issue_ids
 from app.repositories.requirement_target_comment import on_guest_hidden_open_issue
 from app.repositories.shared_comment_staff import TARGET as SHARED_COMMENT_TARGET
 from app.repositories.shared_comment_staff import SharedCommentStaffRepository
@@ -177,10 +177,8 @@ class NotificationRepository:
                 ),
             ),
             Target.OPEN_ISSUE: (
-                RequirementOpenIssue.id,
-                select(RequirementOpenIssue.id).where(
-                    RequirementOpenIssue.id.in_(guest_hidden_open_issue_ids())
-                ),
+                QaItem.legacy_open_issue_id,
+                guest_hidden_open_issue_ids(),
             ),
             Target.REQUIREMENT_TARGET_COMMENT: (
                 RequirementTargetComment.id,
@@ -213,11 +211,15 @@ class NotificationRepository:
                 RequirementDocument.deleted_at.is_(None),
                 Project.deleted_at.is_(None),
             ),
-            Target.OPEN_ISSUE: select(RequirementOpenIssue.id)
-            .join(RequirementDocument)
-            .join(Project)
+            # 廃止した未決事項（OI-003）への過去の通知は、移行先Q&Aの旧IDで判定する。
+            Target.OPEN_ISSUE: select(QaItem.legacy_open_issue_id)
+            .join(
+                RequirementDocument,
+                RequirementDocument.id == QaItem.legacy_document_id,
+            )
+            .join(Project, Project.id == QaItem.project_id)
             .where(
-                RequirementOpenIssue.deleted_at.is_(None),
+                QaItem.deleted_at.is_(None),
                 RequirementDocument.deleted_at.is_(None),
                 Project.deleted_at.is_(None),
             ),
@@ -270,12 +272,18 @@ class NotificationRepository:
                 Project.deleted_at.is_(None),
             )
         )
+        queries[Target.SPECIFICATION] = (
+            select(Specification.id)
+            .join(Project, Project.id == Specification.project_id)
+            .where(Specification.deleted_at.is_(None), Project.deleted_at.is_(None))
+        )
         models = {
+            Target.SPECIFICATION: Specification,
             Target.QA_ITEM: QaItem,
             Target.QA_COMMENT: QaComment,
             Target.TASK: Task,
             Target.REQUIREMENT: Requirement,
-            Target.OPEN_ISSUE: RequirementOpenIssue,
+            Target.OPEN_ISSUE: QaItem,
             Target.TASK_COMMENT: TaskComment,
             Target.REQUIREMENT_COMMENT: RequirementComment,
             Target.REQUIREMENT_TARGET_COMMENT: RequirementTargetComment,
@@ -285,7 +293,6 @@ class NotificationRepository:
         for kind, model in {
             "requirement_item": Requirement,
             "section": RequirementSection,
-            "open_issue": RequirementOpenIssue,
         }.items():
             subject_checks.append(
                 (RequirementTargetComment.target_type == kind)
@@ -294,6 +301,14 @@ class NotificationRepository:
                     model.deleted_at.is_(None),
                 )
             )
+        # 廃止した未決事項（OI-003）へのコメントは、移行先Q&Aが残っていれば読める。
+        subject_checks.append(
+            (RequirementTargetComment.target_type == "open_issue")
+            & exists().where(
+                QaItem.legacy_open_issue_id == RequirementTargetComment.target_id,
+                QaItem.deleted_at.is_(None),
+            )
+        )
         queries[Target.REQUIREMENT_TARGET_COMMENT] = queries[
             Target.REQUIREMENT_TARGET_COMMENT
         ].where(
@@ -320,9 +335,10 @@ class NotificationRepository:
         available = set()
         for kind, model in models.items():
             ids = [int(item.target_id) for item in items if item.target_type == kind]
+            key = QaItem.legacy_open_issue_id if kind == Target.OPEN_ISSUE else model.id
             if ids:
                 available.update(
                     (kind.value, str(identifier))
-                    for identifier in db.scalars(queries[kind].where(model.id.in_(ids)))
+                    for identifier in db.scalars(queries[kind].where(key.in_(ids)))
                 )
         return available

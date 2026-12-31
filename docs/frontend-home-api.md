@@ -60,6 +60,19 @@ Cookie認証の本人向けGET。宛先や担当ユーザーIDを受け取らな
 
 返却: `{today, timezone, due_counts, items, total, page, page_size}`。社内種別の本人のレビュー依頼・正式承認・修正依頼を期限順（NULLは最後）に返す。修正依頼には期限がない。
 
+## GET /home/my-work
+
+本人が対応する作業（担当タスク、担当ToDo、本人の番のQ&A、要件と設計のレビュー・承認）を1つの並びで返す。対象の条件と権限は上の3つのAPIと同じ処理を使う。違いは、期限のないToDoも含めること、設計のレビュー・承認を加えること、件数に上限を設けずページ単位で返すこと。
+
+- 絞り込み: `kind`（task / todo / qa / review）、`project_id`、`due`（overdue / today / soon / later / none）。`range_start` と `range_end` は期間に重なる作業だけを返し、期限のない作業は含めない。
+- 並び: 期限の早い順（期限なしは最後）、レビュー・Q&A・タスク・ToDo、優先度の順。
+- 件数: `kind_counts`・`group_counts`・`due_counts`・`projects` は表示中のページに影響されない全件数。`waiting_total` は「相手待ち」の件数。
+- `can_update` が真のタスク・ToDoだけ、画面から完了・期限の変更を出す。更新は既存のタスク・ToDoのAPIで行い、認可もそちらで判定する。
+
+## GET /home/waiting
+
+本人が出した質問・回答と、要件・設計のレビュー・承認の依頼のうち、相手の対応を待っているものを返す。`waiting_days` は相手の番になってからの日数、`participant_count` と `pending_count` は依頼先の人数と未対応の人数。
+
 ## GET /projects の追加条件
 
 `member_only=true` で管理者も参加案件だけに絞る。一般ユーザーは所属に加えてproject:readを確認する。省略時の既存動作は維持し、system権限があれば管理用の全案件一覧、なければ従来の所属一覧となる。日常用 `/projects/joined` はtrue、管理用は省略する。

@@ -9,22 +9,30 @@ from app.core.config import settings
 from app.core.exceptions import AppError, NotFoundError
 
 CLIENT_ID = "syncnesto-codex-local"
+CLAUDE_CLIENT_ID = "syncnesto-claude"
 CLAUDE_CODE_CLIENT_ID = "syncnesto-claude-code"
 PLUGIN_CLIENT_ID = "syncnesto-openai-plugin"
 # client IDは接続元の識別（callback・同意画面・失効・監査）に使い、操作範囲は分けない。
-CLIENT_IDS = frozenset({CLIENT_ID, CLAUDE_CODE_CLIENT_ID, PLUGIN_CLIENT_ID})
+CLIENT_IDS = frozenset(
+    {CLIENT_ID, CLAUDE_CLIENT_ID, CLAUDE_CODE_CLIENT_ID, PLUGIN_CLIENT_ID}
+)
 CLIENT_NAMES = {
     CLIENT_ID: "Codex",
+    CLAUDE_CLIENT_ID: "Claude",
     CLAUDE_CODE_CLIENT_ID: "Claude Code",
     PLUGIN_CLIENT_ID: "ChatGPT",
 }
+# claude.ai・デスクトップ・モバイルのコネクタで共通の公式callback。
+CLAUDE_REDIRECT_URI = "https://claude.ai/api/mcp/auth_callback"
 SCOPES = ["mcp:work"]
 MCP_PATH = "/mcp"
 MCP_RESOURCE_METADATA_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 
 def valid_redirect_uri(client_id: str, value: str) -> bool:
-    """loopbackを許可し、Claude Codeのlocalhostとpluginの登録済みcallbackを足す。"""
+    """Claudeは公式callbackだけ、他はloopbackとclientごとの登録済みcallbackを許可する。"""
+    if client_id == CLAUDE_CLIENT_ID:
+        return value == CLAUDE_REDIRECT_URI
     if (
         client_id not in CLIENT_IDS
         or len(value) > 500

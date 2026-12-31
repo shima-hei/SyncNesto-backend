@@ -19,7 +19,6 @@ from app.models.project import Project, ProjectMember
 from app.models.requirement import (
     Requirement,
     RequirementDocument,
-    RequirementOpenIssue,
     RequirementSection,
 )
 from app.models.task import Task
@@ -141,7 +140,6 @@ class McpRepository:
             "document": RequirementDocument,
             "section": RequirementSection,
             "requirement_item": Requirement,
-            "open_issue": RequirementOpenIssue,
         }
         model = models[target_type]
         query = select(model).where(model.id == target_id, model.deleted_at.is_(None))

@@ -80,6 +80,12 @@ def test_public_work_flags_and_permissions(work, monkeypatch, context, db):
     """切戻し・未同意・権限降格は既存接続にも反映する。"""
     tools = work("catalog")
     assert len(tools) == 101
+    for tool in tools.values():
+        assert "link_id" not in tool["inputSchema"]["properties"]
+    for name in ("remove_qa_link", "unlink_requirement_from_design"):
+        schema = tools[name]["inputSchema"]
+        assert "relation_id" in schema["required"]
+        assert schema["properties"]["relation_id"]["type"] == "integer"
     assert tools["delete_qa_item"]["annotations"]["destructiveHint"]
     assert tools["get_task_phase"]["annotations"]["readOnlyHint"]
     monkeypatch.setattr(settings, "mcp_work_tools_enabled", False)
@@ -169,7 +175,17 @@ def test_qa_crud_and_decisions(work, context, create_test_task):
         data={"kind": "task", "id": str(task.id)},
     )
     link = work("list_qa_links", qa_id=qid)["items"][0]
-    work("remove_qa_link", qa_id=qid, version=version(), link_id=link["id"])
+    work(
+        "remove_qa_link",
+        qa_id=qid,
+        version=version(),
+        relation_id=link["id"],
+        link_id=link["id"] + 1,
+        status=400,
+    )
+    args = {"qa_id": qid, "version": version(), "key": uuid4().hex}
+    removed = work("remove_qa_link", **args, relation_id=link["id"])
+    assert work("remove_qa_link", **args, link_id=link["id"]) == removed
     assert work("list_qa_links", qa_id=qid)["total"] == 0
     for action, fields, state in [
         ("answer_qa_item", {"answer": "A"}, "awaiting_confirmation"),
@@ -222,8 +238,13 @@ def test_design_link_and_target_guard(
             status=404,
         )
         assert work("get_design_links", design_id=design["id"])["total"] == 1
-        work(
-            "unlink_requirement_from_design", **ids, version=1, link_id=link["link_id"]
+        args = {**ids, "version": 1, "key": uuid4().hex}
+        removed = work(
+            "unlink_requirement_from_design", **args, relation_id=link["link_id"]
+        )
+        assert (
+            work("unlink_requirement_from_design", **args, link_id=link["link_id"])
+            == removed
         )
         assert work("get_design_links", design_id=design["id"])["total"] == 0
 

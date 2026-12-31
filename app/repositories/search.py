@@ -12,23 +12,28 @@ from sqlalchemy import (
     and_,
     case,
     cast,
+    false,
     func,
     literal,
+    literal_column,
     or_,
     select,
     union_all,
 )
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import Subquery
 
 from app.db.like import escape_like
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project, ProjectMember
+from app.models.qa import QaItem
 from app.models.rbac import Permission, Role, RolePermission
 from app.models.requirement import Requirement, RequirementDocument
 from app.models.specification import Specification
 from app.models.task import Task
 from app.models.test_design import TestCase, TestDesign, TestItem
+from app.models.todo import Todo
 from app.schemas.smart_link import UUID_KINDS, SmartLinkReference
 
 READ_PERMISSIONS = (
@@ -37,7 +42,99 @@ READ_PERMISSIONS = (
     "test_plan:read",
     "test_case:read",
     "document:read",
+    "qa:read",
+    "todo:read",
 )
+
+# 設計本文のうち、区分値・参照先・レイアウトの指定など、人が読まない値の項目。
+# 件数の多い設計書でも遅くならないよう、正規表現を使わずに比べる。
+_DESIGN_TECHNICAL_KEYS = (
+    "type",
+    "kind",
+    "screen_kind",
+    "target_kind",
+    "category",
+    "location",
+    "display",
+    "access",
+    "mode",
+    "layout",
+    "direction",
+    "cardinality",
+    "identity",
+    "meaning",
+    "status",
+    "on_delete",
+    "on_update",
+    "source_path",
+    "target_path",
+    "contract_path",
+    "source_fingerprint",
+    "html",
+    "css",
+)
+_DESIGN_TEXT_PATH = (
+    'strict $.** ? (@.type() == "object").keyvalue() ? ('
+    + " && ".join(f'@.key != "{key}"' for key in _DESIGN_TECHNICAL_KEYS)
+    + ').value ? (@.type() == "string" && @ != "")'
+)
+_DESIGN_LIST_PATHS = (
+    "$.fields[*].choices[*]",
+    "$.request_fields[*].choices[*]",
+    "$.response_fields[*].choices[*]",
+    "$.artboards[*].components[*].table_rows[*][*]",
+)
+
+
+def _design_strings(path: str, name: str):
+    """設計本文からJSONPathに合う文字列を1つの文章へまとめる。"""
+    value = func.jsonb_path_query(
+        Specification.content, cast(literal(path), JSONPATH)
+    ).column_valued(name)
+    text = value.op("#>>", return_type=String)(literal_column("'{}'::text[]"))
+    # 項目同士をつなぐUUIDは、書かれた文章ではないので除く。
+    readable = or_(
+        func.length(text) != 36, text.op("!~")("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-")
+    )
+    return (
+        select(func.string_agg(text, "\n").filter(readable))
+        .correlate(Specification)
+        .scalar_subquery()
+    )
+
+
+def design_texts(pattern: str, project_ids: Select):
+    """JSONの項目名や記号を除き、設計書に書かれた文章だけを取り出す。
+
+    取り出しは重いため、閲覧できる案件でJSON全体に検索語を含む設計書に限り、
+    照合と抜粋で使い回せるよう1回だけ計算する。
+    """
+    html = func.regexp_replace(
+        _design_strings("$.mockups[*].html", "design_html"),
+        r"<(style|script)\y.*?</\1>",
+        " ",
+        "gi",
+    )
+    return (
+        select(
+            Specification.id,
+            func.concat_ws(
+                "\n",
+                _design_strings(_DESIGN_TEXT_PATH, "design_value"),
+                *(
+                    _design_strings(path, f"design_list_{index}")
+                    for index, path in enumerate(_DESIGN_LIST_PATHS)
+                ),
+                func.regexp_replace(html, r"<[^>]*>", " ", "g"),
+            ).label("body"),
+        )
+        .where(
+            Specification.project_id.in_(project_ids),
+            cast(Specification.content, String).ilike(pattern, escape="\\"),
+        )
+        .cte("design_texts")
+        .prefix_with("MATERIALIZED")
+    )
 
 
 def escaped_pattern(q: str) -> str:
@@ -84,6 +181,8 @@ class SearchRepository:
         smart_link: bool = False,
         references: dict[str, list[SmartLinkReference]] | None = None,
         preview: bool = False,
+        include_work: bool = False,
+        guest: bool = False,
     ) -> Subquery:
         """各リソースを同じ列構成へ揃え、UNION前に境界を確定する。"""
         pattern = escaped_pattern(q)
@@ -99,6 +198,7 @@ class SearchRepository:
             *,
             parent=None,
             container=None,
+            extra=None,
             conditions=(),
         ):
             if references is not None and kind not in references:
@@ -163,6 +263,8 @@ class SearchRepository:
             if parent is not None:
                 assert container is not None
                 query = query.join(parent, container == parent.id)
+            if extra is not None:
+                query = query.outerjoin(extra, extra.c.id == model.id)
             owner = parent if parent is not None else model
             if model is not Project:
                 query = query.join(Project, owner.project_id == Project.id)
@@ -202,7 +304,17 @@ class SearchRepository:
                 query = query.where(Project.id == project_id)
             return query
 
-        queries = _resource_queries(source, include_objectives)
+        texts = (
+            None
+            if smart_link
+            else design_texts(
+                pattern,
+                self.project_ids(tenant_id, user_id, ("document:read",)),
+            )
+        )
+        queries = _resource_queries(source, include_objectives, texts)
+        if include_work:
+            queries.extend(_work_queries(source, guest))
         _link_queries(smart_link, queries, source)
         return union_all(*(query for query in queries if query is not None)).subquery()
 
@@ -307,6 +419,7 @@ class SearchRepository:
         *,
         tenant_id: int,
         user_id: int,
+        guest: bool,
         q: str,
         category: str | None,
         project_id: int | None,
@@ -314,7 +427,9 @@ class SearchRepository:
         page_size: int,
     ) -> tuple[dict[str, int], int, list[dict]]:
         """同じ条件の件数集計と上限付き結果を取得する。"""
-        rows = self.sources(tenant_id, user_id, q, project_id)
+        rows = self.sources(
+            tenant_id, user_id, q, project_id, include_work=True, guest=guest
+        )
         counts: dict[str, int] = {
             category: count
             for category, count in db.execute(
@@ -382,7 +497,7 @@ class SearchRepository:
         )
 
 
-def _resource_queries(source, include_objectives):
+def _resource_queries(source, include_objectives, texts):
     """検索対象ごとの列と必要権限を定義する。"""
     queries = [
         source(
@@ -513,12 +628,45 @@ def _resource_queries(source, include_objectives):
             Specification,
             Specification.title,
             literal(""),
-            (Specification.summary, cast(Specification.content, String)),
+            (Specification.summary, *(() if texts is None else (texts.c.body,))),
             "document:read",
+            extra=texts,
             conditions=(Specification.deleted_at.is_(None),),
         ),
     ]
     return queries
+
+
+def _work_queries(source, guest):
+    """画面の横断検索にだけ加えるQ&AとToDo。
+
+    ゲストにはToDoと社内限定のQ&Aを件数にも含めない。
+    """
+    return [
+        source(
+            "qa_item",
+            "qa",
+            QaItem,
+            QaItem.title,
+            QaItem.qa_code,
+            (QaItem.question, QaItem.answer),
+            "qa:read",
+            conditions=(
+                QaItem.deleted_at.is_(None),
+                *((QaItem.visibility == "customer",) if guest else ()),
+            ),
+        ),
+        source(
+            "todo",
+            "todo",
+            Todo,
+            Todo.title,
+            literal(""),
+            (Todo.note,),
+            "todo:read",
+            conditions=(Todo.deleted_at.is_(None), *((false(),) if guest else ())),
+        ),
+    ]
 
 
 def _link_queries(smart_link, queries, source):

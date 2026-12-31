@@ -2,9 +2,13 @@
 
 from sqlalchemy.orm import Session
 
-from app.models.user import User
+from app.models.user import User, UserType
 from app.repositories.search import SearchRepository
-from app.schemas.search import SearchCategory, SearchProjectsRead, SearchRead
+from app.schemas.search import (
+    SearchProjectsRead,
+    SearchRead,
+    SearchResultCategory,
+)
 
 
 class SearchService:
@@ -20,7 +24,7 @@ class SearchService:
         user: User,
         *,
         q: str,
-        category: SearchCategory | None,
+        category: SearchResultCategory | None,
         project_id: int | None,
         page: int,
         page_size: int,
@@ -30,6 +34,7 @@ class SearchService:
             db,
             tenant_id=db.info["tenant_id"],
             user_id=user.id,
+            guest=user.user_type == UserType.GUEST,
             q=q,
             category=category,
             project_id=project_id,

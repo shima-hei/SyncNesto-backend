@@ -13,6 +13,8 @@
 2. `scripts/migrate_production.py` によるAlembic migration。通常DBは従来の管理URIを維持し、
    `DEMO_MODE`または`DEMO_DATA_ISOLATED`が有効なら専用DBにも別の`DEMO_MIGRATION_DATABASE_URL`で適用する。
    両方のURIを接続前に検査し、同じhost・不足・runtime role・TLS不備ならデプロイを止める。
+   適用の前に、どちらのDBにもQ&Aへ移していない未決事項がないことを読み取り専用で確かめる。
+   1件でも残っていれば、両方のDBを変更せずに止める。残りは旧版（v1.1）の移行スクリプトで移す。
 3. build済みの成果物をVercelへ本番デプロイ。
 4. 健康確認200と共有キーなしのAPIアクセス403を確認。
 

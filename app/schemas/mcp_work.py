@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import BeforeValidator, Field, PositiveInt, StrictBool
+from pydantic import AliasChoices, BeforeValidator, Field, PositiveInt, StrictBool
 
 from app.schemas import qa, todo
 from app.schemas.mcp_tools import PageInput, ToolInput, WriteInput
@@ -127,9 +127,17 @@ class QaAddLink(QaWrite):
     data: qa.QaLinkCreate
 
 
+# ホストが接続選択に使う link_id を公開入力から外す。旧クライアントの入力と
+# 再送判定用の model_dump は従来の link_id を維持する。
+_RELATION_ID = AliasChoices("relation_id", "link_id")
+
+
 class QaRemoveLink(QaWrite):
     version: PositiveInt
-    link_id: PositiveInt
+    link_id: PositiveInt = Field(
+        validation_alias=_RELATION_ID,
+        description="list_qa_links が返した対象の関連ID（id）",
+    )
 
 
 class DesignRequirement(WriteInput):
@@ -140,5 +148,6 @@ class DesignRequirement(WriteInput):
 
 class UnlinkRequirement(DesignRequirement):
     link_id: PositiveInt = Field(
-        description="get_design_links が返した対象要件への関連ID"
+        validation_alias=_RELATION_ID,
+        description="get_design_links が返した対象要件への関連ID（id）",
     )

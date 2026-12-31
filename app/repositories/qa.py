@@ -21,6 +21,14 @@ QA_CODE_LOCK = 1398362950
 QA_MIGRATED_EVENT = "qa_item.migrated_from_open_issue"
 
 
+def guest_hidden_open_issue_ids() -> Select[tuple[int | None]]:
+    """移行先のQ&Aが社内限定か削除済みで、ゲスト種別に見せない旧未決事項のID。"""
+    return select(QaItem.legacy_open_issue_id).where(
+        QaItem.legacy_open_issue_id.is_not(None),
+        or_(QaItem.visibility != "customer", QaItem.deleted_at.is_not(None)),
+    )
+
+
 @dataclass(frozen=True)
 class QaListFilters:
     """一覧・件数・出力で共通に使う絞り込み。"""

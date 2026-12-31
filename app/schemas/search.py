@@ -18,13 +18,16 @@ SearchKind = Literal[
     "test_case",
     "document",
 ]
+# MCPとリンク候補の種別（SearchKind）は変えず、画面の横断検索だけに加える。
+SearchResultCategory = SearchCategory | Literal["qa", "todo"]
+SearchResultKind = SearchKind | Literal["qa_item", "todo"]
 
 
 class SearchItem(BaseModel):
     """本文を全件転送せず、識別情報と短い一致箇所を返す。"""
 
-    kind: SearchKind
-    category: SearchCategory
+    kind: SearchResultKind
+    category: SearchResultCategory
     id: str
     project_id: int
     project_name: str
@@ -42,6 +45,8 @@ class SearchCounts(BaseModel):
     task: int = 0
     test: int = 0
     document: int = 0
+    qa: int = 0
+    todo: int = 0
 
 
 class SearchRead(BaseModel):

@@ -30,6 +30,7 @@ from app.repositories.specification import TARGETS, SpecificationRepository
 from app.schemas.specification import (
     ApiSpecification,
     ScreenSpecification,
+    SpecificationApprovalRequestRead,
     SpecificationCommentCreate,
     SpecificationCommentRead,
     SpecificationContent,
@@ -38,7 +39,9 @@ from app.schemas.specification import (
     SpecificationLinkRead,
     SpecificationList,
     SpecificationListItem,
+    SpecificationProxyApprovalRead,
     SpecificationRead,
+    SpecificationRevisionRead,
     SpecificationTarget,
     SpecificationUpdate,
 )
@@ -47,6 +50,7 @@ from app.services.authorization import AuthorizationService
 from app.services.body_image import MAX_MOCKUP_IMAGES, retain_body_images
 from app.services.comment_image import bind_comment_images
 from app.services.conflict import raise_if_version_conflict
+from app.services.design_direct_approval import DesignDirectApprovalService
 from app.services.design_mockup import mockup_image_references
 from app.services.design_paths import review_snapshot
 from app.services.design_references import check_design_references
@@ -107,6 +111,7 @@ class SpecificationService:
     def __init__(self):
         self.repository = SpecificationRepository()
         self.authorization = AuthorizationService()
+        self.approvals = DesignDirectApprovalService()
 
     def get(
         self,
@@ -186,6 +191,44 @@ class SpecificationService:
         if revision is None:
             raise NotFoundError(error_messages.SPECIFICATION_REVISION_NOT_FOUND)
         return revision
+
+    def revision_detail(
+        self, db: Session, project_id: int, specification_id: int, number: int
+    ) -> SpecificationRevisionRead:
+        """固定した本文に、代理で記録された承認かどうかを添える。"""
+        result = SpecificationRevisionRead.model_validate(
+            self.revision(db, project_id, specification_id, number)
+        )
+        proxy = self.approvals.repository.proxy_approval(
+            db, project_id, specification_id, number
+        )
+        if proxy is not None:
+            result.proxy_approval = SpecificationProxyApprovalRead.model_validate(proxy)
+        return result
+
+    def approval_request(
+        self, db: Session, project_id: int, specification_id: int, user: User
+    ) -> SpecificationApprovalRequestRead | None:
+        """承認前の確認に使う、対応待ちの承認依頼を返す。"""
+        row = self.get(db, project_id, specification_id, include_content=False)
+        batch = self.approvals.repository.pending_approval(db, project_id, row.id)
+        if batch is None:
+            return None
+        names = {
+            identifier: name
+            for identifier, name in db.execute(
+                select(User.id, User.name).where(
+                    User.id.in_({batch.requester_id, batch.reviewer_id})
+                )
+            )
+        }
+        return SpecificationApprovalRequestRead(
+            requester_name=names.get(batch.requester_id, "メンバー"),
+            reviewer_name=names.get(batch.reviewer_id, "メンバー"),
+            version=self.approvals.repository.target(db, batch, row.id).version,
+            created_at=batch.created_at,
+            requires_proxy_reason=batch.reviewer_id != user.id,
+        )
 
     def list(
         self,
@@ -304,12 +347,30 @@ class SpecificationService:
         user: User,
         *,
         pending_api_acknowledged: bool = False,
+        proxy_reason: str | None = None,
     ):
+        """承認依頼中の承認は、依頼先本人以外なら理由付きの代理として残す。"""
+        approving = status == "approved"
+        batch = (
+            self.approvals.repository.lock_pending_approval(
+                db, project_id, specification_id
+            )
+            if approving
+            else None
+        )
         row = self.lock_for_change(db, project_id, specification_id, user)
         self.check_version(row, version)
+        if approving:
+            self.approvals.check_unchanged(db, project_id, specification_id, batch)
+        reason = None
+        if batch is not None:
+            self.check_locked_permissions(db, project_id, user, "requirement:review")
+            reason = self.approvals.proxy_reason(batch, user, proxy_reason)
         self.stage_status(
             db, row, status, user, pending_api_acknowledged=pending_api_acknowledged
         )
+        if batch is not None:
+            self.approvals.settle(db, batch, row, user, reason)
         self.audit(db, row, user.id, "status_changed")
         return row
 

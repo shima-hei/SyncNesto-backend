@@ -1,8 +1,8 @@
 # AIエージェントからSyncnestoを操作する
 
-登録済みのOAuth client（Codex `syncnesto-codex-local`、Claude Code `syncnesto-claude-code`、
-公開プラグイン `syncnesto-openai-plugin`）は**同じ操作範囲を共有する**。client IDは接続元の識別
-（callbackの登録、同意画面の表示名、接続ごとの失効・監査）にだけ使い、操作範囲をclientで分けない。
+登録済みのOAuth client（Codex `syncnesto-codex-local`、Claude `syncnesto-claude`、
+Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-plugin`）は
+**同じ操作範囲を共有する**。client IDは接続元の識別（callbackの登録、同意画面の表示名、接続ごとの失効・監査）にだけ使い、操作範囲をclientで分けない。
 権限は接続時に選んだProjectと現在の本人権限で毎回判定する。未登録clientには基本28操作以外を開かない。
 
 ## 操作範囲とflag
@@ -228,7 +228,18 @@ claude mcp add --transport http \
 
 Claude Codeの `/mcp` から認証を開始し、同意画面の接続先が「Claude Code」であることを確認する。
 Claude Codeのプラグインとして配布する場合も、同梱する `.mcp.json` の `oauth.clientId` と
-`oauth.callbackPort` に同じ値を設定する。claude.aiのコネクタはcallbackが異なるため、別clientとして追加する。
+`oauth.callbackPort` に同じ値を設定する。claude.aiのコネクタはcallbackが異なるため、別clientの `syncnesto-claude` を使う。
+
+### Claude（claude.ai・デスクトップ・モバイルのチャット）
+
+Claudeのカスタムコネクタ追加画面で次を設定する。
+
+- URL：`https://syncnesto-api.vercel.app/mcp`
+- 認証：OAuthで自分のクライアントを使い、client IDに `syncnesto-claude` を入力する。public clientのためclient secretは空欄にする。
+
+callbackはClaude公式の `https://claude.ai/api/mcp/auth_callback` との完全一致だけを許可し、環境変数での登録は不要。
+変更時はBackendの `CLAUDE_REDIRECT_URI` とFrontendの `lib/mcp/navigation.ts` を同時に更新する。
+同意画面の接続先が「Claude」であることを確認する。
 
 ## ローカル開発
 

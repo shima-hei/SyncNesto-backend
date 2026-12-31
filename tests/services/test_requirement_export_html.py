@@ -9,11 +9,11 @@ from unittest.mock import Mock
 import pytest
 from sqlalchemy.orm import Session
 
+from app.models.qa import QaItem
 from app.models.requirement import (
     Requirement,
     RequirementChangeLog,
     RequirementDocument,
-    RequirementOpenIssue,
     RequirementSection,
     RequirementTargetComment,
 )
@@ -143,19 +143,21 @@ def make_service(monkeypatch, service_class=RequirementExportService):
             description="未所属本文",
         ),
     ]
+    # 未決事項の章は要件定義書に紐付いたQ&Aから作る（OI-003）。
     issues = [
-        RequirementOpenIssue(
-            id=8,
-            document_id=1,
-            issue_code="ISSUE-1",
-            title="未決事項",
-            status="open",
-            related_requirement_id=3,
-            assignee_id=1,
-            due_date=date(2026, 2, 3),
-            impact_scope="影響",
-            description="課題本文",
-            resolution="解決本文",
+        (
+            QaItem(
+                id=8,
+                qa_code="QA-1",
+                title="未決事項",
+                status="awaiting_answer",
+                answerer_id=1,
+                due_date=date(2026, 2, 3),
+                impact_scope="影響",
+                question="課題本文",
+                answer="解決本文",
+            ),
+            3,
         )
     ]
     comments = [
@@ -194,13 +196,13 @@ def make_service(monkeypatch, service_class=RequirementExportService):
     for repo, rows in [
         (service.section_repository, sections),
         (service.requirement_repository, requirements),
-        (service.open_issue_repository, issues),
         (service.target_comment_repository, comments),
         (service.change_log_repository, changes),
     ]:
         monkeypatch.setattr(repo, "list_by_document", lambda *_, values=rows: values)
-    # 紐付いたQ&A（OI-002）はDBなしの出力検証では空にする。
-    monkeypatch.setattr(service.qa_repository, "document_items", lambda *_, **__: [])
+    monkeypatch.setattr(
+        service.qa_repository, "document_items", lambda *_, **__: issues
+    )
     record = Mock()
     monkeypatch.setattr(service.change_log_service, "record", record)
     return service, document, requirements, record
@@ -219,7 +221,8 @@ def export(service, export_format="html", **options):
 
 # 実装前の6f4b7f0から、上の同一入力/同一選択条件で取得した値。
 LEGACY_SHA256 = {
-    "markdown": "d30597f5dec8791f47a1662886730129a360951c88a42a1c5dadf54277287f9d",
+    # OI-003：未決事項の章はQ&Aから作るため、コードと状態の表示だけが変わる。
+    "markdown": "0eee765665b3f90a2ac0c44c41843f6e6d3a6eeaf77016bea8a9a82fc5dc4ca3",
     "html": "c553b0f560b2de5193c28b7f1778e0da5d58b25b4a5f2d6b040ee14e21ba9453",
     "pdf": "3d0810b54bdb2f7ce2c95b6bef7df94e7ea77c0f61508e4adbc624e9d00a8a9c",
 }

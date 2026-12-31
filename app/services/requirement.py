@@ -6,7 +6,6 @@ from app.services.requirement_child import RequirementChildService, RequirementS
 from app.services.requirement_document import RequirementDocumentService
 from app.services.requirement_export import RequirementExportService
 from app.services.requirement_item import RequirementService
-from app.services.requirement_open_issue import RequirementOpenIssueService
 from app.services.requirement_section import RequirementSectionService
 from app.services.requirement_target_comment import RequirementTargetCommentService
 
@@ -16,7 +15,6 @@ __all__ = [
     "RequirementApprovalService",
     "RequirementDocumentService",
     "RequirementExportService",
-    "RequirementOpenIssueService",
     "RequirementSectionService",
     "RequirementService",
     "RequirementSummary",

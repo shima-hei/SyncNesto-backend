@@ -184,7 +184,6 @@ OWNERS = {
 for name in (
     "requirement_sections",
     "requirements",
-    "requirement_open_issues",
     "requirement_approvals",
     "requirement_change_logs",
     "requirement_target_comments",

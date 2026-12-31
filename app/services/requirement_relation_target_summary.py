@@ -5,9 +5,9 @@ from sqlalchemy.orm import Session
 from app.models.requirement import RequirementRelation
 from app.repositories.requirement_document import RequirementDocumentRepository
 from app.repositories.requirement_item import RequirementRepository
-from app.repositories.requirement_open_issue import RequirementOpenIssueRepository
 from app.repositories.requirement_section import RequirementSectionRepository
 from app.schemas.requirement import RequirementRelationTargetSummaryRead
+from app.services.legacy_open_issue import legacy_qa_items
 
 RelationTargetKey = tuple[str, str]
 
@@ -20,7 +20,6 @@ class RequirementRelationTargetSummaryService:
         *,
         requirement_repository: RequirementRepository | None = None,
         section_repository: RequirementSectionRepository | None = None,
-        open_issue_repository: RequirementOpenIssueRepository | None = None,
         document_repository: RequirementDocumentRepository | None = None,
     ) -> None:
         """Serviceを初期化する。
@@ -28,14 +27,10 @@ class RequirementRelationTargetSummaryService:
         Args:
             requirement_repository: 要件Repository。
             section_repository: セクションRepository。
-            open_issue_repository: 未決事項Repository。
             document_repository: 要件定義書Repository。
         """
         self.requirement_repository = requirement_repository or RequirementRepository()
         self.section_repository = section_repository or RequirementSectionRepository()
-        self.open_issue_repository = (
-            open_issue_repository or RequirementOpenIssueRepository()
-        )
         self.document_repository = (
             document_repository or RequirementDocumentRepository()
         )
@@ -81,15 +76,16 @@ class RequirementRelationTargetSummaryService:
                 )
             )
 
-        for issue in self.open_issue_repository.list_by_ids(
-            db,
-            ids_by_type["open_issue"],
-        ):
-            summaries[("open_issue", str(issue.id))] = (
+        # 廃止した未決事項（OI-003）への過去の関連は、移行先Q&Aの元コードと件名で示す。
+        # 削除済みのQ&Aは、未決事項が削除済みだったときと同じく出さない。
+        for issue_id, item in legacy_qa_items(db, ids_by_type["open_issue"]).items():
+            if item.deleted_at is not None:
+                continue
+            summaries[("open_issue", str(issue_id))] = (
                 RequirementRelationTargetSummaryRead(
-                    id=str(issue.id),
-                    code=issue.issue_code,
-                    title=issue.title,
+                    id=str(issue_id),
+                    code=item.legacy_open_issue_code or item.qa_code,
+                    title=item.title,
                 )
             )
 
