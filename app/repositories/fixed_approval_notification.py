@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert
 from app.db.base import Base
 from app.models.notification import Notification, NotificationType
 from app.repositories.guest_fixed_approval import GuestFixedApprovalRepository
+from app.repositories.guest_name import mark_guest_names
 from app.repositories.rbac import (
     active_internal_project_identity,
     project_role_permission,
@@ -251,10 +252,13 @@ class FixedApprovalNotificationRepository:
             if not permitted:
                 continue
             public = source["public_context"] or {}
+            actor_names = mark_guest_names(
+                db, source["project_id"], {source["actor_id"]: source["actor_name"]}
+            )
             snapshot = dict(
                 actor_name=public.get("requester_name", "依頼元")
                 if guest
-                else source["actor_name"],
+                else actor_names[source["actor_id"]],
                 project_name="共有された内容" if guest else source["project_name"],
                 target_title=public["title"]
                 if guest

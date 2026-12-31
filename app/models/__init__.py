@@ -124,6 +124,7 @@ from app.models.task_estimate import TaskEstimateBaseline, TaskEstimateRevision
 from app.models.task_phase import ProjectPhase, ProjectPhaseEvent
 from app.models.task_type import ProjectTaskType
 from app.models.tenant import Tenant, TenantMember
+from app.models.tenant_invitation import TenantInvitation
 from app.models.test_design import (
     ExpectedValue,
     Factor,
@@ -208,6 +209,7 @@ __all__ = [
     "DemoUpload",
     "AccountAction",
     "Tenant",
+    "TenantInvitation",
     "TenantMember",
     "RequestLimit",
     "CommentImage",

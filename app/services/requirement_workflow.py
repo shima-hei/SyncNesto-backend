@@ -25,6 +25,7 @@ from app.models.requirement_workflow import (
     RequirementWorkflowRequest,
 )
 from app.models.user import User, UserType
+from app.repositories.guest_name import mark_guest_names
 from app.repositories.qa import QaRepository
 from app.repositories.requirement_workflow import RequirementWorkflowRepository
 from app.schemas.artifact_release import (
@@ -333,6 +334,8 @@ class RequirementWorkflowService:
     def read_requests(self, db: Session, entries: list[RequirementWorkflowRequest]):
         """固定版と担当者を表示用に結合する。"""
         versions, people, names = self.repository.display_data(db, entries)
+        for project_id in {entry.project_id for entry in entries}:
+            names = mark_guest_names(db, project_id, names)
         binding = RequirementWorkflowGuestBinding
         external = (
             set(

@@ -16,6 +16,13 @@ from app.core.exceptions import EmailUnavailableError, LocalEmailCaptureError
 RESEND_EMAILS_URL = "https://api.resend.com/emails"
 
 
+def mail_name(value: str) -> str:
+    """改行と制御文字を除いて短くし、URLとして解釈される記号を無効にする。"""
+    text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
+    text = text.replace("://", " ").replace("「", "(").replace("」", ")")
+    return text if len(text) <= 60 else text[:60] + "…"
+
+
 @dataclass(frozen=True)
 class OutgoingEmail:
     """配信先と表示内容を保持する。本人確認リンクはreprへ含めない。"""

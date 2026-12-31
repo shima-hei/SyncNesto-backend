@@ -83,6 +83,12 @@ USER_NOT_FOUND = "User not found"
 
 TENANT_ACCESS_DENIED = "この組織にはアクセスできません"
 TENANT_SELECTION_REQUIRED = "組織を選択してください（X-Tenant-ID）"
+TENANT_INVITATION_PENDING = "この宛先への招待は返答待ちです。招待の一覧から送り直せます"
+TENANT_INVITATION_UNAVAILABLE = (
+    "この招待は利用できません。期限や取り消しの有無を招待した人に確認してください"
+)
+TENANT_INVITATION_LOGIN = "登録済みのアカウントでログインし、招待を承諾してください"
+TENANT_MEMBER_EXISTS = "このユーザーは、すでにこの組織のメンバーです"
 TENANT_IDENTITY_NOT_FOUND = "指定された有効なユーザーが見つかりません"
 TENANT_STATUS_REQUIRED = "組織内の利用状態を選択してください"
 TENANT_DISPLAY_NAME_REQUIRED = "組織内の表示名を入力してください"

@@ -527,3 +527,27 @@ def test_guest_question_is_recorded_in_organization_audit_log(guest_qa, db):
         select(AuditLog.tenant_id).where(AuditLog.actor_user_id == users["guest"].id)
     ).all()
     assert tenants and set(tenants) == {project.tenant_id}
+
+
+def test_guest_is_marked_with_the_label_given_by_the_inviter(guest_qa, db):
+    """社員を名乗る氏名にも印を付け、呼び名は社内にだけ見せる。"""
+    project, users, parts, as_ = guest_qa
+    users["guest"].name = "admin"
+    db.commit()
+    asked = ok(
+        as_("guest").post(
+            shared(parts["guest"]), json={"title": "質問", "question": "確認したい"}
+        ),
+        201,
+    )
+    assert asked["asker"]["name"] == "admin（ゲスト）"
+    path = f"/projects/{project.id}/qa-items/{asked['id']}"
+    assert ok(as_("admin").get(path))["asker"]["name"] == "admin（ゲスト：guest窓口）"
+    # 参加を失効した後も、過去の記録の印は残す。
+    revoke(as_("admin"), project, parts["guest"])
+    assert ok(as_("admin").get(path))["asker"]["name"] == "admin（ゲスト：guest窓口）"
+    own = ok(
+        as_("admin").post(f"/projects/{project.id}/qa-items", json={"title": "社内"}),
+        201,
+    )
+    assert own["asker"]["name"] == "admin"

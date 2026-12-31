@@ -42,7 +42,7 @@ from app.schemas.guest_invitation import (
     InvitationRecipientRead,
 )
 from app.services.audit_log import AuditLogService
-from app.services.email import EmailService, OutgoingEmail
+from app.services.email import EmailService, OutgoingEmail, mail_name
 from app.services.publication_access_context import (
     PublicationAccessContext,
     retry_publication_operation,
@@ -52,13 +52,6 @@ from app.services.publication_access_context import (
 def secret_digest(value):
     """ランダムな確認secretの一方向hash。"""
     return hashlib.sha256(value.encode()).hexdigest()
-
-
-def mail_name(value):
-    """改行と制御文字を除いて短くし、URLとして解釈される記号を無効にする。"""
-    text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
-    text = text.replace("://", " ").replace("「", "(").replace("」", ")")
-    return text if len(text) <= 60 else text[:60] + "…"
 
 
 def input_digest(kind, data):

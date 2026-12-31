@@ -25,6 +25,7 @@ from app.models.requirement import RequirementDocument
 from app.models.todo import Todo, TodoLink
 from app.models.user import User, UserType
 from app.repositories.comment_mention import CommentMentionRepository
+from app.repositories.guest_name import mark_guest_names
 from app.repositories.qa import QaListFilters, QaRepository
 from app.repositories.search import SearchRepository
 from app.schemas.qa import (
@@ -102,13 +103,27 @@ def now() -> datetime:
 class QaPresenter:
     """ユーザー・分類を一括で読み込み、行ごとの追加SQLを避ける。"""
 
-    def users(self, db: Session, ids: Iterable[int | None]) -> dict[int, QaUserRead]:
+    def users(
+        self,
+        db: Session,
+        ids: Iterable[int | None],
+        *,
+        project_id: int | None = None,
+        guest: bool = False,
+    ) -> dict[int, QaUserRead]:
+        """案件を指定した場合は、招待ゲストの氏名にゲストの印を付ける。"""
         wanted = {identifier for identifier in ids if identifier is not None}
         if not wanted:
             return {}
-        return {
-            user.id: QaUserRead(id=user.id, name=user.name)
+        names = {
+            user.id: user.name
             for user in db.scalars(select(User).where(User.id.in_(wanted)))
+        }
+        if project_id is not None:
+            names = mark_guest_names(db, project_id, names, show_label=not guest)
+        return {
+            identifier: QaUserRead(id=identifier, name=name)
+            for identifier, name in names.items()
         }
 
     def items(
@@ -126,6 +141,8 @@ class QaPresenter:
                     item.resolved_by,
                 )
             ),
+            project_id=items[0].project_id if items else None,
+            guest=guest,
         )
         category_ids = {item.category_id for item in items if item.category_id}
         categories = (

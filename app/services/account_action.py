@@ -6,7 +6,6 @@ import logging
 import secrets
 from datetime import datetime, timedelta, timezone
 from html import escape
-from typing import Literal
 from uuid import uuid4
 
 from sqlalchemy.exc import IntegrityError
@@ -25,15 +24,15 @@ from app.core.exceptions import (
 from app.core.security import get_password_hash, verify_password
 from app.db.session import session_local
 from app.models.account_action import AccountAction, AccountActionPurpose
+from app.models.tenant import Tenant
 from app.models.user import User
 from app.repositories.account_action import AccountActionRepository
 from app.repositories.mfa import MfaRepository
 from app.schemas.account_action import AccountActionInspection
 from app.services.audit_log import AuditLogService
 from app.services.authorization import AuthorizationService
-from app.services.email import EmailService, OutgoingEmail
+from app.services.email import EmailService, OutgoingEmail, mail_name
 from app.services.login_attempt import LoginAttemptService
-from app.services.onboarding import INITIAL_PASSWORD_LIFETIME
 from app.services.review_account import ReviewAccountService
 
 logger = logging.getLogger(__name__)
@@ -95,40 +94,6 @@ class AccountActionService:
         db.commit()
         self._audit(db, "password_reset.requested", action)
 
-    def send_account_setup(
-        self, db: Session, *, user_id: int, actor_id: int, tenant_id: int
-    ) -> Literal["sent", "failed"]:
-        """新規登録した本人へ、初回パスワードの設定リンクを送る。
-
-        登録は確定済みのため、配信できなくても例外にせず結果を返す。
-        """
-        try:
-            self.email_service.ensure_available()
-            user = self._request_user(db, user_id, actor_id, tenant_id)
-            action = self._issue(
-                db,
-                user,
-                AccountActionPurpose.PASSWORD_RESET,
-                actor_id,
-                tenant_id,
-                setup=True,
-            )
-            db.commit()
-        except EmailUnavailableError:
-            db.rollback()
-            self.audit.record(
-                db,
-                event_type="account.setup.send_failed",
-                tenant_id=tenant_id,
-                actor_user_id=actor_id,
-                target_user_id=user_id,
-                resource_type="user",
-                resource_id=user_id,
-            )
-            return "failed"
-        self._audit(db, "setup.requested", action)
-        return "sent"
-
     def request_email_change(
         self,
         db: Session,
@@ -144,7 +109,9 @@ class AccountActionService:
             return
         self.email_service.ensure_available()
         user = self._request_user(db, user_id, actor_id, tenant_id)
-        self._check_new_email(db, user, new_email)
+        # 組織の管理者には、変更先が登録済みかどうかを伝えない。
+        # 使えないアドレスは、本人が承認する時点で断る。
+        self._check_new_email(db, user, new_email, reveal_used=tenant_id is None)
         action = self._issue(
             db,
             user,
@@ -300,11 +267,18 @@ class AccountActionService:
         ):
             raise ForbiddenError()
 
-    def _check_new_email(self, db: Session, user: User, new_email: str) -> None:
+    @staticmethod
+    def _organization_name(db: Session, tenant_id: int) -> str:
+        """名称は組織が自由に付けられるため、リンクに見せかけられない形にする。"""
+        return mail_name(db.get_one(Tenant, tenant_id).name)
+
+    def _check_new_email(
+        self, db: Session, user: User, new_email: str, *, reveal_used: bool = True
+    ) -> None:
         """既存Identityの所有メールを奪わない。最終確定時にも再確認する。"""
         if new_email == user.email:
             raise BadRequestError(error_messages.ACCOUNT_ACTION_SAME_EMAIL)
-        if self.repository.email_in_use(db, new_email):
+        if reveal_used and self.repository.email_in_use(db, new_email):
             raise EmailAlreadyRegisteredError()
 
     @staticmethod
@@ -324,18 +298,11 @@ class AccountActionService:
         actor_id: int | None,
         tenant_id: int | None,
         new_email: str | None = None,
-        *,
-        setup: bool = False,
     ) -> AccountAction:
         """暗号学的乱数を生成し、DBにはハッシュと送信受付IDだけ保存する。"""
         raw_token = secrets.token_urlsafe(32)
         now = datetime.now(timezone.utc)
-        # 登録直後の案内はすぐ開かれるとは限らないため、初回設定の期限に揃える。
-        lifetime = (
-            INITIAL_PASSWORD_LIFETIME
-            if setup
-            else timedelta(seconds=settings.account_action_expire_seconds)
-        )
+        lifetime = timedelta(seconds=settings.account_action_expire_seconds)
         action = AccountAction(
             id=uuid4(),
             user_id=user.id,
@@ -356,21 +323,8 @@ class AccountActionService:
             else "/confirm-email-change"
         )
         link = f"{settings.frontend_public_url.rstrip('/')}{path}#token={raw_token}"
-        valid_for = (
-            f"{lifetime.days}日"
-            if setup
-            else f"{settings.account_action_expire_seconds // 60}分"
-        )
-        if setup:
-            subject = "アカウントの初回設定"
-            explanation = (
-                "組織の管理者がこのメールアドレスでアカウントを登録しました。"
-                "受信者本人がパスワードを設定すると利用を開始できます。"
-                "管理者はパスワードを指定・確認できません。"
-                "期限が切れた場合は、ログイン画面の"
-                "「パスワードを忘れた方」から設定できます。"
-            )
-        elif purpose == AccountActionPurpose.PASSWORD_RESET:
+        valid_for = f"{settings.account_action_expire_seconds // 60}分"
+        if purpose == AccountActionPurpose.PASSWORD_RESET:
             subject = "パスワードの再設定"
             explanation = (
                 "受信者本人が新しいパスワードを設定してください。"
@@ -393,9 +347,7 @@ class AccountActionService:
             if actor_id is None or actor_id == user.id
             else "システム運営者による申請"
             if tenant_id is None
-            else "組織管理者による登録"
-            if setup
-            else "組織管理者による申請"
+            else f"「{self._organization_name(db, tenant_id)}」の組織管理者による申請"
         )
         text = (
             f"{requester}: {subject}\n{explanation}\n\n"

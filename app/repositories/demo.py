@@ -116,7 +116,7 @@ class DemoRepository:
                         table.c.actor_user_id.in_(users),
                         table.c.target_user_id.in_(users),
                     )
-            elif name in {"tenant_members", "account_actions"}:
+            elif name in {"tenant_members", "tenant_invitations", "account_actions"}:
                 condition = table.c.tenant_id == tenant_id
             elif name in {
                 "sessions",
