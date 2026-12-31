@@ -5,7 +5,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.exceptions import ForbiddenError, NotFoundError
-from app.core.mcp import CLAUDE_CODE_CLIENT_ID, CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import (
+    CLAUDE_CLIENT_ID,
+    CLAUDE_CODE_CLIENT_ID,
+    CLIENT_ID,
+    PLUGIN_CLIENT_ID,
+)
 from app.models.mcp import McpConnection
 from app.models.user import User
 from app.schemas.mcp_tools import McpOperation
@@ -154,11 +159,13 @@ def test_public_calls_require_both_publication_and_current_permission(
 
 
 @pytest.mark.parametrize("design", [False, True])
-@pytest.mark.parametrize("client_id", [CLAUDE_CODE_CLIENT_ID, PLUGIN_CLIENT_ID])
+@pytest.mark.parametrize(
+    "client_id", [CLAUDE_CLIENT_ID, CLAUDE_CODE_CLIENT_ID, PLUGIN_CLIENT_ID]
+)
 def test_registered_clients_share_codex_catalog(
     monkeypatch, enabled_domains, design, client_id
 ):
-    """Claude Code・公開pluginはCodexと同じ開発・設計操作を同じflagで提示する。"""
+    """Claude系・公開pluginはCodexと同じ開発・設計操作を同じflagで提示する。"""
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     monkeypatch.setattr(settings, "mcp_design_tools_enabled", design)
     monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", False)
