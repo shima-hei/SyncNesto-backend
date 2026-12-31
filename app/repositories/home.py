@@ -60,6 +60,44 @@ class HomeRepository:
             scope = scope.where(ProjectMember.role_id.in_(allowed_roles))
         return scope
 
+    def task_scope(self, user_id: int) -> tuple:
+        """本人が担当する未完了タスクのうち、閲覧できる案件のもの。"""
+        projects = self.permitted_projects(user_id, ("project:read", "task:read"))
+        return (
+            Task.project_id.in_(projects.with_only_columns(Project.id)),
+            Task.deleted_at.is_(None),
+            Task.assignee_id == user_id,
+            Task.status.not_in(FINISHED_STATUSES),
+        )
+
+    def todo_scope(self, user_id: int, *, guest: bool) -> tuple:
+        """本人が担当する未完了のToDo。ゲストには返さない（Q-03）。"""
+        projects = self.permitted_projects(user_id, ("project:read", "todo:read"))
+        return (
+            Todo.project_id.in_(projects.with_only_columns(Project.id)),
+            Todo.deleted_at.is_(None),
+            Todo.assignee_id == user_id,
+            Todo.is_done.is_(False),
+            *((false(),) if guest else ()),
+        )
+
+    def qa_scope(self, user_id: int, *, guest: bool) -> tuple:
+        """閲覧できるQ&A。ゲストには社内限定を返さない（Q-03）。"""
+        projects = self.permitted_projects(user_id, ("project:read", "qa:read"))
+        return (
+            QaItem.project_id.in_(projects.with_only_columns(Project.id)),
+            QaItem.deleted_at.is_(None),
+            *((QaItem.visibility == "customer",) if guest else ()),
+        )
+
+    @staticmethod
+    def qa_mine(user_id: int):
+        """本人の番のQ&A。回答者で回答待ちか、質問者で確認待ち。"""
+        return or_(
+            (QaItem.answerer_id == user_id) & (QaItem.status == "awaiting_answer"),
+            (QaItem.asker_id == user_id) & (QaItem.status == "awaiting_confirmation"),
+        )
+
     def work(
         self,
         db: Session,
@@ -69,15 +107,7 @@ class HomeRepository:
         limit: int,
     ) -> tuple[dict, dict, list[dict]]:
         """本人の未完了タスクを期限・優先度順で上限付き取得する。"""
-        project_ids = self.member_projects(
-            user_id, permissions, tasks=True
-        ).with_only_columns(Project.id)
-        scope = (
-            Task.project_id.in_(project_ids),
-            Task.deleted_at.is_(None),
-            Task.assignee_id == user_id,
-            Task.status.not_in(FINISHED_STATUSES),
-        )
+        scope = self.task_scope(user_id)
         near_date = today + timedelta(days=NEAR_DUE_DAYS)
         open_tasks = select(Task.due_date).where(*scope).subquery()
         buckets = due_buckets(db, open_tasks, open_tasks.c.due_date, today)
@@ -218,33 +248,11 @@ class HomeRepository:
         ゲストにはToDoと社内限定のQ&Aを件数にも含めない。kindは一覧だけを絞る。
         """
         last_due = today + timedelta(days=todo_within_days)
-        todo_projects = self.permitted_projects(
-            user_id, ("project:read", "todo:read")
-        ).with_only_columns(Project.id)
-        qa_projects = self.permitted_projects(
-            user_id, ("project:read", "qa:read")
-        ).with_only_columns(Project.id)
-        todo_scope = (
-            Todo.project_id.in_(todo_projects),
-            Todo.deleted_at.is_(None),
-            Todo.assignee_id == user_id,
-            Todo.is_done.is_(False),
-            *((false(),) if guest else ()),
-        )
+        todo_scope = self.todo_scope(user_id, guest=guest)
         editable_projects = self.permitted_projects(
             user_id, ("project:read", "todo:update")
         ).with_only_columns(Project.id)
-        mine = or_(
-            (QaItem.answerer_id == user_id) & (QaItem.status == "awaiting_answer"),
-            (QaItem.asker_id == user_id) & (QaItem.status == "awaiting_confirmation"),
-        )
-        qa_scope = [
-            QaItem.project_id.in_(qa_projects),
-            QaItem.deleted_at.is_(None),
-            mine,
-        ]
-        if guest:
-            qa_scope.append(QaItem.visibility == "customer")
+        qa_scope = (*self.qa_scope(user_id, guest=guest), self.qa_mine(user_id))
         todo_counts = db.execute(
             select(
                 func.count(Todo.id).label("todo_open"),

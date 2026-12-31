@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.dependencies.models import Dependant
 from fastapi.routing import APIRoute
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import settings
@@ -69,6 +69,28 @@ def test_budgets_do_not_wait_for_request_connections(small_pool: None) -> None:
         consume_mfa_budget("user:1", "192.0.2.1")
         consume_email_request_budget("user:1", "192.0.2.1")
         assert consume_request_budget("192.0.2.1", False) == 0
+
+
+def test_connections_closed_while_idle_are_replaced() -> None:
+    """使わない間にDB側から切られた接続を、次の要求へそのまま渡さない。"""
+    primary = sessions.engine
+    demo = sessions._demo_factory.__wrapped__(
+        primary.url.render_as_string(hide_password=False)
+    ).kw["bind"]
+    admin = create_engine(primary.url)
+    try:
+        for engine in (primary, sessions.independent_engine(primary, "limit"), demo):
+            with engine.connect() as connection:
+                pid = connection.scalar(text("SELECT pg_backend_pid()"))
+            with admin.connect() as connection:
+                assert connection.scalar(
+                    text("SELECT pg_terminate_backend(:pid, 5000)"), {"pid": pid}
+                )
+            with engine.connect() as connection:
+                assert connection.scalar(text("SELECT pg_backend_pid()")) != pid
+    finally:
+        demo.dispose()
+        admin.dispose()
 
 
 def test_burst_of_nested_transactions_completes(

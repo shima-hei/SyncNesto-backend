@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.models.demo import DemoSession
 from app.models.document import DocumentAttachment, ProjectDocument
 from app.models.project import Project, ProjectMember
+from app.models.qa import QaItem
 from app.models.rbac import Permission, Role, RolePermission
 from app.models.requirement import Requirement, RequirementDocument
 from app.models.specification import Specification
@@ -25,6 +26,7 @@ from app.models.test_design import (
 from app.models.test_design import (
     TestItem as Item,
 )
+from app.models.todo import Todo
 from app.models.user import UserType
 from app.repositories.rbac import RbacRepository
 from tests.helpers.auth import authorize_as
@@ -87,7 +89,15 @@ def context(client, db, create_test_user, create_test_project, assign_project_ro
             source_hash="a" * 64,
             actual_result=token,
         )
-        db.add_all([requirement, item, case])
+        qa = QaItem(
+            project_id=project.id,
+            qa_code="QA-1",
+            title="質問",
+            question="確認です",
+            answer=token,
+        )
+        todo = Todo(project_id=project.id, title="作業", note=token)
+        db.add_all([requirement, item, case, qa, todo])
         db.commit()
         return dict(
             requirement_document=reqdoc,
@@ -97,6 +107,8 @@ def context(client, db, create_test_user, create_test_project, assign_project_ro
             test_item=item,
             test_case=case,
             document=document,
+            qa_item=qa,
+            todo=todo,
         )
 
     return dict(user=user, projects=projects, members=members, seed=seed)
@@ -114,8 +126,10 @@ def test_all_kinds_body_counts_and_project_filters(client, context):
     own = context["seed"](context["projects"][0])
     context["seed"](context["projects"][2])
     result = search(client)
-    assert result["total"] == 7
-    assert result["counts"] == dict(requirement=2, task=1, test=3, document=1)
+    assert result["total"] == 9
+    assert result["counts"] == dict(
+        requirement=2, task=1, test=3, document=1, qa=1, todo=1
+    )
     assert {r["kind"] for r in result["items"]} == set(own)
     assert all("横断キーワード" in r["excerpt"] for r in result["items"])
     assert all(r["project_name"] == "参加A" for r in result["items"])
@@ -126,7 +140,7 @@ def test_all_kinds_body_counts_and_project_filters(client, context):
     for project in context["projects"][1:]:
         assert search(client, project_id=project.id)["total"] == 0
     assert search(client, project_id=999999)["counts"] == dict(
-        requirement=0, task=0, test=0, document=0
+        requirement=0, task=0, test=0, document=0, qa=0, todo=0
     )
 
 
@@ -288,7 +302,7 @@ def test_literal_wildcards_case_insensitive_rank_and_bounded_excerpt(
     )
     for q in ("%", "_", "\\", "literal%_\\search"):
         result = search(client, q=q)
-        assert result["total"] == 7
+        assert result["total"] == 9
         assert all(len(r["excerpt"]) <= 240 for r in result["items"])
         assert all("Literal%_\\Search" in r["excerpt"] for r in result["items"])
     rows["task"].title = "Literal%_\\Search"
@@ -305,6 +319,8 @@ def test_literal_wildcards_case_insensitive_rank_and_bounded_excerpt(
         ("test_plan:read", 2),
         ("test_case:read", 1),
         ("document:read", 1),
+        ("qa:read", 1),
+        ("todo:read", 1),
         (None, 0),
     ],
 )
@@ -338,7 +354,8 @@ def test_removed_membership_deleted_parents_and_spacer_are_excluded(
     rows = context["seed"](context["projects"][0])
     rows["requirement_document"].deleted_at = datetime.now(UTC)
     rows["test_design"].deleted_at = datetime.now(UTC)
-    rows["document"].deleted_at = datetime.now(UTC)
+    for kind in ("document", "qa_item", "todo"):
+        rows[kind].deleted_at = datetime.now(UTC)
     db.commit()
     assert search(client)["total"] == 1
     rows["test_design"].deleted_at = None
@@ -397,7 +414,7 @@ def test_tenant_selection_limits_shared_identity(client, db, context):
     context["seed"](project)
     client.headers["X-Tenant-ID"] = str(tenant.id)
     result = search(client)
-    assert result["total"] == 7
+    assert result["total"] == 9
     assert {r["project_id"] for r in result["items"]} == {project.id}
     assert client.get("/search/projects").json()["items"][0]["name"] == "別組織案件"
     both = [
@@ -422,6 +439,82 @@ def test_tenant_selection_limits_shared_identity(client, db, context):
     ] == [context["projects"][0].id]
 
 
+def test_specification_text_is_readable_and_ignores_json_structure(client, db, context):
+    """設計書は書かれた文章だけを照合し、JSONの項目名や区分値を見せない。"""
+    project, user = context["projects"][0], context["user"]
+
+    def add(title, content, summary=""):
+        db.add(
+            Specification(
+                project_id=project.id,
+                kind=content["type"],
+                title=title,
+                summary=summary,
+                content=content,
+                created_by=user.id,
+                updated_by=user.id,
+            )
+        )
+
+    add(
+        "受注",
+        {
+            "type": "database",
+            "notes": "",
+            "namespace": "public",
+            "columns": [
+                {
+                    "id": str(uuid4()),
+                    "name": "取引先コード",
+                    "description": "与信確認で使う",
+                }
+            ],
+        },
+        summary="受注の台帳",
+    )
+    add(
+        "注文画面",
+        {
+            "type": "screen",
+            "fields": [{"name": "区分", "choices": ["特急便", "通常便"]}],
+            "mockups": [
+                {
+                    "name": "初期表示",
+                    "html": "<style>.限定色{}</style><b class='枠線'>確定ボタン</b>",
+                    "css": ".限定色{color:red}",
+                }
+            ],
+        },
+    )
+    db.commit()
+
+    item = search(client, q="与信確認")["items"][0]
+    assert item["title"] == "受注"
+    assert "取引先コード" in item["excerpt"] and "与信確認で使う" in item["excerpt"]
+    assert not set('{}[]"') & set(item["excerpt"])
+    # 名称だけが一致したときは、無関係な本文ではなく要約を返す。
+    assert search(client, q="受注")["items"][0]["excerpt"] == "受注の台帳"
+    for q in ("特急便", "確定ボタン"):
+        assert [r["title"] for r in search(client, q=q)["items"]] == ["注文画面"]
+        assert q in search(client, q=q)["items"][0]["excerpt"]
+    for q in ("columns", "database", "限定色", "枠線"):
+        assert search(client, q=q)["total"] == 0
+
+
+def test_guest_never_sees_todos_or_internal_questions(client, db, context):
+    """ゲストにはToDoと社内限定のQ&Aを、件数にも含めない。"""
+    rows = context["seed"](context["projects"][0])
+    context["user"].user_type = UserType.GUEST
+    db.commit()
+    counts = search(client)["counts"]
+    assert (counts["qa"], counts["todo"]) == (0, 0)
+    rows["qa_item"].visibility = "customer"
+    db.commit()
+    result = search(client)
+    assert (result["counts"]["qa"], result["counts"]["todo"]) == (1, 0)
+    assert "todo" not in {r["kind"] for r in result["items"]}
+
+
 def test_stable_pagination_and_fixed_query_count(client, db, context):
     """案件数が増えてもクエリ数を増やさず、ページに重複・欠落を作らない。"""
     for project in context["projects"][:2]:
@@ -441,11 +534,14 @@ def test_stable_pagination_and_fixed_query_count(client, db, context):
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", record)
     third = search(client, page=3, page_size=5)
+    fourth = search(client, page=4, page_size=5)
     ids = [
-        (r["kind"], r["id"]) for page in (first, second, third) for r in page["items"]
+        (r["kind"], r["id"])
+        for page in (first, second, third, fourth)
+        for r in page["items"]
     ]
-    assert len(ids) == len(set(ids)) == 14
-    assert first["total"] == second["total"] == 14
+    assert len(ids) == len(set(ids)) == 18
+    assert first["total"] == second["total"] == 18
     assert first["items"] == search(client, page_size=5)["items"]
     candidates = client.get(
         "/search/projects", params={"q": "参加B", "page_size": 1}
@@ -492,7 +588,9 @@ def test_project_read_is_required_and_deleted_projects_disappear(client, db, con
     )
     context["projects"][0].deleted_at = datetime.now(UTC)
     db.commit()
-    assert search(client)["counts"] == dict(requirement=0, task=0, test=0, document=0)
+    assert search(client)["counts"] == dict(
+        requirement=0, task=0, test=0, document=0, qa=0, todo=0
+    )
 
 
 def test_more_projects_do_not_add_queries(
@@ -519,7 +617,7 @@ def test_more_projects_do_not_add_queries(
             )
         db.commit()
         statements.clear()
-        assert search(client)["total"] == 19
+        assert search(client)["total"] == 21
         assert len(statements) == initial
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", record)

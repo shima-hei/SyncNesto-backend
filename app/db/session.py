@@ -41,10 +41,15 @@ REQUEST_CONCURRENCY = POOL_SIZE + POOL_OVERFLOW
 # 値の確認が必要なローカル調査だけ、SQL_ECHO=trueで表示する（公開環境では使えない）。
 HIDE_PARAMETERS = not settings.sql_echo
 
+# 使わない間にDBや中継側が閉じた接続を渡すと、その要求が失敗する。
+# 渡す直前に疎通を確認し、切れていれば新しい接続へ替える。
+CHECK_BEFORE_USE = True
+
 engine = create_engine(
     settings.database_url,
     echo=settings.sql_echo,
     hide_parameters=HIDE_PARAMETERS,
+    pool_pre_ping=CHECK_BEFORE_USE,
     connect_args=connect_args,
     pool_size=POOL_SIZE,
     max_overflow=POOL_OVERFLOW,
@@ -66,6 +71,7 @@ def independent_engine(
         primary.url,
         echo=settings.sql_echo,
         hide_parameters=HIDE_PARAMETERS,
+        pool_pre_ping=CHECK_BEFORE_USE,
         connect_args=connect_args,
         pool_size=1,
         max_overflow=3,
@@ -98,6 +104,7 @@ def _demo_factory(database_url: str) -> sessionmaker[Session]:
         database_url,
         echo=settings.sql_echo,
         hide_parameters=HIDE_PARAMETERS,
+        pool_pre_ping=CHECK_BEFORE_USE,
         connect_args=connect_args,
     )
     return sessionmaker(

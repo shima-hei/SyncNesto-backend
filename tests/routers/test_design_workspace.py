@@ -707,14 +707,23 @@ def test_proxy_approval_leaves_other_targets_for_the_reviewer(
     (first, second), request = request_approval(
         client, project, specs, reviewer, count=2
     )
+    (waiting,) = client.get("/home/waiting").json()["items"]
+    assert waiting["type"] == "design_approval"
+    assert waiting["id"] == waiting["request_id"] == request["id"]
+    assert waiting["title"] == f"{first['title']} ほか1件"
+    assert waiting["person_name"] == reviewer.name
+    assert client.get("/home/my-work").json()["kind_counts"]["review"] == 0
     proxied = approve(client, specs, first, proxy_reason="電話で承認")
     assert proxied.status_code == 200, proxied.text
+    assert client.get("/home/waiting").json()["items"][0]["title"] == second["title"]
     base = f"{workspace(project)}/review-requests"
     (pending,) = client.get(base).json()
     assert pending["status"] == "pending"
     assert client.get(f"{specs}/{second['id']}").json()["status"] == "in_review"
 
     authorize_as(client, reviewer)
+    mine = client.get("/home/my-work").json()
+    assert [row["type"] for row in mine["items"]] == ["design_approval"]
     decided = client.post(
         f"{base}/{request['id']}/decision", json={"status": "approved"}
     )
