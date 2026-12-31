@@ -30,6 +30,7 @@ def test_api_versions_keep_contract_and_exclude_operational_routes(client, monke
         "/v1/internal/demo/cleanup",
         "/v1/internal/trash/cleanup",
         "/v1/internal/approval-mail/deliver",
+        "/v1/internal/deadline-reminders/deliver",
         "/v2/auth/me",
     ):
         assert client.get(path, headers=headers).status_code == 404

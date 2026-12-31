@@ -9,13 +9,14 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 from app.models.comments import db_comment
 
-COMMENT_KINDS = ("task", "requirement", "specification", "test_design")
+COMMENT_KINDS = ("task", "requirement", "specification", "test_design", "qa")
 BODY_KINDS = (
     "body_task",
     "body_requirement",
     "body_specification",
     "body_test_design",
     "body_document",
+    "body_qa",
 )
 IMAGE_KINDS_SQL = ", ".join(f"'{kind}'" for kind in (*COMMENT_KINDS, *BODY_KINDS))
 
@@ -29,7 +30,8 @@ class CommentImage(Base):
             "(CASE WHEN task_comment_id IS NULL THEN 0 ELSE 1 END) + "
             "(CASE WHEN requirement_comment_id IS NULL THEN 0 ELSE 1 END) + "
             "(CASE WHEN specification_comment_id IS NULL THEN 0 ELSE 1 END) + "
-            "(CASE WHEN test_comment_id IS NULL THEN 0 ELSE 1 END) <= 1",
+            "(CASE WHEN test_comment_id IS NULL THEN 0 ELSE 1 END) + "
+            "(CASE WHEN qa_comment_id IS NULL THEN 0 ELSE 1 END) <= 1",
             name="ck_comment_images_one_owner",
         ),
         CheckConstraint(
@@ -37,7 +39,8 @@ class CommentImage(Base):
             "(task_comment_id IS NULL OR kind = 'task') AND "
             "(requirement_comment_id IS NULL OR kind = 'requirement') AND "
             "(specification_comment_id IS NULL OR kind = 'specification') AND "
-            "(test_comment_id IS NULL OR kind = 'test_design')",
+            "(test_comment_id IS NULL OR kind = 'test_design') AND "
+            "(qa_comment_id IS NULL OR kind = 'qa')",
             name="ck_comment_images_owner_kind",
         ),
         {"comment": db_comment("コメント画像", "専用の非公開画像と投稿の所属")},
@@ -82,6 +85,11 @@ class CommentImage(Base):
         ForeignKey("test_design_comments.id", ondelete="CASCADE"),
         index=True,
         comment="テスト設計コメント",
+    )
+    qa_comment_id: Mapped[int | None] = mapped_column(
+        ForeignKey("qa_comments.id", ondelete="CASCADE"),
+        index=True,
+        comment="Q&Aコメント",
     )
 
 

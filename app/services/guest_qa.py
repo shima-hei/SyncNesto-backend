@@ -34,7 +34,9 @@ from app.services.publication_access_context import (
 )
 from app.services.qa import QaService, is_guest
 from app.services.qa_comment import QaCommentService
+from app.services.qa_image import guest_image
 from app.services.qa_transfer import QaExportFile, QaExportService
+from app.services.storage import StorageService
 
 
 class GuestQaService:
@@ -134,6 +136,25 @@ class GuestQaService:
     ) -> QaItemRead:
         with self.scope(original, user, participation_id) as (db, actor, project_id):
             return self.items.read(db, actor, project_id, qa_id)
+
+    @retry_publication_operation
+    def image(
+        self,
+        original: Session,
+        user: User,
+        participation_id: UUID,
+        qa_id: int,
+        image_id: UUID,
+    ) -> tuple[bytes, str]:
+        """顧客公開の質問・回答・顧客向けコメントで使っている画像だけを返す。"""
+        with self.scope(original, user, participation_id) as (db, actor, project_id):
+            item = self.items.get_visible(db, actor, project_id, qa_id)
+            image = guest_image(db, item, image_id)
+            return StorageService().for_session(db).read_uploaded_object(
+                key=image.storage_key,
+                content_type=image.content_type,
+                byte_size=image.byte_size,
+            ), image.content_type
 
     @retry_publication_operation
     def comment_list(

@@ -6,8 +6,9 @@ from uuid import UUID
 
 from fastapi import APIRouter, File, Response, UploadFile
 
+from app.core import error_messages
 from app.core.config import settings
-from app.core.exceptions import BadRequestError, NotFoundError
+from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.routers.comment_images import Actor, Db
 from app.schemas.comment_image import CommentImageRead
 from app.schemas.file_upload import (
@@ -18,6 +19,8 @@ from app.schemas.file_upload import (
 from app.services.authorization import AuthorizationService
 from app.services.body_image import BodyImageKind, BodyImageService
 from app.services.comment_image import DRAFT_RETENTION, MAX_COMMENT_IMAGE_BYTES
+from app.services.qa import is_guest
+from app.services.qa_image import guest_can_view_body_image
 from app.services.shared_publication import SharedPublicationService
 
 router = APIRouter(tags=["body-images"])
@@ -31,6 +34,7 @@ PERMISSIONS = {
     "specification": ("document:read", "document:create", "document:update"),
     "test_design": ("test_plan:read", "test_plan:create", "test_plan:update"),
     "task": ("task:read", "task:create", "task:update"),
+    "qa": ("qa:read", "qa:create", "qa:update"),
 }
 
 
@@ -44,6 +48,8 @@ def allow(db: Db, project_id: int, user: Actor, kind: str, *, write=False) -> No
         for permission in (edit if write else [read])
     ):
         raise NotFoundError()
+    if write and kind == "qa" and is_guest(user):
+        raise ForbiddenError(error_messages.QA_IMAGE_FORBIDDEN)
 
 
 @router.post(BASE + "/upload-plan", response_model=FileUploadPlan)
@@ -116,6 +122,8 @@ def view_body_image(image_id: UUID, db: Db, user: Actor):
         row.uploaded_by != user.id
         or row.created_at < datetime.now(UTC) - DRAFT_RETENTION
     ):
+        raise NotFoundError()
+    if is_guest(user) and not guest_can_view_body_image(db, row):
         raise NotFoundError()
     return body_image_response(service.content(db, row), row.content_type)
 

@@ -61,6 +61,7 @@ class IngressMiddleware(BaseHTTPMiddleware):
                 "/internal/demo/cleanup",
                 "/internal/trash/cleanup",
                 "/internal/approval-mail/deliver",
+                "/internal/deadline-reminders/deliver",
             }
             and request.method == "GET"
         ):

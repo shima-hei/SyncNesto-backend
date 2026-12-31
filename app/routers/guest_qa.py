@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from app.core.auth import get_current_user, require_project_permission
 from app.models.user import User
 from app.routers.artifact_releases import Db
+from app.routers.body_images import body_image_response
 from app.routers.guest_invitations import InvitationRoute
 from app.routers.qa import export_response
 from app.schemas.qa import (
@@ -141,6 +142,16 @@ def withdraw_shared_qa_item(
 ):
     """自分の質問を取り下げる。"""
     return service.withdraw(db, user, participation_id, qa_id, data)
+
+
+@router.get("/{qa_id}/images/{image_id}", response_class=Response)
+def view_shared_qa_image(
+    participation_id: UUID, qa_id: int, image_id: UUID, db: Db, user: Guest
+):
+    """顧客公開の質問に表示する画像を、毎回参加資格を確かめて配信する。"""
+    return body_image_response(
+        *service.image(db, user, participation_id, qa_id, image_id)
+    )
 
 
 @router.get("/{qa_id}/comments", response_model=QaCommentList)

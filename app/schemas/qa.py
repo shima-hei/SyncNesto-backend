@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+from app.schemas.comment_image import CommentImageCreateFields, CommentImageReadFields
 from app.schemas.comment_mention import CommentMentionOccurrence
 from app.schemas.smart_link import SmartLinkRead
 
@@ -266,6 +267,10 @@ class QaCommentCreate(BaseModel):
     _body = field_validator("body")(_strip_required)
 
 
+class QaCommentPost(QaCommentCreate, CommentImageCreateFields):
+    """画面からの投稿。MCPの入力には画像を含めない。"""
+
+
 class QaCommentUpdate(BaseModel):
     """本文の編集。公開先は変えられない。"""
 
@@ -278,7 +283,7 @@ class QaCommentUpdate(BaseModel):
     _body = field_validator("body")(_strip_required)
 
 
-class QaCommentRead(BaseModel):
+class QaCommentRead(CommentImageReadFields):
     """コメント。"""
 
     id: int

@@ -90,6 +90,8 @@ Orval生成クライアントを既存BFF `/api/notifications` 経由で利用�
 5. フロントの表示テンプレートと遷移resolverを追加する。HeaderやHOMEを別実装する必要はない。
 6. リアルタイム化する場合も生成ポリシーを維持し、UIの再取得トリガーだけを置き換える。
 
+`qa_due` / `todo_due`（期限のお知らせ）は操作者のない通知。表示文では`actor_name`を使わない。生成条件は [期限のお知らせ](deadline-reminders.md) を参照する。
+
 ## Migrationと検証
 
 Migration: `a83d6e91b402_add_notifications.py`。`uv run alembic upgrade head` で適用する。

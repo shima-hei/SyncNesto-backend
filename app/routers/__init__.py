@@ -19,6 +19,7 @@ from app.routers import (
     auth,
     body_images,
     comment_images,
+    deadline_reminder,
     deleted_data_cleanup,
     demo,
     design_workspace,
@@ -142,6 +143,7 @@ def register_routers(app: FastAPI) -> None:
     app.include_router(demo.cleanup_router)
     app.include_router(deleted_data_cleanup.router)
     app.include_router(approval_mail_delivery.router)
+    app.include_router(deadline_reminder.router)
     app.include_router(health.router)
     include_business_routers(app.router)
 

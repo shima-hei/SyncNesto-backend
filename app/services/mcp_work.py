@@ -98,7 +98,8 @@ def read_work(db: Session, user: User, name: str, data) -> dict:
         "page": data.page,
         "page_size": data.page_size,
         "items": [
-            item.model_dump(mode="json")
+            # 画像は画面だけで扱い、MCPの応答の形は変えない。
+            item.model_dump(mode="json", exclude={"images"})
             for item in items[start : start + data.page_size]
         ],
     }

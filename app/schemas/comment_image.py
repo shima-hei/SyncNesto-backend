@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
-CommentImageKind = Literal["task", "requirement", "specification", "test_design"]
+CommentImageKind = Literal["task", "requirement", "specification", "test_design", "qa"]
 MAX_COMMENT_IMAGES = 4
 
 
