@@ -262,8 +262,23 @@ def test_home_review_assignments_span_projects_and_respect_membership(
     other = client.get(path, params={"page_size": 1, "page": 2})
     assert other.json()["items"][0]["id"] == first["id"]
 
+    mine = client.get("/home/my-work", params={"kind": "review"}).json()
+    assert mine["total"] == 2 and mine["waiting_total"] == 0
+    assert {(row["type"], row["code"]) for row in mine["items"]} == {
+        ("requirement_review", "R-001")
+    }
+    assert {row["request_id"] for row in mine["items"]} == {first["id"], second["id"]}
+    authorize_as(client, issuer)
+    waiting = client.get("/home/waiting").json()
+    assert waiting["total"] == waiting["kind_counts"]["review"] == 2
+    assert waiting["items"][0]["person_name"] == reviewer.name
+    assert waiting["items"][0]["pending_count"] == 1
+    assert client.get("/home/my-work").json()["total"] == 0
+    authorize_as(client, reviewer)
+
     membership.deleted_at = datetime.now(UTC)
     db.commit()
+    assert client.get("/home/my-work").json()["kind_counts"]["review"] == 1
     visible = client.get(path).json()
     assert visible["total"] == 1
     assert [entry["id"] for entry in visible["items"]] == [first["id"]]
