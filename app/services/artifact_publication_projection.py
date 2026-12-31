@@ -33,6 +33,7 @@ from app.services.artifact_test_design import (
     MAX_GRAPH_NODE_BYTES,
 )
 
+UNPUBLISHED_DESIGN_NAME = "公開対象外の設計"
 PUBLIC_GRAPH_SCHEMA = "public-test-design-v1"
 NAMESPACE = UUID("86ca4166-04b2-4d70-8bc2-0168ef5e6c73")
 PAYLOAD_FIELDS = {
@@ -265,12 +266,30 @@ def build_projection(
         node["ordinal"] = ordinal
     _add_design_diagram_links(design_nodes)
     for node in nodes:
+        if node["node_kind"] == "specification":
+            _drop_design_ids(node["payload"]["content"])
         node["payload"].pop("_edge_routes", None)
         node["content_digest"] = digest(node)
     ids = {n["id"] for n in nodes}
     if any(n["parent_id"] and n["parent_id"] not in ids for n in nodes):
         raise invalid_projection()
     return _finish_projection(preservation, version, release, id_map, nodes)
+
+
+def _drop_design_ids(value) -> None:
+    """接続を公開用の並び番号へ写した後、共有画面で使わない設計の番号を外す。
+
+    representative_previewのtarget_idはUUIDのため残る。
+    """
+    if isinstance(value, dict):
+        for key in ("target_id", "specification_id", "options_api_id"):
+            if isinstance(value.get(key), int):
+                del value[key]
+        for item in value.values():
+            _drop_design_ids(item)
+    elif isinstance(value, list):
+        for item in value:
+            _drop_design_ids(item)
 
 
 def _add_design_diagram_links(nodes: dict[int, dict]) -> None:
@@ -527,10 +546,17 @@ def _public_design_content(content, visible_designs, interior, payload, row):
         *(event.get("steps", []) for event in content.get("actions", [])),
     ):
         for step in steps:
-            if step.get("specification_id") not in visible_designs:
+            design_id = step.get("specification_id")
+            transition_id = step.get("transition_id")
+            if (design_id is not None and design_id not in visible_designs) or (
+                transition_id is not None and transition_id not in transition_ids
+            ):
+                # 参照先を外しても、手順の名前に設計名が残ることがある。
+                step["name"] = UNPUBLISHED_DESIGN_NAME
+            if design_id not in visible_designs:
                 step.pop("specification_id", None)
                 step.pop("api_use", None)
-            if step.get("transition_id") not in transition_ids:
+            if transition_id not in transition_ids:
                 step.pop("transition_id", None)
 
 

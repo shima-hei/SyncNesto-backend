@@ -2,44 +2,45 @@
 
 from datetime import datetime
 
+from sqlalchemy import delete
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.models.login_attempt import LoginAttempt
 
 
 class LoginAttemptRepository:
-    """LoginAttemptテーブルへのデータアクセス処理を提供するRepository。"""
+    """LoginAttemptテーブルへのデータアクセス処理を提供するRepository。
 
-    def get_by_email(self, db: Session, email: str) -> LoginAttempt | None:
-        """emailに一致するログイン試行情報を取得する。
+    client_keyの空文字は、接続元によらないメール全体の合計を表す。
+    """
 
-        Args:
-            db: DBセッション。
-            email: 小文字化済みのメールアドレス。
+    def get_by_email(
+        self, db: Session, email: str, client_key: str = ""
+    ) -> LoginAttempt | None:
+        """メールアドレスと接続元の組に一致する試行情報を取得する。"""
+        return (
+            db.query(LoginAttempt)
+            .filter(LoginAttempt.email == email, LoginAttempt.client_key == client_key)
+            .first()
+        )
 
-        Returns:
-            一致するログイン試行情報。存在しない場合はNone。
-        """
-        return db.query(LoginAttempt).filter(LoginAttempt.email == email).first()
-
-    def get_or_create(self, db: Session, email: str) -> LoginAttempt:
-        """emailに一致するログイン試行情報を取得または作成する。
-
-        Args:
-            db: DBセッション。
-            email: 小文字化済みのメールアドレス。
-
-        Returns:
-            取得または作成したログイン試行情報。
-        """
-        login_attempt = self.get_by_email(db, email)
-        if login_attempt is not None:
-            return login_attempt
-
-        login_attempt = LoginAttempt(email=email)
-        db.add(login_attempt)
-        db.flush()
-        return login_attempt
+    def get_or_create(
+        self, db: Session, email: str, client_key: str = ""
+    ) -> LoginAttempt:
+        """試行情報を行ロックして取得する。同時の失敗も数え落とさない。"""
+        db.execute(
+            insert(LoginAttempt)
+            .values(email=email, client_key=client_key, failed_count=0)
+            .on_conflict_do_nothing(index_elements=["email", "client_key"])
+        )
+        return (
+            db.query(LoginAttempt)
+            .filter(LoginAttempt.email == email, LoginAttempt.client_key == client_key)
+            .populate_existing()
+            .with_for_update()
+            .one()
+        )
 
     def record_failure(
         self,
@@ -83,3 +84,13 @@ class LoginAttemptRepository:
         login_attempt.last_failed_at = None
         db.flush()
         return login_attempt
+
+    def delete_stale_clients(self, db: Session, email: str, before: datetime) -> None:
+        """以前の接続元ごとの記録を消し、同じメールの行を増やし続けない。"""
+        db.execute(
+            delete(LoginAttempt).where(
+                LoginAttempt.email == email,
+                LoginAttempt.client_key != "",
+                LoginAttempt.last_failed_at < before,
+            )
+        )

@@ -293,6 +293,11 @@ def test_storage_key_migration_preserves_legacy_and_refuses_lossy_downgrade(
     config = Config("alembic.ini")
     db.commit()
     command.downgrade(config, "ab26d41066c1")
+    # 旧版の表を今のアプリから操作するため、認証で読む新しい列だけを補う。
+    db.execute(
+        text("ALTER TABLE users ADD COLUMN email_changed_by_operator_at timestamptz")
+    )
+    db.commit()
 
     class Storage:
         def copy(self, file, key):
@@ -325,6 +330,7 @@ def test_storage_key_migration_preserves_legacy_and_refuses_lossy_downgrade(
     )
     before = db.execute(statement).scalars().all()
     assert len(before) == 1 and "verification-evidence-v1/" in before[0]
+    db.execute(text("ALTER TABLE users DROP COLUMN email_changed_by_operator_at"))
     db.commit()
     command.upgrade(config, "head")
     assert db.execute(statement).scalars().all() == before

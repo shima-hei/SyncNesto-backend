@@ -8,7 +8,7 @@ from app.core.tenant import get_current_tenant, require_tenant_admin
 from app.db.session import get_db
 from app.models.tenant import Tenant
 from app.models.user import User
-from app.schemas.audit_log import AuditLogListRead
+from app.schemas.audit_log import AuditLogFilterOptions, AuditLogListRead
 from app.services.audit_log_view import AuditLogViewService
 
 router = APIRouter(prefix="/tenants/current/audit-logs", tags=["audit-logs"])
@@ -39,3 +39,13 @@ def list_audit_logs(
         page=page,
         page_size=page_size,
     )
+
+
+@router.get("/filter-options", response_model=AuditLogFilterOptions)
+def read_audit_log_filter_options(
+    tenant: Tenant = Depends(get_current_tenant),
+    _: User = Depends(require_tenant_admin),
+    db: Session = Depends(get_db),
+) -> AuditLogFilterOptions:
+    """監査ログを名前で絞り込むための操作者と案件を返す。"""
+    return AuditLogViewService().filter_options(db, tenant_id=tenant.id)

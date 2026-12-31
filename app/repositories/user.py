@@ -65,7 +65,9 @@ class UserRepository:
         Returns:
             一致するユーザー。存在しない場合はNone。
         """
-        query = db.query(User).filter(User.email == email, User.deleted_at.is_(None))
+        query = db.query(User).filter(
+            User.email == email.lower(), User.deleted_at.is_(None)
+        )
         if lock:
             query = query.with_for_update().populate_existing()
         return query.first()

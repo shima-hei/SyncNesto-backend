@@ -2,7 +2,7 @@
 
 import secrets
 from datetime import UTC, datetime
-from typing import Literal, cast
+from typing import cast
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -26,16 +26,13 @@ from app.repositories.tenant import TenantRepository
 from app.schemas.tenant import (
     TenantChoice,
     TenantCreate,
-    TenantMemberAdd,
     TenantMemberRead,
     TenantMemberUpdate,
     TenantRead,
     TenantRoleKey,
     TenantUpdate,
-    TenantUserCreate,
-    TenantUserCreated,
 )
-from app.services.account_action import AccountActionService
+from app.schemas.tenant_invitation import TenantInvitationCreate
 from app.services.audit_log import AuditLogService
 from app.services.onboarding import mark_initial_password
 
@@ -47,7 +44,6 @@ class TenantService:
         """既存のRepository・監査ヘルパーを利用する。"""
         self.repository = TenantRepository()
         self.audit = AuditLogService()
-        self.account_actions = AccountActionService()
 
     def choices(self, db: Session, user_id: int) -> list[TenantChoice]:
         """本人が選択できる組織を返す。"""
@@ -83,7 +79,7 @@ class TenantService:
             for member, _, _ in self.repository.members(db, tenant_id)
         ]
 
-    def _role(self, db: Session, key: str) -> Role:
+    def role(self, db: Session, key: str) -> Role:
         """Ownerの委譲はOwnerだけに許可する。"""
         if key == "tenant_owner" and db.info.get("tenant_role") != "tenant_owner":
             raise ForbiddenError()
@@ -168,35 +164,6 @@ class TenantService:
         self._audit(db, actor, "tenant.updated")
         return tenant
 
-    def add_member(
-        self, db: Session, tenant_id: int, data: TenantMemberAdd, actor: int
-    ) -> TenantMemberRead:
-        """有効なIdentityを完全一致で追加し、古いProject権限は復活させない。"""
-        self.repository.lock(db, tenant_id)
-        user = self.repository.identity(db, str(data.email))
-        if user is None:
-            raise NotFoundError(error_messages.TENANT_IDENTITY_NOT_FOUND)
-        role = self._role(db, data.role_key)
-        member = self.repository.member(db, tenant_id, user.id)
-        if member is not None and member.status != "removed":
-            raise DuplicateResourceError()
-        if member is None:
-            member = TenantMember(
-                tenant_id=tenant_id,
-                user_id=user.id,
-                role_id=role.id,
-                display_name=user.name,
-            )
-            db.add(member)
-        else:
-            member.role_id = role.id
-            member.status = "active"
-            member.version += 1
-        self._commit(db)
-        result = self._read_member(db, member)
-        self._audit(db, actor, "tenant.member_added", user.id)
-        return result
-
     def change_member(
         self,
         db: Session,
@@ -225,7 +192,7 @@ class TenantService:
             changes["status"] = "removed"
         if changes.get("status", member.status) is None:
             raise ConflictError(error_messages.TENANT_STATUS_REQUIRED)
-        role = self._role(db, data.role_key) if data.role_key is not None else None
+        role = self.role(db, data.role_key) if data.role_key is not None else None
         new_role = data.role_key or current.role_key
         new_status = changes.get("status", member.status)
         if (
@@ -274,52 +241,34 @@ class TenantService:
         )
         return result
 
-    def create_user(
-        self, db: Session, tenant_id: int, data: TenantUserCreate, actor: int
-    ) -> TenantUserCreated:
-        """新規Identityと所属を一度に作り、本人のメールへ設定リンクを送る。
-
-        Identityは全組織で共通のため、作成者にはパスワードを渡さない。
-        メールを受け取れる本人だけがログインできる状態にする。
-        送信に失敗しても登録は残し、組織管理の再設定メールで送り直せる。
-        """
+    def create_demo_user(
+        self, db: Session, tenant_id: int, data: TenantInvitationCreate, actor: int
+    ) -> TenantMemberRead:
+        """体験デモの中だけで使う架空のユーザーを、所属と一緒に作る。"""
         self.repository.lock(db, tenant_id)
-        role = self._role(db, data.role_key)
+        role = self.role(db, data.role_key)
+        demo_id = db.info["demo_id"]
         user = User(
-            email=(
-                f"member-{secrets.token_hex(8)}-{db.info['demo_id'].hex}@demo.syncnesto.example.com"
-                if db.info.get("demo_id")
-                else str(data.email)
-            ),
+            email=f"member-{secrets.token_hex(8)}-{demo_id.hex}@demo.syncnesto.example.com",
             name=data.display_name,
-            # 誰にも知らせない使い捨ての値。本人がリンクから設定するまで使えない。
+            # 誰にも知らせない使い捨ての値。このユーザーではログインできない。
             hashed_password=get_password_hash(secrets.token_urlsafe(32)),
             created_by=actor,
         )
         mark_initial_password(user)
         db.add(user)
-        try:
-            db.flush()
-            if demo_id := db.info.get("demo_id"):
-                db.add(DemoOwnedUser(user_id=user.id, demo_id=demo_id))
-            member = TenantMember(
-                tenant_id=tenant_id,
-                user_id=user.id,
-                role_id=role.id,
-                display_name=data.display_name,
-                department=data.department,
-                position=data.position,
-            )
-            db.add(member)
-            self._commit(db)
-        except IntegrityError as exc:
-            db.rollback()
-            raise DuplicateResourceError() from exc
-        member_read = self._read_member(db, member)
+        db.flush()
+        db.add(DemoOwnedUser(user_id=user.id, demo_id=demo_id))
+        member = TenantMember(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            role_id=role.id,
+            display_name=data.display_name,
+            department=data.department,
+            position=data.position,
+        )
+        db.add(member)
+        self._commit(db)
+        result = self._read_member(db, member)
         self._audit(db, actor, "tenant.user_created", user.id)
-        delivery: Literal["sent", "failed", "skipped"] = "skipped"
-        if not db.info.get("demo_id"):
-            delivery = self.account_actions.send_account_setup(
-                db, user_id=member_read.user_id, actor_id=actor, tenant_id=tenant_id
-            )
-        return TenantUserCreated(member=member_read, email_delivery=delivery)
+        return result

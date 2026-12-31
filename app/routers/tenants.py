@@ -15,13 +15,10 @@ from app.schemas.tenant import (
     TenantCreate,
     TenantIssue,
     TenantIssued,
-    TenantMemberAdd,
     TenantMemberRead,
     TenantMemberUpdate,
     TenantRead,
     TenantUpdate,
-    TenantUserCreate,
-    TenantUserCreated,
     TenantWelcomeRequest,
 )
 from app.services.account_action import AccountActionService
@@ -120,17 +117,6 @@ def list_members(
     return service.members(db, tenant.id)
 
 
-@router.post("/current/members", response_model=TenantMemberRead, status_code=201)
-def add_member(
-    data: TenantMemberAdd,
-    tenant: Tenant = Depends(get_current_tenant),
-    user: User = Depends(require_tenant_admin),
-    db: Session = Depends(get_db),
-):
-    """登録済みIdentityをメール完全一致で追加する。"""
-    return service.add_member(db, tenant.id, data, user.id)
-
-
 @router.patch("/current/members/{user_id}", response_model=TenantMemberRead)
 def update_member(
     user_id: int,
@@ -161,22 +147,6 @@ def remove_member(
         remove=True,
     )
     return Response(status_code=204)
-
-
-@router.post("/current/users", response_model=TenantUserCreated, status_code=201)
-def create_user(
-    data: TenantUserCreate,
-    tenant: Tenant = Depends(get_current_tenant),
-    user: User = Depends(require_tenant_admin),
-    db: Session = Depends(get_db),
-):
-    """組織内の新規ユーザーを登録し、本人へ初回設定リンクを送る。"""
-    if not db.info.get("demo_id"):
-        consume_email_request_budget(
-            f"tenant-user:{tenant.id}:{data.email}",
-            client_ip_context.get() or "unknown",
-        )
-    return service.create_user(db, tenant.id, data, user.id)
 
 
 @router.post(

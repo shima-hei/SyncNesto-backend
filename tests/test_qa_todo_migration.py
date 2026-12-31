@@ -43,6 +43,8 @@ def test_downgrade_and_upgrade_round_trip_matches_seed(db, create_test_project):
         if any(code.startswith(PREFIXES) for code in codes)
     }
     assert grants(db) == expected
+    # rolesを読んだままにすると、rolesを参照する表の削除と待ち合う。
+    db.commit()
     config = Config("alembic.ini")
     command.downgrade(config, "b6aa01a2cdfe")
     db.expire_all()

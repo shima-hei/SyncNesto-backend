@@ -60,6 +60,31 @@ class AuditLogRepository:
         )
         return [(row[0], row[1], row[2]) for row in rows], total
 
+    def list_filter_options(
+        self, db: Session, tenant_id: int
+    ) -> tuple[list[tuple[int, str, bool]], list[tuple[int, str, bool]]]:
+        """同じ組織の操作者と案件を、退会者・削除済みも含めて名称順に取得する。"""
+        members = (
+            db.query(
+                TenantMember.user_id,
+                TenantMember.display_name,
+                TenantMember.status == "active",
+            )
+            .filter(TenantMember.tenant_id == tenant_id)
+            .order_by(TenantMember.display_name, TenantMember.user_id)
+            .all()
+        )
+        projects = (
+            db.query(Project.id, Project.name, Project.deleted_at.is_(None))
+            .filter(Project.tenant_id == tenant_id)
+            .order_by(Project.name, Project.id)
+            .all()
+        )
+        return (
+            [(row[0], row[1], row[2]) for row in members],
+            [(row[0], row[1], row[2]) for row in projects],
+        )
+
     def create(
         self,
         db: Session,

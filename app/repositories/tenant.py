@@ -65,11 +65,13 @@ class TenantRepository:
         )
 
     def identity(self, db: Session, email: str) -> User | None:
-        """有効なIdentityをメール完全一致で探す。"""
+        """有効なIdentityを、大文字と小文字を区別せずメールで探す。"""
         return (
             db.query(User)
             .filter(
-                User.email == email, User.deleted_at.is_(None), User.is_active.is_(True)
+                User.email == email.lower(),
+                User.deleted_at.is_(None),
+                User.is_active.is_(True),
             )
             .first()
         )

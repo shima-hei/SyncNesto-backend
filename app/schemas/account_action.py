@@ -2,15 +2,16 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 from app.models.account_action import AccountActionPurpose
+from app.schemas.email_address import EmailAddress
 
 
 class PasswordResetRequest(BaseModel):
     """登録先メールへのパスワード再設定申請。"""
 
-    email: EmailStr
+    email: EmailAddress
     model_config = {"extra": "forbid"}
 
 
@@ -30,7 +31,7 @@ class PasswordResetConfirm(AccountActionToken):
 class EmailChangeRequest(BaseModel):
     """現在と新しいメール双方への確認を必要とする変更申請。"""
 
-    new_email: EmailStr
+    new_email: EmailAddress
     model_config = {"extra": "forbid"}
 
 

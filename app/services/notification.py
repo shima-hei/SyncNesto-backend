@@ -1,5 +1,7 @@
 """履歴と独立した通知ポリシー、既読管理、対象の表示可否。"""
 
+from collections import defaultdict
+
 from sqlalchemy.orm import Session
 
 from app.core import error_messages
@@ -21,6 +23,7 @@ from app.repositories.comment_mention import CommentMentionRepository
 from app.repositories.fixed_approval_notification import (
     FixedApprovalNotificationRepository,
 )
+from app.repositories.guest_name import mark_guest_names
 from app.repositories.notification import NotificationRepository
 from app.repositories.shared_comment_staff import TARGET as SHARED_COMMENT_TARGET
 from app.repositories.shared_comment_staff import SharedCommentStaffRepository
@@ -87,13 +90,21 @@ class NotificationService:
         )
         actor = db.get(User, actor_id) if actor_id is not None else None
         project = db.get(Project, project_id)
+        names = {actor.id: actor.name} if actor else {}
         snapshot = {
-            "actor_name": actor.name if actor else "ユーザー",
-            "project_name": project.name if project else "プロジェクト",
+            "project_name": project.name if project else "案件",
             "target_title": target_title,
             "excerpt": excerpt[:240] if excerpt else None,
         }
+        # 招待側の呼び名は、社内の宛先にだけ添える。
+        actor_names = {
+            guest: mark_guest_names(db, project_id, names, show_label=not guest).get(
+                actor_id or 0, "ユーザー"
+            )
+            for guest in (False, True)
+        }
         for recipient in eligible:
+            is_guest = recipient.user_type == UserType.GUEST
             self.repository.create_once(
                 db,
                 recipient_user_id=recipient.id,
@@ -103,7 +114,7 @@ class NotificationService:
                 target_type=target_type.value,
                 target_id=str(target_id),
                 event_key=f"{target_type.value}:{target_id}:v{version}:{kind.value}",
-                snapshot=snapshot,
+                snapshot={**snapshot, "actor_name": actor_names[is_guest]},
                 context=context,
             )
 
@@ -259,6 +270,15 @@ class NotificationService:
             if user.user_type == UserType.GUEST
             else set()
         )
+        actors: dict[int, dict[int, str]] = defaultdict(dict)
+        for item in items:
+            if item.id in fixed_items:
+                name = fixed_items[item.id]["actor_name"]
+                actors[item.project_id or 0][item.actor_user_id or 0] = name
+        guest_names = {
+            project_id: mark_guest_names(db, project_id, names)
+            for project_id, names in actors.items()
+        }
         permissions = {}
         result = []
         for item in items:
@@ -303,7 +323,9 @@ class NotificationService:
                         target_type=Target.FIXED_APPROVAL,
                         target_id=str(value["approval_id"]),
                         snapshot=NotificationSnapshot(
-                            actor_name=value["actor_name"],
+                            actor_name=guest_names[item.project_id or 0][
+                                item.actor_user_id or 0
+                            ],
                             project_name=value["project_name"],
                             target_title=value["fixed_scope"]["title"],
                         ),
@@ -353,7 +375,7 @@ class NotificationService:
                     if readable
                     else NotificationSnapshot(
                         actor_name="ユーザー",
-                        project_name="閲覧できないプロジェクト",
+                        project_name="閲覧できない案件",
                         target_title="閲覧できない通知",
                     ),
                     context=NotificationContext.model_validate(item.context)

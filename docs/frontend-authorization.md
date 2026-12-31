@@ -76,6 +76,8 @@ FrontendはMFA完了前に通常の本人情報や業務キャッシュを復元
 | `POST /auth/mfa/recover` | `{token,password}`。運営承認後のリンクと本人のパスワードから再登録用限定状態を発行 |
 
 状態や秘密情報を返す成功レスポンスはno-store。更新系は限定Cookieがある場合もDouble Submit CSRFを要求する。
+MFAコードの失敗は、ログインをやり直しても成功するまで累積し、20回で15分停止して本人へメールで知らせる。停止中は429 `RATE_LIMITED`。
+
 `MFA_REQUIRED` は403、`MFA_INVALID`（不一致・期限切れ・消費済み・5回失敗）は400、
 `MFA_UNAVAILABLE`（暗号鍵・WebAuthn設定不備）は503、共有試行上限は429 `RATE_LIMITED`。
 通常APIのMFA_REQUIREDは再ログイン、機微な設定での同エラーはアカウントの再認証へ案内する。
@@ -110,7 +112,7 @@ Backendは署名検証したCookieと一致しない操作を403で拒否し、�
 既存APIクライアントのためヘッダーなしも許可し、通常の認証・所有範囲検証を適用します。
 
 監査ログの `GET /tenants/current/audit-logs` は現在組織のOwner・管理者に限定します。
-system権限だけでは閲覧できません。詳細は `frontend-audit-logs-api.md` を参照してください。
+system権限だけでは閲覧できません。絞り込みの候補（操作者・案件）は `GET /tenants/current/audit-logs/filter-options` から取得します。詳細は `frontend-audit-logs-api.md` を参照してください。
 
 このドキュメントは、フロントエンド実装で認証状態・認可状態を扱うための仕様です。
 
@@ -132,7 +134,7 @@ Secure Cookie、Cookie-only認証、明示したHost、DBの `verify-full` TLS�
 
 Web向け業務APIは既存URLと `/v1` 付きURLを受け付けます。両方のURLに同じBFF共有キー・ユーザー認証・権限判定・CSRF検証が適用され、レート制限の回数も共有します。Next.js BFFの `/api/v1` はFastAPIの `/v1` に対応します。MCPの直接接続、OAuthとメタデータ、ヘルスチェック、Cron専用の経路は、それぞれ既存のURLを使います。
 
-本番はIP単位にログイン10回/分、その他240回/分を制限し、超過は `429 RATE_LIMITED` と `Retry-After` を返します。BFFがVercelの `x-vercel-forwarded-for` から検証したIPだけを `X-Syncnesto-Client-IP` で転送します。このヘッダーもブラウザの入力を上書きし、バックエンドは共有キーの確認後に使用します。Server Guardの呼び出しは接続元IPを使います。既存のアカウント単位の失敗回数・ロックも維持します。
+本番はIP単位にログイン10回/分、その他240回/分を制限し、超過は `429 RATE_LIMITED` と `Retry-After` を返します。BFFがVercelの `x-vercel-forwarded-for` から検証したIPだけを `X-Syncnesto-Client-IP` で転送します。このヘッダーもブラウザの入力を上書きし、バックエンドは共有キーの確認後に使用します。Server Guardの呼び出しは接続元IPを使います。ログインの失敗は「メール＋接続元」ごとに数えて停止し、別の接続元にいる本人は止めません。メール単位でも、より緩い上限を設けます。
 
 カウンターはPostgreSQLの `request_limits` に保存し、複数worker・Vercel instance・再起動をまたいで共有します。DBの時刻で1分の時間枠を決め、原子的なupsertで同時要求の超過を防ぎます。IPは `SECRET_KEY` によるHMACにして保存します。IPv6は/64を1つの利用元として数えます。全体6000回/分の上限は、BFFを通らない公開経路・未ログイン・ログイン処理・ログイン済みの4種類で分け、個別の上限で拒否した要求は含めません。この上限でIPを増やす要求による行数の増加も抑え、古い時間枠の行は次の要求で削除します。業務処理に入る前に独立した短いDBトランザクションが発生し、カウンターDBが使えない場合は `503 SERVICE_UNAVAILABLE` で停止します。同一プロセス内でも回数を先に確認します。分散攻撃や無料枠の消費を完全に防ぐものではありません。
 

@@ -28,3 +28,18 @@ class AuditLogListRead(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class AuditLogFilterOption(BaseModel):
+    """絞り込みに使う名称。退会者や削除済みの案件も選べる。"""
+
+    id: int
+    name: str
+    is_active: bool
+
+
+class AuditLogFilterOptions(BaseModel):
+    """監査ログを絞り込む操作者と案件の候補。"""
+
+    actors: list[AuditLogFilterOption]
+    projects: list[AuditLogFilterOption]

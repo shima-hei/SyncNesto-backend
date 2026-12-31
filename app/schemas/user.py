@@ -7,10 +7,11 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, EmailStr, Field, model_validator
+from pydantic import BaseModel, Field, model_validator
 
 from app.models.user import UserType
 from app.schemas.demo import DemoStatus
+from app.schemas.email_address import EmailAddress
 
 
 class UserBase(BaseModel):
@@ -18,7 +19,7 @@ class UserBase(BaseModel):
     ユーザーschemaの共通フィールドを定義する基底schema
     """
 
-    email: EmailStr
+    email: EmailAddress
     name: str
 
 
@@ -40,7 +41,7 @@ class UserUpdate(BaseModel):
     """ユーザー更新リクエストで受け取るschema。"""
 
     version: int
-    email: EmailStr | None = None
+    email: EmailAddress | None = None
     name: str | None = None
     department: str | None = None
     position: str | None = None
@@ -156,7 +157,7 @@ class UserLogin(BaseModel):
     password は平文で受け取る。
     """
 
-    email: EmailStr
+    email: EmailAddress
     password: str
 
 

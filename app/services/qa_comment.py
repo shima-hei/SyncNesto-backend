@@ -52,7 +52,7 @@ class QaCommentService:
         """ゲスト種別には顧客向けコメントだけを返す。"""
         item = self.items.get_visible(db, user, project_id, qa_id)
         comments = self.repository.comments(db, item.id, customer_only=is_guest(user))
-        return QaCommentList(items=self._present(db, comments))
+        return QaCommentList(items=self._present(db, comments, user))
 
     def create(
         self,
@@ -78,7 +78,7 @@ class QaCommentService:
             image_ids=data.image_ids if isinstance(data, QaCommentPost) else None,
         )
         db.commit()
-        return self._present(db, [comment])[0]
+        return self._present(db, [comment], user)[0]
 
     def add(
         self,
@@ -166,7 +166,9 @@ class QaCommentService:
         raise_if_version_conflict(
             current_version=comment.version,
             requested_version=data.version,
-            current=lambda: self._present(db, [comment])[0].model_dump(mode="json"),
+            current=lambda: self._present(db, [comment], user)[0].model_dump(
+                mode="json"
+            ),
         )
         if is_guest(user):
             self._check_guest_usage(db, item, user, data.body, exclude_id=comment.id)
@@ -194,7 +196,7 @@ class QaCommentService:
             previous_user_ids={mention["user_id"] for mention in old_mentions},
         )
         db.commit()
-        return self._present(db, [comment])[0]
+        return self._present(db, [comment], user)[0]
 
     def delete(
         self,
@@ -215,7 +217,9 @@ class QaCommentService:
         raise_if_version_conflict(
             current_version=comment.version,
             requested_version=version,
-            current=lambda: self._present(db, [comment])[0].model_dump(mode="json"),
+            current=lambda: self._present(db, [comment], user)[0].model_dump(
+                mode="json"
+            ),
         )
         comment.mention_targets = []
         comment.deleted_at = datetime.now(UTC)
@@ -232,7 +236,12 @@ class QaCommentService:
         """ゲスト種別には、ゲストへ見せてよい履歴だけを返す。"""
         item = self.items.get_visible(db, user, project_id, qa_id)
         logs = self.repository.change_logs(db, item.id, guest_only=is_guest(user))
-        users = self.presenter.users(db, (log.changed_by for log in logs))
+        users = self.presenter.users(
+            db,
+            (log.changed_by for log in logs),
+            project_id=project_id,
+            guest=is_guest(user),
+        )
         return QaChangeLogList(
             items=[
                 QaChangeLogRead(
@@ -291,8 +300,22 @@ class QaCommentService:
         if guest is not None:
             raise BadRequestError(error_messages.QA_MENTION_GUEST_FORBIDDEN)
 
-    def _present(self, db: Session, comments: list[QaComment]) -> list[QaCommentRead]:
-        users = self.presenter.users(db, (comment.created_by for comment in comments))
+    def _present(
+        self, db: Session, comments: list[QaComment], user: User
+    ) -> list[QaCommentRead]:
+        project_id = (
+            db.scalar(
+                select(QaItem.project_id).where(QaItem.id == comments[0].qa_item_id)
+            )
+            if comments
+            else None
+        )
+        users = self.presenter.users(
+            db,
+            (comment.created_by for comment in comments),
+            project_id=project_id,
+            guest=is_guest(user),
+        )
         return [
             QaCommentRead(
                 id=comment.id,

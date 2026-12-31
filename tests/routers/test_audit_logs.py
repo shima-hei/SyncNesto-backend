@@ -233,3 +233,30 @@ def test_deleted_project_and_removed_actor_remain_readable(client, db, context):
     assert item["project_name"] is None
     assert item["actor_name"] is None
     assert db.query(AuditLog).count() == 1
+
+
+def test_filter_options_return_names_of_current_tenant_only(client, db, context):
+    """退会者と削除済みの案件も名前で選べ、別組織の名称は返さない。"""
+    user, _tenant, member, project = context
+    member_id = user.id
+    project.deleted_at = datetime.now(UTC)
+    other = Tenant(name="別組織", slug="other")
+    db.add(other)
+    db.flush()
+    db.add(Project(name="SECRET PROJECT", project_code="s", tenant_id=other.id))
+    db.commit()
+    data = client.get(f"{URL}/filter-options").json()
+    assert {"id": member_id, "name": member.display_name, "is_active": True} in data[
+        "actors"
+    ]
+    assert data["projects"] == [
+        {"id": project.id, "name": "現在の案件", "is_active": False}
+    ]
+
+
+def test_filter_options_require_tenant_admin(client, db, context):
+    """一般のメンバーには、組織の氏名と案件名を一覧で渡さない。"""
+    _, _, member, _ = context
+    member.role_id = db.query(Role.id).filter(Role.key == "tenant_member").scalar()
+    db.commit()
+    assert client.get(f"{URL}/filter-options").status_code == 403
