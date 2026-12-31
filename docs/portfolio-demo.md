@@ -138,6 +138,22 @@ CIは`vercel pull`後に`scripts/configure_demo_deployment.py`を実行し、
 デモ受付・専用接続・通常回収がすべて無効ならCronを追加しない。ローカルの手動リリースも同じ手順を使う。
 この変更のローカル検証ではcloud apply・Production migration・デプロイを行っていない。
 
+## Storageの定期確認
+
+デモのファイル保存先は無料のSupabase Projectで、使われない状態が続くと一時停止される。
+これを避けるため、[Demo storage health](../.github/workflows/demo-storage-health.yml) が
+8時間ごと（日本時間 1:23 / 9:23 / 17:23ごろ）に既定アバターを読む。
+読むのは固定した画像1枚のHEADと先頭8 bytesだけで、一覧取得・書き込み・削除はしない。
+
+- 定期実行は既定ブランチの`main`にあるものだけが動く。
+- GitHubの`production` Environmentに、デモ専用の次のSecretを登録する。通常用のキーは使わない。
+  `DEMO_SUPABASE_S3_ACCESS_KEY_ID`・`DEMO_SUPABASE_S3_SECRET_ACCESS_KEY`
+- 手動確認はGitHub Actionsの「Demo storage health」→「Run workflow」（main）で行う。
+- 公開リポジトリに60日間活動がないと、GitHubが定期実行を止めることがある。
+  2026-12-26に`syncnesto-infra`側で起きたため、更新の多いこのリポジトリへ移した。
+  止まっていたらActions画面で有効に戻す。
+- Supabaseが停止した場合は、Dashboardから復旧した後に手動確認を実行する。
+
 ## 検証
 
 PostgreSQLのAPI回帰で別デモのID・組織ヘッダー・User完全一致検索、運営権限拒否、
