@@ -12,7 +12,13 @@ from sqlalchemy import func, select
 
 from app.core.config import settings
 from app.core.error_messages import MCP_PREVIEW_EXPIRED
-from app.core.mcp import CLAUDE_CODE_CLIENT_ID, CLIENT_ID, PLUGIN_CLIENT_ID
+from app.core.mcp import (
+    CLAUDE_CLIENT_ID,
+    CLAUDE_CODE_CLIENT_ID,
+    CLAUDE_REDIRECT_URI,
+    CLIENT_ID,
+    PLUGIN_CLIENT_ID,
+)
 from app.models.mcp import (
     McpAuthorizationRequest,
     McpConnection,
@@ -147,19 +153,25 @@ def test_plugin_callback_and_client_bound_credentials(client, context, monkeypat
     )
 
 
-def test_claude_code_localhost_flow_is_client_bound(client, context):
-    """Claude Codeはlocalhost callbackで接続し、名前とtokenを他clientと分ける。"""
+@pytest.mark.parametrize(
+    "client_id,client_name,callback",
+    [
+        (CLAUDE_CODE_CLIENT_ID, "Claude Code", "http://localhost:33418/callback"),
+        (CLAUDE_CLIENT_ID, "Claude", CLAUDE_REDIRECT_URI),
+    ],
+)
+def test_claude_flows_are_client_bound(
+    client, context, client_id, client_name, callback
+):
+    """ClaudeとClaude Codeは各callbackで接続し、名前とtokenを他clientと分ける。"""
     _, project, _ = context
-    callback = "http://localhost:33418/callback"
     assert begin(client, redirect_uri=callback)[0].status_code == 400
-    response, _, _ = begin(
-        client, client_id=CLAUDE_CODE_CLIENT_ID, redirect_uri=callback
-    )
+    response, _, _ = begin(client, client_id=client_id, redirect_uri=callback)
     request_id = parse_qs(urlsplit(response.headers["location"]).query)["request_id"][0]
     consent = client.get("/integrations/mcp/authorization-requests/" + request_id)
-    assert consent.json()["client_name"] == "Claude Code"
+    assert consent.json()["client_name"] == client_name
     direct, tokens, code_params = connect(
-        client, project.id, client_id=CLAUDE_CODE_CLIENT_ID, redirect_uri=callback
+        client, project.id, client_id=client_id, redirect_uri=callback
     )
     assert (
         direct.post(
@@ -168,7 +180,7 @@ def test_claude_code_localhost_flow_is_client_bound(client, context):
         == 400
     )
     refresh = {
-        "client_id": CLAUDE_CODE_CLIENT_ID,
+        "client_id": client_id,
         "resource": settings.mcp_resource_url,
         "grant_type": "refresh_token",
         "refresh_token": tokens["refresh_token"],
@@ -183,7 +195,7 @@ def test_claude_code_localhost_flow_is_client_bound(client, context):
     rotated = direct.post("/oauth/token", data=refresh)
     assert rotated.status_code == 200, rotated.text
     listed = client.get("/integrations/mcp/connections").json()
-    assert [item["client_name"] for item in listed] == ["Claude Code"]
+    assert [item["client_name"] for item in listed] == [client_name]
     assert "client_id" not in listed[0]
 
 

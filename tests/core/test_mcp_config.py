@@ -5,7 +5,9 @@ import pytest
 from app.core.config import settings
 from app.core.exceptions import NotFoundError
 from app.core.mcp import (
+    CLAUDE_CLIENT_ID,
     CLAUDE_CODE_CLIENT_ID,
+    CLAUDE_REDIRECT_URI,
     CLIENT_ID,
     PLUGIN_CLIENT_ID,
     require_mcp_enabled,
@@ -85,6 +87,35 @@ def test_localhost_callback_is_limited_to_claude_code():
     callback = "http://localhost:33418/callback"
     assert not valid_redirect_uri(CLIENT_ID, callback)
     assert not valid_redirect_uri(PLUGIN_CLIENT_ID, callback)
+
+
+def test_claude_callback_is_limited_to_claude(monkeypatch):
+    """公式callbackはClaude専用で、pluginのallowlistに入れても他clientへ開かない。"""
+    monkeypatch.setattr(settings, "mcp_plugin_redirect_uris", [CLAUDE_REDIRECT_URI])
+    assert valid_redirect_uri(CLAUDE_CLIENT_ID, CLAUDE_REDIRECT_URI)
+    for client_id in (CLIENT_ID, CLAUDE_CODE_CLIENT_ID, PLUGIN_CLIENT_ID, "unknown"):
+        assert not valid_redirect_uri(client_id, CLAUDE_REDIRECT_URI)
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        "http://claude.ai/api/mcp/auth_callback",
+        "https://claude.ai:443/api/mcp/auth_callback",
+        "https://claude.ai.evil.example/api/mcp/auth_callback",
+        "https://user@claude.ai/api/mcp/auth_callback",
+        "https://claude.ai/api/mcp/auth_callback/",
+        "https://claude.ai/api/mcp/auth_callback?next=evil",
+        "https://claude.ai/api/mcp/auth_callback\n",
+        "http://127.0.0.1:33418/callback",
+        "http://localhost:33418/callback",
+        "https://chatgpt.com/connector_platform_oauth_redirect",
+    ],
+)
+def test_claude_rejects_other_callbacks(monkeypatch, callback):
+    """Claudeには類似URL・loopback・plugin用callbackを許可しない。"""
+    monkeypatch.setattr(settings, "mcp_plugin_redirect_uris", [callback])
+    assert not valid_redirect_uri(CLAUDE_CLIENT_ID, callback)
 
 
 @pytest.mark.parametrize(
