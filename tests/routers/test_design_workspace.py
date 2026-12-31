@@ -1475,6 +1475,48 @@ def test_mockup_is_transformed_before_preview(client, context):
     assert preview.json()["css_blocked"] is True
 
 
+def test_mockup_keeps_inline_style_svg_and_media_query(client, context):
+    """見た目に使う記述は残し、外部参照・スクリプトにつながるものだけを除く。"""
+    _, project, _ = context
+
+    def preview(markup, css=""):
+        response = client.post(
+            f"{workspace(project)}/mockup-preview", json={"html": markup, "css": css}
+        )
+        assert response.status_code == 200, response.text
+        document = response.json()["document"]
+        return document.split("<body>")[1], document, response.json()["css_blocked"]
+
+    media = "@media (width >= 40rem) and (max-width:900px){.a{color:red}}"
+    body, document, blocked = preview(
+        '<p style="color:red">赤</p>'
+        '<p style="background:url(https://example.invalid/a.png)">青</p>'
+        '<svg viewBox="0 0 24 24" onload="sample"><g transform="scale(2)">'
+        '<path d="M0 0h9" stroke="red" fill="url(https://example.invalid/#a)"/></g>'
+        '<text x="1" y="2">図 &lt;b&gt;</text><use href="https://example.invalid/#b"/>'
+        "<foreignObject><p>中のHTML</p></foreignObject><script>sample</script></svg>"
+        "<p>後ろ</p>",
+        media,
+    )
+    assert not blocked and f"<style>{media}</style>" in document
+    assert body == (
+        '<p style="color:red">赤</p><p>青</p>'
+        '<svg viewBox="0 0 24 24"><g transform="scale(2)">'
+        '<path d="M0 0h9" stroke="red"></path></g>'
+        '<text x="1" y="2">図 &lt;b&gt;</text></svg><p>後ろ</p></body></html>'
+    )
+    # 閉じ忘れても、後ろのHTML要素を図の中へ混ぜずに閉じる。
+    assert preview("<svg><g><p>中</p>")[0] == "<svg><g></g></svg></body></html>"
+    for css in (
+        '@import "https://example.invalid/a.css";',
+        "@media print{@font-face{src:local(a)}}",
+        "@media print{a{background:url(b)}}",
+        "@media (width </style><script>1</script>{}",
+    ):
+        _, document, blocked = preview("", css)
+        assert blocked and "<style></style>" in document
+
+
 def test_broken_mockup_image_does_not_break_screen_list(client, context):
     """画像データのないPNGは除外し、案件全体の画面一覧とプレビューを保つ。"""
     _, project, specs = context
