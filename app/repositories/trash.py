@@ -315,6 +315,7 @@ class TrashRepository:
             ("requirement_comment_id", "requirement_target_comments", "id"),
             ("specification_comment_id", "specification_comments", "id"),
             ("test_comment_id", "test_design_comments", "id"),
+            ("qa_comment_id", "qa_comments", "id"),
         ]
         changed = True
         while changed:

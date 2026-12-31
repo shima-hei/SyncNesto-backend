@@ -29,6 +29,7 @@ from app.models.test_design import (
     TestItem,
     TestPattern,
 )
+from app.models.todo import Todo
 from app.repositories.fixed_approval_notification import (
     ACTION_TYPES,
     FixedApprovalNotificationRepository,
@@ -277,7 +278,13 @@ class NotificationRepository:
             .join(Project, Project.id == Specification.project_id)
             .where(Specification.deleted_at.is_(None), Project.deleted_at.is_(None))
         )
+        queries[Target.TODO] = (
+            select(Todo.id)
+            .join(Project, Project.id == Todo.project_id)
+            .where(Todo.deleted_at.is_(None), Project.deleted_at.is_(None))
+        )
         models = {
+            Target.TODO: Todo,
             Target.SPECIFICATION: Specification,
             Target.QA_ITEM: QaItem,
             Target.QA_COMMENT: QaComment,

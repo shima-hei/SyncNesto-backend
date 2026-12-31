@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.models.comment_image import CommentImage, comment_images
 from app.models.comment_mention import MentionedComment
 from app.models.comments import db_comment
 
@@ -360,6 +361,7 @@ class QaComment(MentionedComment, Base):
     deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), comment=db_comment("削除日時", "論理削除の時刻")
     )
+    images: Mapped[list[CommentImage]] = comment_images(CommentImage.qa_comment_id)
 
 
 class QaChangeLog(Base):

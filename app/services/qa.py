@@ -57,6 +57,11 @@ from app.schemas.task import TaskCreate
 from app.schemas.todo import TodoRead
 from app.services.audit_log import AuditLogService
 from app.services.authorization import AuthorizationService
+from app.services.body_image import (
+    image_references,
+    retain_body_images,
+    without_body_images,
+)
 from app.services.conflict import raise_if_version_conflict
 from app.services.notification import NotificationService
 from app.services.qa_guest_notice import QaGuestAccess
@@ -316,6 +321,7 @@ class QaService:
         qa_code = self.repository.next_code(db, project_id)
         if is_guest(user):
             self._check_guest_questions(db, user, project_id, data.question)
+        self._retain_images(db, user, project_id, data.question)
         item = QaItem(
             project_id=project_id,
             qa_code=qa_code,
@@ -438,6 +444,11 @@ class QaService:
                 document_changed="requirement_document_id" in changes
                 or changes.get("blocks_approval") is True,
             )
+        for field in ("question", "answer"):
+            if field in changes:
+                self._retain_images(
+                    db, user, project_id, changes[field], getattr(item, field)
+                )
         previous_blocks = item.blocks_approval
         previous_answerer = item.answerer_id
         previous_visibility = item.visibility
@@ -552,6 +563,7 @@ class QaService:
             item.answerer_id = user.id
         elif item.answerer_id != user.id and not manage:
             raise ForbiddenError(error_messages.QA_ACTION_FORBIDDEN)
+        self._retain_images(db, user, project_id, data.answer, item.answer)
         self._log(
             db,
             item,
@@ -1015,6 +1027,24 @@ class QaService:
         ):
             raise BadRequestError(error_messages.QA_CATEGORY_NOT_FOUND)
 
+    def _retain_images(
+        self,
+        db: Session,
+        user: User,
+        project_id: int,
+        value: str | None,
+        previous: str | None = None,
+    ) -> None:
+        """新しく挿入した画像だけを、保存と同じtransactionで確定する。
+
+        未決事項から移した質問には別の用途の画像が残るため、元からある参照は
+        検証しない。ゲスト種別は画像を追加できず、IDを指定した参照も拒否する。
+        """
+        added = image_references(value) - image_references(previous)
+        if added and is_guest(user):
+            raise ForbiddenError(error_messages.QA_IMAGE_FORBIDDEN)
+        retain_body_images(db, project_id, "qa", user.id, additional_references=added)
+
     def _check_guest_questions(
         self,
         db: Session,
@@ -1118,15 +1148,37 @@ class QaService:
             )
         )
 
+    def remind_due(self, db: Session, item: QaItem) -> None:
+        """回答希望日が近い質問を、回答者へ同じ希望日につき一度だけ知らせる。"""
+        if item.due_date is None:
+            return
+        self._notify(
+            db,
+            item,
+            None,
+            NotificationType.QA_DUE,
+            {item.answerer_id},
+            version=int(f"{item.due_date:%Y%m%d}"),
+            excerpt=f"回答希望日：{item.due_date:%Y/%m/%d}",
+        )
+
     def _notify(
         self,
         db: Session,
         item: QaItem,
-        actor: User,
+        actor: User | None,
         kind: NotificationType,
         recipients: set[int | None],
+        *,
+        version: int | None = None,
+        excerpt: str | None = None,
     ) -> None:
-        """社内限定の質問はゲスト種別へ通知しない。本人の操作は通知しない。"""
+        """社内限定の質問はゲスト種別へ通知しない。本人の操作は通知しない。
+
+        ``version`` は同じ出来事を重ねて通知しないための番号。省略時は質問の版。
+        """
+        actor_id = actor.id if actor else None
+        version = item.version if version is None else version
         recipient_ids = {identifier for identifier in recipients if identifier}
         if item.visibility != "customer" and recipient_ids:
             recipient_ids = set(
@@ -1141,17 +1193,18 @@ class QaService:
             NotificationService().emit(
                 db,
                 recipient_ids=recipient_ids,
-                actor_id=actor.id,
+                actor_id=actor_id,
                 project_id=item.project_id,
                 kind=kind,
                 target_type=NotificationTargetType.QA_ITEM,
                 target_id=item.id,
-                version=item.version,
+                version=version,
                 target_title=f"{item.qa_code} {item.title}",
                 context={"qa_item_id": item.id},
+                excerpt=excerpt,
             )
         # 招待ゲストは案件メンバーではないため、共有通知で届ける。
-        QaGuestAccess().notify(db, item, actor.id, kind, recipient_ids)
+        QaGuestAccess().notify(db, item, actor_id, kind, recipient_ids, version=version)
 
     def _notify_assigned(
         self, db: Session, item: QaItem, actor: User, *, previous: int | None
@@ -1250,4 +1303,4 @@ def _task_description(item: QaItem) -> str:
     parts = [f"{item.qa_code} {item.title}", "", "■ 質問", item.question or "（なし）"]
     if item.answer:
         parts += ["", "■ 回答", item.answer]
-    return "\n".join(parts)
+    return without_body_images("\n".join(parts), item.qa_code)

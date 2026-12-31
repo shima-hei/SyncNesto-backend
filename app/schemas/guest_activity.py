@@ -19,6 +19,7 @@ class GuestActivityRead(BaseModel):
         "qa_answered",
         "qa_returned",
         "qa_resolved",
+        "qa_due",
     ]
     title: str
     # 共有資料の通知だけに入る。Q&Aの通知は participation_id と qa_item_id を使う。

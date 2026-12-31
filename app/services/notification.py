@@ -43,6 +43,7 @@ TARGET_PERMISSIONS = {
     Target.QA_ITEM: "qa:read",
     Target.QA_COMMENT: "qa:read",
     Target.SPECIFICATION: "document:read",
+    Target.TODO: "todo:read",
 }
 Comment = (
     RequirementComment

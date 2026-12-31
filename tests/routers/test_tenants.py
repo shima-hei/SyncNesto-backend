@@ -133,6 +133,7 @@ GUEST_QA_IDENTITY_OPERATIONS = {
     ("post", _SHARED_QA + "/{qa_id}/accept"),
     ("post", _SHARED_QA + "/{qa_id}/return"),
     ("post", _SHARED_QA + "/{qa_id}/withdraw"),
+    ("get", _SHARED_QA + "/{qa_id}/images/{image_id}"),
     ("get", _SHARED_QA + "/{qa_id}/comments"),
     ("post", _SHARED_QA + "/{qa_id}/comments"),
     ("get", _SHARED_QA + "/{qa_id}/change-logs"),

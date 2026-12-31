@@ -13,6 +13,7 @@ def deployment_config(
     *,
     demo_mode: bool = False,
     demo_cleanup_configured: bool = False,
+    reminder_enabled: bool = False,
 ) -> dict:
     """環境ごとに明示した回収だけを日次登録し、秘密を含めない。"""
     if app_env != "production":
@@ -27,6 +28,11 @@ def deployment_config(
         crons.append({"path": "/internal/demo/cleanup", "schedule": "0 18 * * *"})
     if cleanup_mode != "disabled":
         crons.append({"path": "/internal/trash/cleanup", "schedule": "0 19 * * *"})
+    if reminder_enabled:
+        # 日本時間の朝8時台。業務日付はAPI側が日本時間で決める。
+        crons.append(
+            {"path": "/internal/deadline-reminders/deliver", "schedule": "0 23 * * *"}
+        )
     if crons:
         result["crons"] = crons
     return result
@@ -44,6 +50,8 @@ def main() -> None:
         demo_cleanup_configured=(pulled.get("DEMO_DATA_ISOLATED") or "").lower()
         in {"1", "true", "yes", "on"}
         and bool(pulled.get("DEMO_DATABASE_URL")),
+        reminder_enabled=(pulled.get("DEADLINE_REMINDER_ENABLED") or "").lower()
+        in {"1", "true", "yes", "on"},
     )
     (root / ".vercel/deploy-config.json").write_text(
         json.dumps(config, indent=2) + "\n"

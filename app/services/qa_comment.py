@@ -1,6 +1,7 @@
 """Q&Aのコメント（社内向け・顧客向け）と変更履歴の閲覧。"""
 
 from datetime import UTC, datetime
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,15 +16,18 @@ from app.core.exceptions import (
 from app.models.qa import QaComment, QaItem
 from app.models.user import User, UserType
 from app.repositories.qa import QaRepository
+from app.schemas.comment_image import CommentImageRead
 from app.schemas.comment_mention import CommentMentionOccurrence
 from app.schemas.qa import (
     QaChangeLogList,
     QaChangeLogRead,
     QaCommentCreate,
     QaCommentList,
+    QaCommentPost,
     QaCommentRead,
     QaCommentUpdate,
 )
+from app.services.comment_image import bind_comment_images
 from app.services.comment_mention import CommentMentionService
 from app.services.conflict import raise_if_version_conflict
 from app.services.notification import NotificationService
@@ -71,6 +75,7 @@ class QaCommentService:
             else None,
             parent_comment_id=data.parent_comment_id,
             mentions=data.mentions,
+            image_ids=data.image_ids if isinstance(data, QaCommentPost) else None,
         )
         db.commit()
         return self._present(db, [comment])[0]
@@ -85,9 +90,12 @@ class QaCommentService:
         audience: str | None,
         parent_comment_id: int | None = None,
         mentions: list[CommentMentionOccurrence] | None = None,
+        image_ids: list[UUID] | None = None,
     ) -> QaComment:
         """呼び出し元のtransactionでコメントを追加し、メンションを通知する。"""
         if is_guest(user):
+            if image_ids:
+                raise ForbiddenError(error_messages.QA_IMAGE_FORBIDDEN)
             audience = "customer"
             self._check_guest_usage(db, item, user, body)
         if parent_comment_id is not None:
@@ -121,6 +129,14 @@ class QaCommentService:
         )
         db.add(comment)
         db.flush()
+        bind_comment_images(
+            db,
+            project_id=item.project_id,
+            kind="qa",
+            images=comment.images,
+            actor_id=user.id,
+            image_ids=image_ids or [],
+        )
         NotificationService().mentions_changed(
             db, project_id=item.project_id, actor_id=user.id, comment=comment
         )
@@ -287,6 +303,9 @@ class QaCommentService:
                 mentions=[
                     CommentMentionOccurrence.model_validate(mention)
                     for mention in comment.mentions
+                ],
+                images=[
+                    CommentImageRead.model_validate(image) for image in comment.images
                 ],
                 is_resolved=comment.is_resolved,
                 version=comment.version,

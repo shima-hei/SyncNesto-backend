@@ -34,6 +34,7 @@ from app.schemas.qa import (
     QaVisibility,
 )
 from app.services.audit_log import AuditLogService
+from app.services.body_image import without_body_images
 from app.services.gantt_workbook import Sheet, _pack
 from app.services.qa import QaService, is_guest
 from app.services.qa_guest_notice import QaGuestAccess
@@ -423,7 +424,8 @@ class QaImportService:
             return row, None
         return row, QaItemCreate(
             title=title,
-            question=question,
+            # 出力した案件の画像は、取り込み先の本文から参照できない。
+            question=without_body_images(question, "出力元のQ&A"),
             answerer_id=answerer.id if answerer else None,
             due_date=due_date,
             category_id=category_id,

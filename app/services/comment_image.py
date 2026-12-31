@@ -24,6 +24,7 @@ OWNER_BY_KIND = {
     "requirement": "requirement_comment_id",
     "specification": "specification_comment_id",
     "test_design": "test_comment_id",
+    "qa": "qa_comment_id",
 }
 logger = logging.getLogger(__name__)
 

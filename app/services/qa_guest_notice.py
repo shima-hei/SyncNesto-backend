@@ -20,6 +20,7 @@ GUEST_QA_KINDS = {
     NotificationType.QA_ANSWERED: "qa_answered",
     NotificationType.QA_RETURNED: "qa_returned",
     NotificationType.QA_RESOLVED: "qa_resolved",
+    NotificationType.QA_DUE: "qa_due",
 }
 _NAMESPACE = UUID("6f3c5b0e-6a8e-4c2f-9a57-0b6a3f1d2c41")
 
@@ -58,9 +59,11 @@ class QaGuestAccess:
         self,
         db: Session,
         item: QaItem,
-        actor_id: int,
+        actor_id: int | None,
         kind: NotificationType,
         recipient_ids: set[int],
+        *,
+        version: int,
     ) -> None:
         """顧客公開の質問だけ、参加中の招待ゲストへ共有通知を残す。
 
@@ -79,9 +82,7 @@ class QaGuestAccess:
                 tenant_id = db.scalar(
                     select(Project.tenant_id).where(Project.id == item.project_id)
                 )
-            notice = uuid5(
-                _NAMESPACE, f"{row['id']}:{item.id}:v{item.version}:{guest_kind}"
-            )
+            notice = uuid5(_NAMESPACE, f"{row['id']}:{item.id}:v{version}:{guest_kind}")
             db.execute(
                 insert(table)
                 .values(

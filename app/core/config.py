@@ -215,6 +215,7 @@ class Settings:
     audit_log_retention_days: int = get_int_env("AUDIT_LOG_RETENTION_DAYS", 1095)
     audit_log_cleanup_min_days: int = get_int_env("AUDIT_LOG_CLEANUP_MIN_DAYS", 30)
     deleted_data_retention_days: int = get_int_env("DELETED_DATA_RETENTION_DAYS", 30)
+    deadline_reminder_enabled: bool = get_bool_env("DEADLINE_REMINDER_ENABLED")
     deleted_data_cleanup_mode: str = os.getenv("DELETED_DATA_CLEANUP_MODE", "disabled")
     deleted_data_cleanup_tenant_ids: str = os.getenv(
         "DELETED_DATA_CLEANUP_TENANT_IDS", ""

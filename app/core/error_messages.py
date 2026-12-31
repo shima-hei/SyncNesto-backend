@@ -111,6 +111,7 @@ QA_CODE_ALREADY_EXISTS = "Q&A IDが重複しました。もう一度登録して
 QA_CATEGORY_NOT_FOUND = "分類が見つかりません"
 QA_CATEGORY_NAME_EXISTS = "同じ名称の分類があります"
 QA_COMMENT_NOT_FOUND = "コメントが見つかりません"
+QA_IMAGE_FORBIDDEN = "画像の添付は社内メンバーだけが利用できます"
 QA_LINK_NOT_FOUND = "関連が見つかりません"
 QA_LINK_EXISTS = "この項目はすでに関連付けられています"
 QA_LINK_TARGET_INVALID = "関連付ける項目が見つからないか、閲覧できません"

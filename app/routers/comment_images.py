@@ -6,6 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, File, Response, UploadFile
 from sqlalchemy.orm import Session
 
+from app.core import error_messages
 from app.core.auth import get_current_user
 from app.core.config import settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
@@ -24,6 +25,8 @@ from app.schemas.file_upload import (
 )
 from app.services.authorization import AuthorizationService
 from app.services.comment_image import MAX_COMMENT_IMAGE_BYTES, CommentImageService
+from app.services.qa import is_guest
+from app.services.qa_image import authorize_comment_image
 from app.services.specification import SpecificationService
 from app.services.test_design import TestDesignService
 
@@ -38,6 +41,7 @@ PERMISSIONS = {
     "requirement": ("requirement:read", "requirement:comment"),
     "specification": ("document:read", "document:update"),
     "test_design": ("test_plan:read", "test_plan:comment"),
+    "qa": ("qa:read", "qa:comment"),
 }
 
 
@@ -51,6 +55,8 @@ def require_permission(
         permission_code=PERMISSIONS[kind][int(write)],
     ):
         raise ForbiddenError()
+    if write and kind == "qa" and is_guest(user):
+        raise ForbiddenError(error_messages.QA_IMAGE_FORBIDDEN)
 
 
 @router.post("/{kind}/upload-plan", response_model=FileUploadPlan)
@@ -112,7 +118,9 @@ def discard_comment_image(project_id: int, image_id: UUID, db: Db, user: Actor):
     service.discard_draft(db, project_id, image_id, user.id)
 
 
-def authorize_owner(db: Session, project_id: int, row: CommentImage) -> None:
+def authorize_owner(
+    db: Session, project_id: int, row: CommentImage, user: User
+) -> None:
     """各機能が使っている対象の生存・所属検証を適用する。"""
     if row.task_comment_id is not None:
         task = task_service.get_task(
@@ -141,6 +149,8 @@ def authorize_owner(db: Session, project_id: int, row: CommentImage) -> None:
         if test_comment is None or test_comment.deleted_at is not None:
             raise NotFoundError()
         TestDesignService().get(db, project_id, test_comment.design_id)
+    elif row.qa_comment_id is not None:
+        authorize_comment_image(db, user, project_id, row)
     else:
         raise NotFoundError()
 
@@ -150,7 +160,7 @@ def view_comment_image(project_id: int, image_id: UUID, db: Db, user: Actor):
     """画像ごとに認可し、ブラウザへ共有可能な保存先URLを発行しない。"""
     row = service.get(db, project_id, image_id)
     require_permission(db, project_id, user, row.kind)
-    authorize_owner(db, project_id, row)
+    authorize_owner(db, project_id, row, user)
     return Response(
         service.content(db, row),
         media_type=row.content_type,
