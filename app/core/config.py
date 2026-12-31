@@ -211,6 +211,10 @@ class Settings:
         480,
     )
     login_max_failed_attempts: int = get_int_env("LOGIN_MAX_FAILED_ATTEMPTS", 5)
+    # 接続元を変えながらの試行を止めるための、メール全体のゆるい上限。
+    login_account_max_failed_attempts: int = get_int_env(
+        "LOGIN_ACCOUNT_MAX_FAILED_ATTEMPTS", 50
+    )
     login_lock_minutes: int = get_int_env("LOGIN_LOCK_MINUTES", 15)
     audit_log_retention_days: int = get_int_env("AUDIT_LOG_RETENTION_DAYS", 1095)
     audit_log_cleanup_min_days: int = get_int_env("AUDIT_LOG_CLEANUP_MIN_DAYS", 30)

@@ -287,3 +287,54 @@ def test_public_test_graph_digest():
         projection.public_digest
         == "72e09271b99f0b80211cedbf3ed549ccc4b790b8d3eea934d3a5ed0e582eaf18"
     )
+
+
+def test_public_steps_hide_unpublished_design_names_and_numbers():
+    """公開しない設計の名前を手順に残さず、内部の設計番号も公開しない。"""
+    release, nodes = fixture()
+    release.node_count += 2
+
+    def step(name, **values):
+        return {"id": str(uuid4()), "name": name, "kind": "api", **values}
+
+    contents = {
+        10: {
+            "type": "api",
+            "method": "GET",
+            "path": "/a",
+            "processing_steps": [
+                step("公開するAPIを呼ぶ", specification_id=11),
+                step("社外秘の与信APIを呼ぶ", specification_id=99),
+                step("入力を確かめる"),
+            ],
+        },
+        11: {"type": "api", "method": "GET", "path": "/b"},
+    }
+    for source_id, content in contents.items():
+        nodes.append(
+            SimpleNamespace(
+                id=uuid4(),
+                parent_id=None,
+                node_kind="specification",
+                position=len(nodes),
+                source_id=source_id,
+                source_version=3,
+                payload={
+                    "title": f"API{source_id}",
+                    "kind": "api",
+                    "summary": "",
+                    "status": "approved",
+                    "content": content,
+                },
+            )
+        )
+    projected = build_projection(release, nodes, identity=uuid4()).nodes[-2]
+    steps = projected["payload"]["content"]["processing_steps"]
+    assert [item["name"] for item in steps] == [
+        "公開するAPIを呼ぶ",
+        "公開対象外の設計",
+        "入力を確かめる",
+    ]
+    assert not any("specification_id" in item for item in steps)
+    # 固定版そのものは書き換えない。
+    assert contents[10]["processing_steps"][1]["name"] == "社外秘の与信APIを呼ぶ"

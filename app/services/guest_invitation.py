@@ -42,7 +42,7 @@ from app.schemas.guest_invitation import (
     InvitationRecipientRead,
 )
 from app.services.audit_log import AuditLogService
-from app.services.email import EmailService, OutgoingEmail
+from app.services.email import EmailService, OutgoingEmail, mail_name
 from app.services.publication_access_context import (
     PublicationAccessContext,
     retry_publication_operation,
@@ -52,13 +52,6 @@ from app.services.publication_access_context import (
 def secret_digest(value):
     """ランダムな確認secretの一方向hash。"""
     return hashlib.sha256(value.encode()).hexdigest()
-
-
-def mail_name(value):
-    """改行と制御文字を除いて短くし、URLとして解釈される記号を無効にする。"""
-    text = " ".join("".join(c if c.isprintable() else " " for c in value).split())
-    text = text.replace("://", " ").replace("「", "(").replace("」", ")")
-    return text if len(text) <= 60 else text[:60] + "…"
 
 
 def input_digest(kind, data):
@@ -375,8 +368,8 @@ class GuestInvitationService:
         # 名称は招待元が自由に付けられるため、案内文やリンクに見せかけられない形にする。
         organization, project = mail_name(organization), mail_name(project)
         body = (
-            f"Syncnestoのプロジェクトへの招待です。\n{link}\n\n"
-            f"招待元: 「{organization}」\nプロジェクト: 「{project}」\n"
+            f"Syncnestoの案件への招待です。\n{link}\n\n"
+            f"招待元: 「{organization}」\n案件: 「{project}」\n"
             f"招待期限: {row['expires_at'].isoformat()}\n"
             f"参加期限: {row['participation_expires_at'].isoformat()}\n"
             "参加と資料ごとの公開・承認権限は別です。"
@@ -387,14 +380,14 @@ class GuestInvitationService:
             message_id = self.email.send(
                 OutgoingEmail(
                     to=row["recipient_email"],
-                    subject="[Syncnesto LOCAL] プロジェクトへの招待",
+                    subject="[Syncnesto LOCAL] 案件への招待",
                     text=body,
                     html=(
-                        "<p>Syncnestoのプロジェクトへの招待です。</p>"
+                        "<p>Syncnestoの案件への招待です。</p>"
                         f'<p><a href="{escape(link, quote=True)}">'
                         "招待内容を確認する</a></p>"
                         f"<p>招待元: 「{escape(organization)}」<br>"
-                        f"プロジェクト: 「{escape(project)}」</p>"
+                        f"案件: 「{escape(project)}」</p>"
                         "<p>参加と資料公開・承認は別です。</p>"
                     ),
                     idempotency_key=f"guest-invitation/{identity}/{row['token_generation']}",

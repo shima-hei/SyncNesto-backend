@@ -775,3 +775,86 @@ def test_password_reset_requires_new_recovery_approval(
     assert post(owner, "/auth/mfa/recover", body).status_code == 400
     body["token"] = approve()
     assert post(owner, "/auth/mfa/recover", body).status_code == 200
+
+
+def test_code_failures_accumulate_across_logins_until_success(
+    client, create_test_user, db, mfa_settings, monkeypatch
+):
+    """ログインし直しても失敗を数え続け、上限でコードだけを止めて本人へ知らせる。"""
+    from app.models.login_attempt import LoginAttempt
+    from app.routers import mfa as mfa_router
+    from app.services import login_attempt
+
+    monkeypatch.setattr(mfa_router, "consume_mfa_budget", lambda *_: None)
+    monkeypatch.setattr(login_attempt, "MFA_CODE_LIMIT", 6)
+    monkeypatch.setattr(login_attempt, "MFA_CODE_RETRY", 2)
+    user = create_test_user()
+    secret, codes = enroll_totp(client, user)
+    mfa_settings.clear()
+
+    def verify(code, *, recovery=False):
+        client.cookies.clear()
+        assert login(client, user) == "mfa_verify"
+        return post(
+            client, "/auth/mfa/verify-code", {"code": code, "recovery": recovery}
+        )
+
+    def expire_lock():
+        attempt = db.query(LoginAttempt).filter_by(email=f"mfa:{user.id}").one()
+        db.refresh(attempt)
+        assert attempt.locked_until is not None
+        attempt.locked_until = datetime.now(UTC) - timedelta(seconds=1)
+        db.commit()
+
+    def valid_code():
+        step = max(item.last_step or 0 for item in db.query(MfaFactor))
+        return TOTP(secret).at((step + 1) * 30)
+
+    for _ in range(6):
+        assert verify("000000").status_code == 400
+    assert [item.subject for item in mfa_settings] == [
+        "Syncnesto: 認証コードの入力を停止しました"
+    ]
+    stopped = verify(valid_code())
+    assert stopped.status_code == 429
+    assert "復旧コード" in stopped.json()["message"]
+
+    # 停止が明けた後は、少ない回数で再び止める。
+    expire_lock()
+    assert verify("000000").status_code == 400
+    assert verify("000000").status_code == 400
+    assert verify(valid_code()).status_code == 429
+    # 止めている間も、復旧コードではログインできる。
+    assert verify(codes[0], recovery=True).status_code == 200
+
+    expire_lock()
+    assert verify(valid_code()).status_code == 200
+    attempt = db.query(LoginAttempt).filter_by(email=f"mfa:{user.id}").one()
+    db.refresh(attempt)
+    assert attempt.failed_count == 0
+
+
+def test_recovery_waits_after_operator_changes_email(client, create_test_user, db):
+    """運営者がメールを変えた直後は、同じ流れでMFA復旧まで進めない。"""
+    actor = create_test_user(email="operator@example.com", system_role="system_admin")
+    target = create_test_user(email="target@example.com")
+    enroll_totp(client, actor)
+    data = {
+        "verification_method": "in_person",
+        "identity_confirmed": True,
+        "reason": "対面で本人情報と申請内容を照合した",
+    }
+    csrf = {settings.csrf_header_name: client.cookies[settings.csrf_cookie_name]}
+    changed = client.patch(
+        f"/users/{target.id}",
+        json={"version": target.version, "email": "changed@example.com"},
+        headers=csrf,
+    )
+    assert changed.status_code == 200, changed.text
+    refused = post(client, f"/users/{target.id}/mfa-recovery", data)
+    assert refused.status_code == 400
+    assert "72時間" in refused.json()["message"]
+    db.refresh(target)
+    target.email_changed_by_operator_at = datetime.now(UTC) - timedelta(hours=73)
+    db.commit()
+    assert post(client, f"/users/{target.id}/mfa-recovery", data).status_code == 204

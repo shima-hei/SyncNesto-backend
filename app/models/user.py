@@ -6,8 +6,17 @@ from datetime import datetime
 from enum import StrEnum
 from secrets import token_urlsafe
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func, text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.core.config import settings
 from app.db.base import Base
@@ -25,9 +34,15 @@ class User(Base):
     """Userテーブル"""
 
     __tablename__ = "users"
-    __table_args__ = {
-        "comment": db_comment("ユーザー", "ユーザー情報を管理するテーブル"),
-    }
+    __table_args__ = (
+        Index("uq_users_email_lower", text("lower(email)"), unique=True),
+        {"comment": db_comment("ユーザー", "ユーザー情報を管理するテーブル")},
+    )
+
+    @validates("email")
+    def _lower_email(self, _key: str, value: str) -> str:
+        """登録の経路によらず、小文字にそろえて保存する。"""
+        return value.lower()
 
     mfa_security_version: Mapped[int] = mapped_column(default=0, server_default="0")
     mfa_recovery_pending: Mapped[bool] = mapped_column(
@@ -117,6 +132,14 @@ class User(Base):
         DateTime(timezone=True),
         nullable=True,
         comment=db_comment("最終ログイン日時", "ユーザーが最後にログインした日時"),
+    )
+    email_changed_by_operator_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        comment=db_comment(
+            "運営者によるメール変更日時",
+            "変更の直後に、同じ運営者がMFA復旧まで進めるのを防ぐ",
+        ),
     )
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id"),

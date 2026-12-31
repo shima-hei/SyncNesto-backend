@@ -55,11 +55,22 @@ ORM取得・更新・削除へ共通の組織条件を適用する。業務子�
 | 本人の組織一覧 | GET /tenants | ログイン本人 |
 | 運営者の組織一覧・作成 | GET /tenants/management、POST /tenants | system `tenant:manage` |
 | 現在組織の情報・設定 | GET /tenants/current、PATCH /tenants/current | 閲覧は所属、変更はOwner/Admin |
-| 組織内メンバーの一覧・追加 | GET/POST /tenants/current/members | Owner/Admin |
+| 組織内メンバーの一覧 | GET /tenants/current/members | Owner/Admin |
 | 組織内の編集・削除 | PATCH/DELETE /tenants/current/members/{user_id} | Owner/Admin、Owner保護あり |
-| 新規Identityと所属の登録 | POST /tenants/current/users | Owner/Admin |
+| 招待の一覧・作成 | GET/POST /tenants/current/invitations | Owner/Admin |
+| 招待の再送・取り消し | POST /tenants/current/invitations/{id}/resend、DELETE /tenants/current/invitations/{id} | Owner/Admin、Ownerの招待はOwnerだけ |
+| 自分に届いた招待の一覧・承諾・辞退 | GET /tenants/invitations、POST /tenants/invitations/{id}/accept・decline | ログイン本人（登録メールの一致） |
+| メールのリンクからの確認・登録・辞退 | POST /tenants/invitations/{id}/inspect・register・decline-by-mail | 公開・リンク所持 |
 
-追加は既存ユーザーのメール完全一致。全Identityの部分検索は公開しない。新規ユーザー登録はIdentityと所属を原子的に作り、登録したメールへ本人用の初回設定リンクを送る。Identityは全組織で共通のため、作成した管理者にはパスワードもリンクも返さず、送信結果 `email_delivery` だけを返す。登録済みメールは共通Identityのため、複製せず所属追加を使う。
+### 組織への招待
+
+メンバーの追加は招待だけで行い、本人が承諾するまで所属を作らない。
+
+- 招待する側には、登録済みのメールかどうかと本人の氏名を知らせない。応答は登録の有無で変わらず、承諾までは招待時に入力した表示名だけを出す。
+- リンクは7日間有効。再送すると古いリンクは使えなくなる。トークンはURL fragmentで渡し、DBにはSHA-256だけを保存する。
+- 登録済みの本人は、ログインして `/organization-invitations` から承諾する。リンクだけでは承諾できない。未登録の本人は、リンクから氏名とパスワードを決めて登録と承諾を同時に行う。
+- 承諾時に、招待した管理者の所属と権限、組織の状態を再検証する。
+- `email_delivery` は `sent`／`failed`／`skipped`。体験デモではメールを送らず、架空のメンバーをその場で追加する。
 
 フロントはHeaderの組織選択、`/organization` のメンバー・組織設定、`/projects/management` の組織内Project管理、`/system/tenants` の運営管理を分離する。本人・組織ごとのQueryClientを使い、切替は新しいDocumentへ移動して画面State・未完了の古い画面処理・キャッシュを持ち越さない。選択はuser_idで名前空間を分けたsessionStorageに保存し、別タブへ干渉しない。切替URLのIDも所属一覧と照合する。ログアウト・セッション失効時も新しいDocumentへ遷移する。
 

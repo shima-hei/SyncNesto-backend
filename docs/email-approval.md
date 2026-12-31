@@ -11,8 +11,8 @@
 - 作成を保存した後に同期送信する。応答は201 `{tenant,email_delivery:"sent"|"failed"}`。送信失敗でも組織は発行済みなので、同じ作成操作を繰り返さず再送する。SMTP受付と受信箱への到達は別である。
 - `POST /tenants/{tenant_id}/welcome-email`: 同じ運営権限と `{owner_email}`。有効な組織・Ownerの登録メール完全一致を要求する。初回設定待ちなら新しい初回パスワード・7日の期限を発行し、古いパスワード・セッション・確認リンクを失効する。設定済みのIdentityには案内だけを送る。初回設定待ちの共有Identityへの再発行はそのIdentityの全組織に適用される。
 - 発行・再送は既存のメール送信回数制限を使い、SMTPの設定や例外本文・平文パスワードを公開しない。送信失敗は監査へ記録する。公開前にメールの送信元、送信方式、実際のFrontend originを設定する。
-- `e39b52d8c013` を適用してから対応Backend/Frontendを公開する。既存Userは設定済みとして保持する。現在の運営者用 `/users` と組織内登録も新規Identityだけ初回設定を要求する。
-- `POST /tenants/current/users`: 現在組織のOwner/Admin。新規Identityと所属を作り、登録したメールへ本人用の初回設定リンク（7日間有効、`/reset-password`）を送る。201 `{member,email_delivery}` を返し、パスワードやリンクは返さない。`email_delivery` は `sent`／`failed`／`skipped`（体験デモ）。`failed` でも登録は残るため、`/tenants/current/members/{user_id}/password-reset` で送り直す。
+- `e39b52d8c013` を適用してから対応Backend/Frontendを公開する。既存Userは設定済みとして保持する。運営者用 `/users` も新規Identityだけ初回設定を要求する。招待から登録した本人は、その場で自分のパスワードを決めるため初回設定待ちにならない。
+- 組織への追加は、本人の承諾制の[組織への招待](multi-tenancy.md#組織への招待)で行う。組織管理者がIdentityを直接作るAPIはない。
 
 ## 本人確認API
 
@@ -31,6 +31,10 @@
 申請は202 `{message}`、確定は200 `{message}`。inspectは `{purpose,expires_at,new_email}`。生トークンはAPIレスポンスに含めない。本人profile PATCHはname/versionだけを受け付ける。既存のシステム運営者用 `/users` は明示的な運営permissionに基づく緊急Identity管理として維持し、組織管理者からは利用できない。運営者も既存ユーザーのパスワードは指定できず（`PATCH /users/{user_id}` の `password` は422）、再設定メールだけを申請できる。
 
 管理者の申請先は現在組織に有効所属する有効なIdentityだけ。AdminはOwnerを対象に申請できず、Ownerは組織内の全Roleを対象にできる。確認時にも申請者の現在権限・所属、対象の所属、組織の状態を再検証し、降格・停止・削除後は未使用リンクを拒否する。運営者の申請も、確認時に運営者の有効状態と `user:update` を再検証する。本人の公開復旧と本人メール変更は組織所属に依存しない。
+
+組織管理者が申請したメール変更は、承認メールに申請元の組織名を載せる。新しいメールが登録済みでも申請者には知らせず、本人が承認した時点で拒否する。
+
+運営者が本人のメールを変えた後の72時間は、MFAの復旧を承認できない（409）。メールの付け替えとMFAの復旧を続けて行い、アカウントを引き継ぐ操作を防ぐ。
 
 ## 安全性と失敗時
 

@@ -933,32 +933,9 @@ def test_tenant_roles_owner_protection_and_local_profile(client, db, tenant_cont
     )
 
 
-def test_new_identity_exact_add_and_operator_separation(client, db, tenant_context):
-    """登録は原子的でメール完全一致のみ、運営者の業務自動許可は存在しない。"""
+def test_operator_has_no_automatic_access_to_projects(client, db, tenant_context):
+    """運営者でも、案件に所属していなければ業務データを読めない。"""
     ctx = tenant_context
-    created = client.post(
-        "/tenants/current/users",
-        json={"email": "new@example.com", "display_name": "New"},
-    )
-    assert created.status_code == 201, created.text
-    assert set(created.json()) == {"member", "email_delivery"}
-    assert (
-        client.post(
-            "/tenants/current/users",
-            json={"email": "new@example.com", "display_name": "Duplicate"},
-        ).status_code
-        == 409
-    )
-    assert (
-        client.post("/tenants/current/members", json={"email": "new"}).status_code
-        == 422
-    )
-    assert (
-        client.post(
-            "/tenants/current/members", json={"email": "unknown@example.com"}
-        ).status_code
-        == 404
-    )
     db.query(ProjectMember).filter(ProjectMember.user_id == ctx["user"].id).update(
         {"deleted_at": datetime.now(UTC)}
     )

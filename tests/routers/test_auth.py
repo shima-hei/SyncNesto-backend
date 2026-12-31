@@ -15,6 +15,7 @@ from app.models.audit_log import AuditLog
 from app.models.user import User
 from app.repositories.login_attempt import LoginAttemptRepository
 from app.repositories.session import UserSessionRepository
+from app.services.login_attempt import LoginAttemptService
 from app.services.storage import StorageService
 from tests.fakes.storage import FakeStorageService, MemoryS3Client
 from tests.helpers.auth import authorize_as, create_session_token
@@ -116,6 +117,10 @@ def test_login_started_during_credential_change_rejects_old_credentials(
         )
         assert response.status_code == 200
         assert login_client.get("/auth/me").status_code == 200
+
+
+# TestClientからの要求が使う接続元の識別子。
+CLIENT_KEY = LoginAttemptService.client_key_for("testclient")
 
 
 def test_direct_avatar_upload_and_server_plan(client, create_test_user, monkeypatch):
@@ -645,7 +650,9 @@ def test_login_user_locks_email_after_failed_attempt_limit(
         )
         assert response.status_code == 401
 
-    login_attempt = LoginAttemptRepository().get_by_email(db, "locked@example.com")
+    login_attempt = LoginAttemptRepository().get_by_email(
+        db, "locked@example.com", CLIENT_KEY
+    )
     assert login_attempt is not None
     assert login_attempt.failed_count == 2
     assert login_attempt.locked_until is not None
@@ -709,8 +716,7 @@ def test_login_user_allows_login_after_lock_expired(
         },
     )
     login_attempt = LoginAttemptRepository().get_by_email(
-        db,
-        "expired-lock@example.com",
+        db, "expired-lock@example.com", CLIENT_KEY
     )
     assert login_attempt is not None
     login_attempt.locked_until = datetime.now(UTC) - timedelta(minutes=1)
@@ -1568,3 +1574,61 @@ def test_get_me_rejects_after_logout(
         "message": "Authentication required",
         "code": "AUTHENTICATION_REQUIRED",
     }
+
+
+def _login_from(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    address: str,
+    password: str,
+    email: str = "lock-scope@example.com",
+) -> int:
+    """接続元を指定してログインを試す。"""
+    from app.core import middleware
+
+    monkeypatch.setattr(middleware, "trusted_client_ip", lambda _request: address)
+    return client.post(
+        "/auth/login", json={"email": email, "password": password}
+    ).status_code
+
+
+def test_login_lock_does_not_block_the_owner_from_another_network(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """別の場所からの失敗では本人を止めず、同じ接続元だけを止める。"""
+    monkeypatch.setattr(settings, "login_max_failed_attempts", 2)
+    create_test_user(email="lock-scope@example.com")
+    for _ in range(2):
+        assert _login_from(client, monkeypatch, "2001:db8::1", "wrong") == 401
+    # IPv6は/64を同じ利用元として扱う。
+    assert _login_from(client, monkeypatch, "2001:db8::2", "password123") == 401
+    assert _login_from(client, monkeypatch, "203.0.113.7", "password123") == 200
+
+
+def test_login_lock_limits_attempts_spread_over_many_networks(
+    client: TestClient,
+    create_test_user: Callable[..., User],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """接続元を変えながらの失敗は、メール全体の上限で止める。"""
+    monkeypatch.setattr(settings, "login_account_max_failed_attempts", 3)
+    create_test_user(email="lock-scope@example.com")
+    for index in range(3):
+        address = f"203.0.113.{index}"
+        assert _login_from(client, monkeypatch, address, "wrong") == 401
+    assert _login_from(client, monkeypatch, "198.51.100.1", "password123") == 401
+
+
+def test_login_ignores_email_case(
+    client: TestClient, create_test_user: Callable[..., User], db: Session
+) -> None:
+    """大文字と小文字だけが違うメールでもログインでき、保存は小文字にそろえる。"""
+    user = create_test_user(email="Mixed.Case@Example.com")
+    assert user.email == "mixed.case@example.com"
+    response = client.post(
+        "/auth/login",
+        json={"email": "MIXED.case@example.COM", "password": "password123"},
+    )
+    assert response.status_code == 200
