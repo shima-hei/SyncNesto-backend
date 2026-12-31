@@ -118,6 +118,14 @@ MCPの `list_design_artifacts` と `get_design_artifact` は一覧、必要な�
 
 承認後に下書きを改訂した設計も、元の承認版番号を指定して固定公開用に準備できる。新しい固定版では、参照先として同じ資料内に含めた設計の版が固定した参照版と一致する場合に接続線を投影する。承認時の全体図配置を公開図に使う。
 
+HTMLモックアップの原本はそのまま保存し、プレビューでは次の範囲だけを描画する。
+
+- `style` 属性：CSSの検査を通る値だけ。通らない属性は、その属性だけを除く。
+- SVG：`svg`・`g`・`path`・`circle`・`ellipse`・`line`・`polyline`・`polygon`・`rect`・`text`・`tspan` と、図形・線・色・文字の属性。`use`・`image`・`foreignObject`・グラデーションなど、参照を持てるものは除く。
+- CSS：`@` で始まる規則は `@media` だけ。`@import`・`@font-face`、`url()`、コメント、`\`、`@media` の条件以外の `<` `>`（子結合子を含む）が1つでもあれば、CSS全体を除いて `css_blocked=true` を返す。
+
+いずれもスクリプト・通信・フォーム送信を禁止したCSPと `sandbox` の中で表示する。公開固定版も同じ処理で描画するため、原本に残っていた `style` 属性やSVGは表示されるようになる。
+
 共有画面のHTMLプレビューには `GET /shared/publications/{publication_id}/nodes/{node_id}/mockups/{mockup_id}/preview?revision=...` を使う。現在の閲覧許可と認可版が一致した場合に、公開固定本文のHTML・CSSから生成した隔離プレビューを返す。
 
 HTML・CSSのコード範囲を指摘する場合、設計のコメント作成に `quote` と Unicode code point 単位の `quote_start` を渡す。応答の `field_snapshot` は選択した原文で、`specification_version` は照合した設計の版を指す。
