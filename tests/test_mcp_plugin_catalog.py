@@ -38,7 +38,7 @@ PUBLIC_ADDITIONS = {
 
 def test_catalog_rechecks_permissions_on_each_request(monkeypatch, enabled_domains):
     """一覧内で重複を減らしても次の一覧では権限の剥奪を反映する。"""
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     service = McpOperationsService()
     permissions = True
     calls = []
@@ -71,24 +71,21 @@ def enabled_domains(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "client_id,development,public,extended",
+    "client_id,registered",
     [
-        (PLUGIN_CLIENT_ID, True, False, True),
-        (PLUGIN_CLIENT_ID, False, True, True),
-        (CLIENT_ID, False, True, True),
-        (CLIENT_ID, True, False, True),
-        (CLAUDE_CODE_CLIENT_ID, False, True, True),
-        (CLAUDE_CODE_CLIENT_ID, True, False, True),
-        (CLAUDE_CODE_CLIENT_ID, False, False, False),
-        ("unknown-client", True, True, False),
+        (PLUGIN_CLIENT_ID, True),
+        (CLIENT_ID, True),
+        (CLAUDE_CODE_CLIENT_ID, True),
+        ("unknown-client", False),
     ],
 )
+@pytest.mark.parametrize("development", [False, True])
 def test_registered_clients_share_flags_and_unknown_clients_stay_closed(
-    monkeypatch, enabled_domains, client_id, development, public, extended
+    monkeypatch, enabled_domains, client_id, development, registered
 ):
-    """登録済みclientは新旧どちらのflagでも同じ追加操作を得て、未知clientは開かない。"""
+    """登録済みclientは開発用の設定を共有し、未知clientは追加操作を取得できない。"""
+    extended = registered and development
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", development)
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", public)
     service = McpOperationsService()
     monkeypatch.setattr(service, "allowed", lambda *args: True)
     with Session() as db:
@@ -98,7 +95,6 @@ def test_registered_clients_share_flags_and_unknown_clients_stay_closed(
     names = {row["name"] for row in catalog}
     assert names == set(TOOLS) | (PUBLIC_ADDITIONS if extended else set())
     if extended:
-        monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", False)
         monkeypatch.setattr(settings, "mcp_development_tools_enabled", False)
         with Session() as db:
             baseline = service.catalog(
@@ -121,7 +117,7 @@ def test_public_flag_preserves_domain_flags(
     monkeypatch, enabled_domains, flag, removed
 ):
     """公開masterがONでも、停止した個別機能を呼べるようにしない。"""
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     monkeypatch.setattr(settings, flag, False)
     service = McpOperationsService()
     monkeypatch.setattr(service, "allowed", lambda *args: True)
@@ -143,7 +139,7 @@ def test_public_calls_require_both_publication_and_current_permission(
     monkeypatch, enabled_domains, enabled, error
 ):
     """catalogの非表示を迂回した直接callも既存の認可前に拒否する。"""
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", enabled)
+    monkeypatch.setattr(settings, "mcp_development_tools_enabled", enabled)
     service = McpOperationsService()
     monkeypatch.setattr(service, "allowed", lambda *args: False)
     connection = McpConnection(project_ids=[1], client_id=PLUGIN_CLIENT_ID)
@@ -168,8 +164,7 @@ def test_registered_clients_share_codex_catalog(
     """Claude系・公開pluginはCodexと同じ開発・設計操作を同じflagで提示する。"""
     monkeypatch.setattr(settings, "mcp_development_tools_enabled", True)
     monkeypatch.setattr(settings, "mcp_design_tools_enabled", design)
-    monkeypatch.setattr(settings, "mcp_plugin_extended_tools_enabled", False)
-    monkeypatch.setattr(settings, "mcp_plugin_design_read_tools_enabled", True)
+    monkeypatch.setattr(settings, "mcp_design_read_tools_enabled", True)
     service = McpOperationsService()
     monkeypatch.setattr(service, "allowed", lambda *args: True)
 
@@ -181,7 +176,8 @@ def test_registered_clients_share_codex_catalog(
 
     shared = catalog(client_id)
     assert shared == catalog(CLIENT_ID)
+    assert len(shared) == (76 if design else 49)
     names = {row["name"] for row in shared}
     assert ("create_design_artifact" in names) is design
-    # 書込みを開かない環境では、旧公開flagで読取り8操作だけを全clientへ提示する。
+    # 書込みを開かない環境では、読取り専用設定で読取り8操作だけを全clientへ提示する。
     assert "get_design_artifact" in names

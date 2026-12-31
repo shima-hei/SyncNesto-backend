@@ -161,13 +161,7 @@ class Settings:
     mcp_design_tools_enabled: bool = get_bool_env("MCP_DESIGN_TOOLS_ENABLED")
     mcp_work_tools_enabled: bool = get_bool_env("MCP_WORK_TOOLS_ENABLED")
     mcp_development_tools_enabled: bool = get_bool_env("MCP_DEVELOPMENT_TOOLS_ENABLED")
-    # 旧公開client専用flag。統合後は全clientの同じ範囲を開く移行用の別名として読む。
-    mcp_plugin_extended_tools_enabled: bool = get_bool_env(
-        "MCP_PLUGIN_EXTENDED_TOOLS_ENABLED"
-    )
-    mcp_plugin_design_read_tools_enabled: bool = get_bool_env(
-        "MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED"
-    )
+    mcp_design_read_tools_enabled: bool = get_bool_env("MCP_DESIGN_READ_TOOLS_ENABLED")
     mcp_read_context_enabled: bool = get_bool_env("MCP_READ_CONTEXT_ENABLED")
     mcp_task_comments_enabled: bool = get_bool_env("MCP_TASK_COMMENTS_ENABLED")
     legacy_requirement_approval_creation_enabled: bool = get_bool_env(

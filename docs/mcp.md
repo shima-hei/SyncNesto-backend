@@ -12,7 +12,7 @@ Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-pl
 | 基本（要件・テスト設計・タスク・日程） | 28 | `MCP_ENABLED` |
 | 文書・情報取得・作業コメント | 最大13 | `MCP_DEVELOPMENT_TOOLS_ENABLED` |
 | 設計（読取り・書込み） | 35 | `MCP_DESIGN_TOOLS_ENABLED` |
-| 設計（読取りのみ、下表の8操作） | 8 | `MCP_DESIGN_TOOLS_ENABLED` がOFFで `MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` がON |
+| 設計（読取りのみ、下表の8操作） | 8 | `MCP_DESIGN_TOOLS_ENABLED` がOFFで `MCP_DESIGN_READ_TOOLS_ENABLED` がON |
 
 文書・情報取得・作業コメントは、さらに `MCP_READ_CONTEXT_ENABLED`・`MCP_TASK_COMMENTS_ENABLED` で絞る。
 | 追加範囲 | 操作数 | 開くflag |
@@ -33,10 +33,12 @@ Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-pl
 
 ## 公開フラグの移行
 
-旧公開client専用の `MCP_PLUGIN_EXTENDED_TOOLS_ENABLED` は、統合後は `MCP_DEVELOPMENT_TOOLS_ENABLED`
-の別名として全clientに効く。`MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` も全clientに効く。
-統合前の本番設定のままでも公開プラグインから操作が減らないための移行用で、
-本番の環境変数を新flagへ移したあとに削除する。
+この版では旧設定を参照しない。配信前に環境ごとに次の値を移す。
+
+- `MCP_DEVELOPMENT_TOOLS_ENABLED` は従来の同設定と `MCP_PLUGIN_EXTENDED_TOOLS_ENABLED` のいずれかがONならONにする。
+- `MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` の値を `MCP_DESIGN_READ_TOOLS_ENABLED` に移す。設計書込みONでは無視されるが、書込み停止時に読取り8操作を維持するために必要。
+
+旧設定は切り戻し期間中そのまま残す。開発・コンテキスト・タスクコメント・設計読取りが有効な全権限で、設計書込みと作業管理を両方OFFで49操作、設計書込みのみONで76操作、作業管理のみONで72操作、両方ONで101操作の定義を確認する。旧版へ戻すときは旧設定が残っていることを確認して再配信する。
 
 **本番への配信前に公開可否を判断する。** [OpenAIの公開手順](https://developers.openai.com/plugins/deploy/submission)
 ではライブサーバーの変更は自動チェック通過後、ZIP公開前にも利用可能になる。

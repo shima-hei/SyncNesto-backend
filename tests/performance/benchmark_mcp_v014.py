@@ -41,8 +41,8 @@ def test_public_mcp_v014(context, db, monkeypatch):
     user, project, _ = context
     project_id, user_id = project.id, user.id
     for flag in (
-        "mcp_plugin_extended_tools_enabled",
-        "mcp_plugin_design_read_tools_enabled",
+        "mcp_development_tools_enabled",
+        "mcp_design_read_tools_enabled",
         "mcp_read_context_enabled",
         "mcp_task_comments_enabled",
     ):

@@ -121,7 +121,7 @@ def test_compare_cpu_and_sql(
     db.commit()
     authorize_as(client, actor)
     for flag in (
-        "mcp_plugin_extended_tools_enabled",
+        "mcp_development_tools_enabled",
         "mcp_read_context_enabled",
         "mcp_task_comments_enabled",
     ):
