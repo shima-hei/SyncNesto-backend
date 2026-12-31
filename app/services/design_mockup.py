@@ -29,14 +29,40 @@ ATTRIBUTES = frozenset(
     selected size step title type value width
 """.split()
 )
+# 外部・文書内の参照を持てる要素（use・image・foreignObjectなど）は含めない。
+SVG_ELEMENTS = frozenset(
+    "svg g path circle ellipse line polyline polygon rect text tspan".split()
+)
+SVG_ATTRIBUTES = frozenset(
+    """
+    clip-rule cx cy d dominant-baseline dx dy fill fill-opacity fill-rule font-family
+    font-size font-weight height opacity points preserveaspectratio r rx ry stroke
+    stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin
+    stroke-miterlimit stroke-opacity stroke-width text-anchor transform vector-effect
+    viewbox width x x1 x2 y y1 y2
+""".split()
+)
+MAX_SVG_DEPTH = 64
+SVG_ATTRIBUTE_NAMES = {
+    "viewbox": "viewBox",
+    "preserveaspectratio": "preserveAspectRatio",
+}
 RASTER_URL = re.compile(r"data:image/(png|jpeg|webp);base64,([a-zA-Z0-9+/=]+)\Z")
 BODY_IMAGE_PREFIX = "/api/body-images/"
 CSS_RESOURCE = re.compile(r"[@<>\\]|url\s*\(|image-set\s*\(|/\*", re.IGNORECASE)
+# 画面幅などの条件だけを許し、@importや@font-faceはCSS_RESOURCEで止める。
+MEDIA_QUERY = re.compile(r"@media\b((?:[^{}@;<>\\]|[<>](?=[=\s\d]))*)\{", re.IGNORECASE)
 CSP = (
     "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; "
     "connect-src 'none'; font-src 'none'; frame-src 'none'; object-src 'none'; "
     "form-action 'none'; base-uri 'none'"
 )
+
+
+def css_allowed(css: str) -> bool:
+    """外部の読み込みにつながる記述がないCSSだけを通す。"""
+    unwrapped = MEDIA_QUERY.sub(lambda match: re.sub("[<>]", " ", match[1]) + "{", css)
+    return CSS_RESOURCE.search(unwrapped) is None
 
 
 def safe_raster_url(value: str) -> bool:
@@ -70,6 +96,7 @@ class MockupParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.output: list[str] = []
         self.skip: str | None = None
+        self.svg: list[str] = []
         self.references: list[UUID] = []
         self.images = images or {}
         self.collect_only = collect_only
@@ -77,8 +104,11 @@ class MockupParser(HTMLParser):
     def handle_starttag(self, tag, attrs):
         if self.skip is not None:
             return
-        if tag in {"script", "style", "iframe", "object", "template", "svg", "math"}:
+        if tag in {"script", "style", "iframe", "object", "template", "math"}:
             self.skip = tag
+            return
+        if self.svg or tag == "svg":
+            self._start_svg(tag, attrs)
             return
         if tag not in ELEMENTS:
             return
@@ -97,20 +127,59 @@ class MockupParser(HTMLParser):
                         value = self.images[identifier]
                 if not self.collect_only and safe_raster_url(value):
                     clean.append(f' src="{html.escape(value, quote=True)}"')
-            elif key in ATTRIBUTES and not self.collect_only:
+            elif (
+                key in ATTRIBUTES or (key == "style" and css_allowed(value))
+            ) and not self.collect_only:
                 clean.append(f' {key}="{html.escape(value, quote=True)}"')
         if not self.collect_only:
             self.output.append(f"<{tag}{''.join(clean)}>")
+
+    def _start_svg(self, tag, attrs):
+        """図形と文字だけを残す。SVGの中のHTMLは要素も文字も出力しない。"""
+        if len(self.svg) >= MAX_SVG_DEPTH:
+            return
+        self.svg.append(tag)
+        if tag not in SVG_ELEMENTS or self.collect_only:
+            return
+        clean = []
+        for key, value in attrs:
+            value = value or ""
+            if key in {"class", "id", "role", "aria-hidden", "aria-label"} or (
+                (key in SVG_ATTRIBUTES or key == "style") and css_allowed(value)
+            ):
+                name = SVG_ATTRIBUTE_NAMES.get(key, key)
+                clean.append(f' {name}="{html.escape(value, quote=True)}"')
+        self.output.append(f"<{tag}{''.join(clean)}>")
+
+    def _end_svg(self, tag):
+        """閉じ忘れた子要素も含めて閉じ、対応する開始のない終了は無視する。"""
+        while tag in self.svg:
+            opened = self.svg.pop()
+            if opened in SVG_ELEMENTS and not self.collect_only:
+                self.output.append(f"</{opened}>")
+            if opened == tag:
+                return
+
+    def close(self):
+        """閉じ忘れたSVGで、後に続く文書の構造を崩さない。"""
+        super().close()
+        if self.svg:
+            self._end_svg(self.svg[0])
 
     def handle_endtag(self, tag):
         if self.skip is not None:
             if tag == self.skip:
                 self.skip = None
             return
+        if self.svg:
+            self._end_svg(tag)
+            return
         if not self.collect_only and tag in ELEMENTS and tag not in VOID:
             self.output.append(f"</{tag}>")
 
     def handle_data(self, data):
+        if self.svg and self.svg[-1] not in {"text", "tspan"}:
+            return
         if self.skip is None and not self.collect_only:
             self.output.append(html.escape(data, quote=False))
 
@@ -132,7 +201,7 @@ def mockup_document(
     parser = MockupParser(images)
     parser.feed(mockup.html)
     parser.close()
-    css_blocked = bool(CSS_RESOURCE.search(mockup.css))
+    css_blocked = not css_allowed(mockup.css)
     style = "" if css_blocked else mockup.css
     return (
         f'<!doctype html><html><head><meta charset="utf-8">'
