@@ -230,6 +230,7 @@ docker/pgadmin/
 !/docs/testing.md
 !/docs/api-performance.md
 !/docs/deleted-data-cleanup.md
+!/docs/deadline-reminders.md
 !/docs/frontend-notifications-api.md
 !/docs/frontend-home-api.md
 !/docs/frontend-task-phases-api.md

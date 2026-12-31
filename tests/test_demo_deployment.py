@@ -18,6 +18,14 @@ def test_demo_adds_only_daily_cron():
     assert "crons" not in base
 
 
+def test_deadline_reminder_is_opt_in():
+    """期限のお知らせは、明示した環境だけで日本時間の朝に実行する。"""
+    assert deployment_config({}, "production", reminder_enabled=True)["crons"] == [
+        MAIL_CRON,
+        {"path": "/internal/deadline-reminders/deliver", "schedule": "0 23 * * *"},
+    ]
+
+
 @pytest.mark.parametrize("app_env", ["development", "test", "demo", ""])
 def test_unknown_environment_fails_closed(app_env):
     with pytest.raises(ValueError):

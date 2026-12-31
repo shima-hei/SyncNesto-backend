@@ -28,7 +28,7 @@ SHARED_COMMENT_MENTION = "shared_comment_mention"
 REQUIREMENT_REVIEW_REQUESTED = "requirement_review_requested"
 REQUIREMENT_APPROVAL_REQUESTED = "requirement_approval_requested"
 # Q&A（QA-008）。参加世代に結び付け、件名は現在の顧客公開の質問から投影する。
-QA_KINDS = ("qa_assigned", "qa_answered", "qa_returned", "qa_resolved")
+QA_KINDS = ("qa_assigned", "qa_answered", "qa_returned", "qa_resolved", "qa_due")
 SHARED_QA_TARGET = "shared_qa_item"
 
 

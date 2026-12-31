@@ -17,8 +17,8 @@ from app.schemas.qa import (
     QaCategoryRead,
     QaCategoryUpdate,
     QaChangeLogList,
-    QaCommentCreate,
     QaCommentList,
+    QaCommentPost,
     QaCommentRead,
     QaCommentUpdate,
     QaImportCommit,
@@ -402,7 +402,7 @@ def list_qa_comments(
 def create_qa_comment(
     project_id: int,
     qa_id: int,
-    data: QaCommentCreate,
+    data: QaCommentPost,
     user: User = Depends(require_project_permission("qa:comment")),
     db: Session = Depends(get_db),
 ):

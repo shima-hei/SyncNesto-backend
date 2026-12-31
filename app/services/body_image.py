@@ -25,7 +25,7 @@ from app.services.design_mockup import (
 from app.services.storage import StorageService
 
 BodyImageKind = Literal[
-    "task", "requirement", "specification", "test_design", "document"
+    "task", "requirement", "specification", "test_design", "document", "qa"
 ]
 MAX_PROJECT_IMAGES = 512
 MAX_BODY_IMAGES = 32
@@ -36,6 +36,9 @@ MAX_MOCKUP_IMAGE_BYTES = 65_000
 MEDIA_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp"}
 IMAGE_REFERENCE = re.compile(
     r"/api/body-images/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"
+)
+MARKDOWN_IMAGE = re.compile(
+    r"!\[((?:\\.|[^\\\]])*)\]\(" + IMAGE_REFERENCE.pattern + r"\)"
 )
 PARSER = MarkdownIt("commonmark", {"html": False}).enable("table")
 SNAPSHOT_FIELDS = {
@@ -119,6 +122,16 @@ def image_references(*values: object) -> set[UUID]:
                     if match:
                         references.add(UUID(match[1]))
     return references
+
+
+def without_body_images(value: str, origin: str) -> str:
+    """別の用途へ写す文章では、画像を元の場所の案内に置き換える。
+
+    画像は用途ごとの権限で配信するため、写した先の本文からは参照できない。
+    """
+    return MARKDOWN_IMAGE.sub(
+        lambda match: f"［画像「{match[1] or '本文画像'}」は{origin}を参照］", value
+    )
 
 
 def retain_body_images(
