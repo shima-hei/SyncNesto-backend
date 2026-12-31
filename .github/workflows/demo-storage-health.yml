@@ -1,0 +1,34 @@
+name: Demo storage health
+
+on:
+  schedule:
+    - cron: "23 */8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-storage-health
+  cancel-in-progress: false
+
+jobs:
+  health:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.10.11
+          python-version: '3.14'
+      - run: uv sync --frozen --no-dev
+      - name: Read the existing private demo avatar
+        env:
+          DEMO_SUPABASE_S3_ACCESS_KEY_ID: ${{ secrets.DEMO_SUPABASE_S3_ACCESS_KEY_ID }}
+          DEMO_SUPABASE_S3_SECRET_ACCESS_KEY: ${{ secrets.DEMO_SUPABASE_S3_SECRET_ACCESS_KEY }}
+        run: uv run --frozen --no-dev python -m scripts.demo_storage_health
