@@ -3,7 +3,9 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.schemas.email_address import EmailAddress
 
 TenantRoleKey = Literal["tenant_owner", "tenant_admin", "tenant_member"]
 
@@ -33,7 +35,7 @@ class TenantCreate(BaseModel):
     slug: str = Field(
         min_length=1, max_length=100, pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$"
     )
-    owner_email: EmailStr
+    owner_email: EmailAddress
 
 
 class TenantUpdate(BaseModel):
@@ -60,7 +62,7 @@ class TenantIssued(BaseModel):
 class TenantWelcomeRequest(BaseModel):
     """送信先を有効なOwnerの登録メール完全一致で限定する。"""
 
-    owner_email: EmailStr
+    owner_email: EmailAddress
     model_config = ConfigDict(extra="forbid")
 
 
@@ -83,7 +85,7 @@ class TenantMemberAdd(BaseModel):
     """メール完全一致で既存ユーザーを所属させる。"""
 
     model_config = ConfigDict(extra="forbid")
-    email: EmailStr
+    email: EmailAddress
     role_key: TenantRoleKey = "tenant_member"
 
 
@@ -103,7 +105,7 @@ class TenantUserCreate(BaseModel):
     """新しいIdentityと現在の組織への所属を一緒に登録する。"""
 
     model_config = ConfigDict(extra="forbid")
-    email: EmailStr
+    email: EmailAddress
     display_name: str = Field(min_length=1, max_length=255)
     department: str | None = Field(default=None, max_length=255)
     position: str | None = Field(default=None, max_length=255)

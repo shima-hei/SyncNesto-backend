@@ -8,10 +8,11 @@ from pydantic import (
     AwareDatetime,
     BaseModel,
     ConfigDict,
-    EmailStr,
     Field,
     field_validator,
 )
+
+from app.schemas.email_address import EmailAddress
 
 
 class InvitationInput(BaseModel):
@@ -24,7 +25,7 @@ class InvitationInput(BaseModel):
 class InvitationCreate(InvitationInput):
     """参加期限とメールの宛先だけで始める。"""
 
-    email: EmailStr
+    email: EmailAddress
     display_label: str = Field(min_length=1, max_length=255)
     participation_expires_at: AwareDatetime
 

@@ -89,7 +89,7 @@ class NotificationService:
         project = db.get(Project, project_id)
         snapshot = {
             "actor_name": actor.name if actor else "ユーザー",
-            "project_name": project.name if project else "プロジェクト",
+            "project_name": project.name if project else "案件",
             "target_title": target_title,
             "excerpt": excerpt[:240] if excerpt else None,
         }
@@ -353,7 +353,7 @@ class NotificationService:
                     if readable
                     else NotificationSnapshot(
                         actor_name="ユーザー",
-                        project_name="閲覧できないプロジェクト",
+                        project_name="閲覧できない案件",
                         target_title="閲覧できない通知",
                     ),
                     context=NotificationContext.model_validate(item.context)

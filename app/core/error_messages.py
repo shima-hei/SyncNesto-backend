@@ -48,6 +48,13 @@ ACCOUNT_ACTION_SAME_EMAIL = "現在と異なるメールアドレスを入力し
 PASSWORD_CHECK_LOCKED = (
     "パスワードの確認に続けて失敗したため、しばらく待ってから再度お試しください"
 )
+MFA_CODE_LOCKED = (
+    "認証コードの確認に続けて失敗したため、コードの入力を15分ほど停止しています。"
+    "パスキーまたは復旧コードは利用できます"
+)
+MFA_RECOVERY_AFTER_EMAIL_CHANGE = (
+    "運営者がメールアドレスを変更してから72時間は、追加認証の復旧を承認できません"
+)
 ACCOUNT_ACTION_RATE_LIMITED = "申請が多すぎます。1分ほど待って再度お試しください"
 
 INVALID_SYSTEM_ROLE_KEY = "Invalid system role key: {role_key}"
@@ -214,8 +221,8 @@ INITIAL_PASSWORD_EXPIRED = (
     "初回パスワードの有効期限が切れています。メールでパスワードを再設定してください"
 )
 INITIAL_PASSWORD_REUSE = "初回パスワードとは異なるパスワードを設定してください"
-DOCUMENT_NOT_FOUND = "ドキュメントが見つかりません"
-DOCUMENT_TARGET_NOT_FOUND = "このプロジェクトの有効な関連先が見つかりません"
+DOCUMENT_NOT_FOUND = "資料が見つかりません"
+DOCUMENT_TARGET_NOT_FOUND = "この案件の有効な関連先が見つかりません"
 DOCUMENT_LINK_LIMIT = "1文書の関連付けは50件までです"
 DOCUMENT_ATTACHMENT_LIMIT = "1文書の添付は20件までです"
 DOCUMENT_FILE_INVALID = (

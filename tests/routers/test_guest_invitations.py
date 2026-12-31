@@ -574,7 +574,7 @@ def test_email_case_ambiguity_is_not_registered_again(
     response = client.post(
         f"/guest-invitations/{row['id']}/inspect", json={"token": token}, headers=ORIGIN
     )
-    assert response.status_code == 404
+    assert response.status_code == 200
     assert (
         db.scalar(
             select(func.count())
@@ -895,7 +895,7 @@ def test_names_in_invitation_mail_cannot_pose_as_links(
     text = invitation_settings[-1].text
     assert "https://evil" not in text and "あ" * 60 not in text
     assert text.index("#token=") < text.index("evil.example")
-    assert "プロジェクト: 「至急 https evil.example/login )" in text
+    assert "案件: 「至急 https evil.example/login )" in text
 
 
 def test_invitation_does_not_use_password_reset_budget(

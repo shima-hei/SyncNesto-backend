@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.orm import Session
 
 from app.models.account_action import AccountAction
@@ -21,14 +21,16 @@ class AccountActionRepository:
         return db.scalar(
             db.query(User.id)
             .filter(
-                User.email == email, User.is_active.is_(True), User.deleted_at.is_(None)
+                User.email == email.lower(),
+                User.is_active.is_(True),
+                User.deleted_at.is_(None),
             )
             .statement
         )
 
     def email_in_use(self, db: Session, email: str) -> bool:
         """削除済みIdentityも含むDBの一意性と同じ条件で確認する。"""
-        return db.query(User.id).filter(User.email == email).first() is not None
+        return db.query(User.id).filter(User.email == email.lower()).first() is not None
 
     def get_user(self, db: Session, user_id: int) -> User | None:
         """同じユーザーの要求・確認処理すべてで共通のロックを使う。"""
@@ -91,9 +93,5 @@ class AccountActionRepository:
         )
 
     def clear_login_lock(self, db: Session, email: str) -> None:
-        """メール本人確認完了後に、以前の失敗回数によるログインロックを解除する。"""
-        db.execute(
-            update(LoginAttempt)
-            .where(LoginAttempt.email == email.lower())
-            .values(failed_count=0, locked_until=None, last_failed_at=None)
-        )
+        """メール本人確認完了後に、すべての接続元の失敗回数とロックを解除する。"""
+        db.execute(delete(LoginAttempt).where(LoginAttempt.email == email.lower()))

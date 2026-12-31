@@ -450,7 +450,7 @@ class AccountActionService:
             or action.consumed_at is not None
             or action.revoked_at is not None
             or action.expires_at <= now
-            or action.old_email != user.email
+            or action.old_email.lower() != user.email
             or not hmac.compare_digest(
                 action.credential_fingerprint, self._fingerprint(user)
             )

@@ -9,7 +9,12 @@ from sqlalchemy.orm import Session
 from app.core import error_messages
 from app.core.exceptions import BadRequestError, ForbiddenError
 from app.repositories.audit_log import AuditLogRepository
-from app.schemas.audit_log import AuditLogListRead, AuditLogRead
+from app.schemas.audit_log import (
+    AuditLogFilterOption,
+    AuditLogFilterOptions,
+    AuditLogListRead,
+    AuditLogRead,
+)
 
 FIELDS = frozenset(
     {
@@ -91,6 +96,29 @@ def safe_details(
 class AuditLogViewService:
     """現在の組織の所有者・管理者に監査記録を提供する。"""
 
+    @staticmethod
+    def _require_admin(db: Session, tenant_id: int) -> None:
+        if db.info.get("tenant_id") != tenant_id or db.info.get("tenant_role") not in {
+            "tenant_owner",
+            "tenant_admin",
+        }:
+            raise ForbiddenError()
+
+    def filter_options(self, db: Session, *, tenant_id: int) -> AuditLogFilterOptions:
+        """番号を入力せずに絞り込めるよう、操作者と案件の名称を返す。"""
+        self._require_admin(db, tenant_id)
+        actors, projects = AuditLogRepository().list_filter_options(db, tenant_id)
+        return AuditLogFilterOptions(
+            actors=[
+                AuditLogFilterOption(id=id_, name=name, is_active=active)
+                for id_, name, active in actors
+            ],
+            projects=[
+                AuditLogFilterOption(id=id_, name=name, is_active=active)
+                for id_, name, active in projects
+            ],
+        )
+
     def list(
         self,
         db: Session,
@@ -105,11 +133,7 @@ class AuditLogViewService:
         page_size: int,
     ) -> AuditLogListRead:
         """所属・管理権限と期間を確認し、安全なschemaへ変換する。"""
-        if db.info.get("tenant_id") != tenant_id or db.info.get("tenant_role") not in {
-            "tenant_owner",
-            "tenant_admin",
-        }:
-            raise ForbiddenError()
+        self._require_admin(db, tenant_id)
         if created_from and created_before and created_from >= created_before:
             raise BadRequestError(error_messages.AUDIT_LOG_DATE_RANGE_INVALID)
         rows, total = AuditLogRepository().list_for_tenant(

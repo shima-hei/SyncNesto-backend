@@ -203,9 +203,7 @@ def test_password_reset_revokes_all_sessions_and_links_and_clears_login_lock(
         assert session.revoked_reason == "credentials_changed"
     assert _action(db, first_token).consumed_at is not None
     assert _action(db, second_token).revoked_at is not None
-    attempt = db.query(LoginAttempt).filter(LoginAttempt.email == user.email).one()
-    assert attempt.failed_count == 0
-    assert attempt.locked_until is None
+    assert not db.query(LoginAttempt).filter_by(email=user.email).count()
     _assert_invalid(
         client.post(
             "/auth/password-reset/confirm",
