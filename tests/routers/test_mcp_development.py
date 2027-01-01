@@ -14,6 +14,7 @@ from app.core.exceptions import NotFoundError
 from app.core.mcp import CLIENT_ID, PLUGIN_CLIENT_ID
 from app.models.document import DocumentRevision, ProjectDocument
 from app.models.mcp import McpConnection
+from app.models.requirement import RequirementRevision
 from app.models.user import User
 from app.repositories.mcp import McpRepository
 from app.schemas.mcp_tools import McpOperation
@@ -28,9 +29,9 @@ from tests.routers.test_mcp import remote_context as remote_context
     "enabled,client_id,objectives,count",
     [
         (False, CLIENT_ID, True, 28),
-        (True, PLUGIN_CLIENT_ID, True, 36),
-        (True, CLIENT_ID, False, 36),
-        (True, CLIENT_ID, True, 36),
+        (True, PLUGIN_CLIENT_ID, True, 38),
+        (True, CLIENT_ID, False, 38),
+        (True, CLIENT_ID, True, 38),
     ],
 )
 def test_catalog_preserves_review_contract(
@@ -315,6 +316,150 @@ def test_objectives_preserve_purpose_omission_and_version(
         ).status_code
         == 409
     )
+
+
+def test_requirement_update_keeps_other_fields_and_records_revision(
+    development, create_test_requirement_document, create_test_requirement, db
+):
+    """指定項目だけを更新し、状態・履歴・再送・競合・他案件の境界を維持する。"""
+    document = create_test_requirement_document(project=development[2])
+    row = create_test_requirement(document=document, title="共通目標を理解できる")
+    row.description, row.acceptance_criteria = "共通目標を理解できる", "概要で読める"
+    db.commit()
+    key = uuid4().hex
+    arguments = {
+        "requirement_id": row.id,
+        "version": 1,
+        "data": {"description": "概要から目標を確認できるようにする。"},
+        "reason": "説明が題名と同じだったため",
+    }
+    updated = call(development, "update_requirement", key=key, **arguments)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["version"] == 2
+    assert "description" not in updated.json()
+    replayed = call(development, "update_requirement", key=key, **arguments)
+    assert replayed.json() == updated.json()
+    assert call(development, "update_requirement", **arguments).status_code == 409
+    db.expire_all()
+    assert row.version == 2
+    assert row.description == arguments["data"]["description"]
+    assert (row.title, row.acceptance_criteria, row.priority, row.status) == (
+        "共通目標を理解できる",
+        "概要で読める",
+        "must",
+        "draft",
+    )
+    revision = db.scalars(
+        select(RequirementRevision).where(RequirementRevision.requirement_id == row.id)
+    ).one()
+    assert (revision.version, revision.reason) == (2, arguments["reason"])
+    for invalid in [
+        {},
+        {"title": None},
+        {"title": "  "},
+        {"priority": "urgent"},
+        {"status": "approved"},
+        {"approved_by": 1},
+        {"owner_id": 1},
+    ]:
+        response = call(
+            development,
+            "update_requirement",
+            requirement_id=row.id,
+            version=2,
+            data=invalid,
+        )
+        assert response.status_code == 400, invalid
+    cleared = call(
+        development,
+        "update_requirement",
+        requirement_id=row.id,
+        version=2,
+        data={"acceptance_criteria": None, "priority": "won't"},
+    )
+    assert cleared.status_code == 200, cleared.text
+    db.expire_all()
+    assert (row.acceptance_criteria, row.priority) == (None, "won't")
+
+
+def test_section_update_keeps_order_and_status(
+    development, create_test_requirement_document, create_test_requirement_section, db
+):
+    """章の題名と本文だけを更新し、並び順・状態・競合を維持する。"""
+    document = create_test_requirement_document(project=development[2])
+    row = create_test_requirement_section(
+        document=document, title="未決と検証", content="古い記述", sort_order=6
+    )
+    arguments = {"section_id": row.id, "version": 1, "data": {"content": "新しい記述"}}
+    updated = call(development, "update_requirement_section", **arguments)
+    assert updated.status_code == 200, updated.text
+    assert "content" not in updated.json()
+    assert (
+        call(development, "update_requirement_section", **arguments).status_code == 409
+    )
+    db.expire_all()
+    assert (row.title, row.content, row.sort_order, row.status, row.version) == (
+        "未決と検証",
+        "新しい記述",
+        6,
+        "draft",
+        2,
+    )
+    for invalid in [{}, {"title": None}, {"sort_order": 1}, {"status": "approved"}]:
+        response = call(
+            development,
+            "update_requirement_section",
+            section_id=row.id,
+            version=2,
+            data=invalid,
+        )
+        assert response.status_code == 400, invalid
+
+
+def test_requirement_updates_reject_other_project_and_missing_permission(
+    development,
+    create_test_project,
+    create_test_requirement_document,
+    create_test_requirement,
+    create_test_requirement_section,
+    monkeypatch,
+):
+    """他案件の対象は404、更新権限を失った接続は403で変更しない。"""
+    foreign = create_test_requirement_document(project=create_test_project())
+    own = create_test_requirement_document(project=development[2])
+
+    def attempts(document):
+        """要件と章へ同じ案件IDで更新を試みる。"""
+        return [
+            call(
+                development,
+                "update_requirement",
+                requirement_id=create_test_requirement(document=document).id,
+                version=1,
+                data={"title": "変更"},
+            ).status_code,
+            call(
+                development,
+                "update_requirement_section",
+                section_id=create_test_requirement_section(document=document).id,
+                version=1,
+                data={"title": "変更"},
+            ).status_code,
+        ]
+
+    assert attempts(foreign) == [404, 404]
+    from app.services.authorization import AuthorizationService
+
+    original = AuthorizationService.has_project_permission
+
+    def permissions(self, *args, **kwargs):
+        """更新権限だけを取り消す。"""
+        if kwargs.get("permission_code") == "requirement:update":
+            return False
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AuthorizationService, "has_project_permission", permissions)
+    assert attempts(own) == [403, 403]
 
 
 def test_failed_receipt_rolls_back_document_and_initial_revision(

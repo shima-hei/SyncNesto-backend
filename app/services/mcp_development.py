@@ -5,11 +5,17 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import NotFoundError, VersionConflictError
 from app.models.user import User
 from app.schemas.document import DocumentUpdate
-from app.schemas.requirement import RequirementDocumentUpdate
+from app.schemas.requirement import (
+    RequirementDocumentUpdate,
+    RequirementSectionUpdate,
+    RequirementUpdate,
+)
 from app.services.document import DocumentService
 from app.services.mcp_document_content import body_metadata, edited_body, read_content
 from app.services.mcp_operations import summary
 from app.services.requirement_document import RequirementDocumentService
+from app.services.requirement_item import RequirementService
+from app.services.requirement_section import RequirementSectionService
 
 
 class McpDevelopmentService:
@@ -101,6 +107,40 @@ class McpDevelopmentService:
                     project_id=data.project_id,
                     document_id=data.document_id,
                     document_in=RequirementDocumentUpdate(
+                        version=data.version, **data.data.model_dump(exclude_unset=True)
+                    ),
+                    actor_id=user.id,
+                )
+            )
+        if name == "update_requirement":
+            return summary(
+                RequirementService().update_requirement(
+                    db,
+                    project_id=data.project_id,
+                    requirement_id=data.requirement_id,
+                    requirement_in=RequirementUpdate(
+                        version=data.version,
+                        reason=data.reason,
+                        **data.data.model_dump(exclude_unset=True),
+                    ),
+                    actor_id=user.id,
+                )
+            )
+        if name == "update_requirement_section":
+            sections = RequirementSectionService()
+            # 章の更新処理は行ロックを取らないため、版の照合前にここで直列化する。
+            db.refresh(
+                sections.get_section(
+                    db, project_id=data.project_id, section_id=data.section_id
+                ),
+                with_for_update=True,
+            )
+            return summary(
+                sections.update_section(
+                    db,
+                    project_id=data.project_id,
+                    section_id=data.section_id,
+                    section_in=RequirementSectionUpdate(
                         version=data.version, **data.data.model_dump(exclude_unset=True)
                     ),
                     actor_id=user.id,
