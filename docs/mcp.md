@@ -53,7 +53,7 @@ Project #5 文書14と [再審査・復旧手順](../plugins/review-plan.ja.md) 
 | --- | --- |
 | `list_design_artifacts` | 画面・API・DB設計のID、版、概要を種類と検索語で絞る |
 | `get_design_artifact` | IDと版を指定して概要を読む。必要なら構造、HTML原本、OpenAPI、DDLを選ぶ |
-| `get_design_items` | 画面項目、応答、カラムなどを構成、ID、版で絞る |
+| `get_design_items` | 画面項目、応答、カラムなどを構成、ID、版で絞る。`mockups` は `item_ids`（3件まで）と `include_html` で、選んだ見本のHTML・CSSだけを読める |
 | `get_design_diagram` | 画面遷移、API関連、ER図の範囲をページ取得する |
 | `search_design_apis` | 仮API・契約を検索する |
 | `get_design_api_uses` | 指定APIの利用元・利用要求を読む |
@@ -74,6 +74,8 @@ Project #5 文書14と [再審査・復旧手順](../plugins/review-plan.ja.md) 
   HTMLモックアップは `mockups`（15件まで、html10万字・css5万字）で表す。
 - `components`・`steps`・`api_use_items` は親の構成（`artboards`・`actions`・`steps`）で取得したIDを
   `parent_id` に指定する。親が不要な構成に `parent_id` を指定すると拒否する。
+- 保存済みのモックアップは、`mockups` の `update` に `replacements`（`field`・`old_text`・`new_text`、50件まで）を
+  指定すると、HTML・CSSの変える所だけを送れる。`old_text` が一か所だけに一致しないときは400で、何も変更しない。
 - **1回の入力はUTF-8で256KiBまで**（`syncnesto_mcp/server.py`）。本文の上限より先に効くことがあり、
   日本語の多いHTMLは10万字未満でも超える。大きい場合は設計を先に作り、モックアップを1件ずつ追加する。
 
