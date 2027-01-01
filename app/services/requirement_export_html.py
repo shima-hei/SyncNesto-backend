@@ -11,6 +11,7 @@ from markdown_it.token import Token
 from markdown_it.utils import EnvType, OptionsDict
 
 from app.models.requirement import Requirement
+from app.services import requirement_export_labels as export_labels
 from app.services.requirement_export_markdown import export_markdown_parser
 
 if TYPE_CHECKING:
@@ -92,10 +93,16 @@ def render_document(
                     heading(4, f"{item.requirement_code} {item.title}"),
                     fields(
                         [
-                            ("種別", item.requirement_type),
+                            (
+                                "種別",
+                                export_labels.requirement_type(item.requirement_type),
+                            ),
                             ("カテゴリ", item.category),
-                            ("優先度", item.priority),
-                            ("ステータス", item.status),
+                            ("優先度", export_labels.priority(item.priority)),
+                            (
+                                "ステータス",
+                                export_labels.requirement_status(item.status),
+                            ),
                             ("オーナーID", item.owner_id),
                         ]
                     ),
@@ -120,7 +127,7 @@ def render_document(
             [
                 ("文書コード", document.document_code),
                 ("バージョン", document.version),
-                ("ステータス", document.status),
+                ("ステータス", export_labels.document_status(document.status)),
                 ("目的", document.purpose),
                 ("案件ゴール", document.project_goal),
                 ("案件スコープ", document.project_scope),
@@ -139,7 +146,16 @@ def render_document(
             [
                 heading(3, section.title),
                 fields(
-                    [("種別", section.section_type), ("ステータス", section.status)]
+                    [
+                        (
+                            "種別",
+                            export_labels.section_type(section.section_type),
+                        ),
+                        (
+                            "ステータス",
+                            export_labels.document_status(section.status),
+                        ),
+                    ]
                 ),
             ]
         )
@@ -176,12 +192,10 @@ def render_document(
         if not data.comments:
             parts.append(text("コメントはありません。"))
         for comment in data.comments:
-            status = "resolved" if comment.is_resolved else "open"
             parts.extend(
                 [
                     text(
-                        f"[{status}] {comment.target_type}:{comment.target_id} "
-                        f"author={comment.author_id}",
+                        export_labels.comment_heading(comment),
                         label=True,
                     ),
                     body(comment.body),
@@ -194,8 +208,8 @@ def render_document(
         for change in data.change_logs:
             parts.append(
                 text(
-                    f"{display(change.changed_at)} {change.action} "
-                    f"{change.target_type}:{change.target_id}"
+                    f"{display(change.changed_at)} "
+                    f"{export_labels.change_log_summary(change)}"
                 )
             )
     parts.append("</body></html>")

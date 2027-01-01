@@ -31,6 +31,7 @@ from reportlab.platypus import (
 from reportlab.platypus.doctemplate import LayoutError
 
 from app.core.exceptions import RequirementPdfExportError
+from app.services import requirement_export_labels as export_labels
 from app.services.requirement_export_markdown import export_markdown_parser
 from app.services.requirement_export_pdf import (
     FONT_SIZE,
@@ -365,10 +366,16 @@ class PdfBuilder:
                 self.plain(f"{item.requirement_code} {item.title}", source, heading=4),
                 *self.fields(
                     [
-                        ("種別", item.requirement_type),
+                        (
+                            "種別",
+                            export_labels.requirement_type(item.requirement_type),
+                        ),
                         ("カテゴリ", item.category),
-                        ("優先度", item.priority),
-                        ("ステータス", item.status),
+                        ("優先度", export_labels.priority(item.priority)),
+                        (
+                            "ステータス",
+                            export_labels.requirement_status(item.status),
+                        ),
                         ("オーナーID", item.owner_id),
                     ],
                     source,
@@ -409,7 +416,10 @@ class PdfBuilder:
                 [
                     ("文書コード", document.document_code),
                     ("バージョン", document.version),
-                    ("ステータス", document.status),
+                    (
+                        "ステータス",
+                        export_labels.document_status(document.status),
+                    ),
                     ("目的", document.purpose),
                     ("案件ゴール", document.project_goal),
                     ("案件スコープ", document.project_scope),
@@ -432,8 +442,14 @@ class PdfBuilder:
                     self.plain(section.title, target, heading=3),
                     *self.fields(
                         [
-                            ("種別", section.section_type),
-                            ("ステータス", section.status),
+                            (
+                                "種別",
+                                export_labels.section_type(section.section_type),
+                            ),
+                            (
+                                "ステータス",
+                                export_labels.document_status(section.status),
+                            ),
                         ],
                         target,
                         display,
@@ -492,12 +508,10 @@ class PdfBuilder:
                 story.append(self.plain("コメントはありません。", source))
             for comment in data.comments:
                 target = f"{source} / comment:{comment.id}"
-                status = "resolved" if comment.is_resolved else "open"
                 story.extend(
                     [
                         self.plain(
-                            f"[{status}] {comment.target_type}:{comment.target_id} "
-                            f"author={comment.author_id}",
+                            export_labels.comment_heading(comment),
                             target,
                             keep=True,
                         ),
@@ -511,8 +525,8 @@ class PdfBuilder:
             for change in data.change_logs:
                 story.append(
                     self.plain(
-                        f"{display(change.changed_at)} {change.action} "
-                        f"{change.target_type}:{change.target_id}",
+                        f"{display(change.changed_at)} "
+                        f"{export_labels.change_log_summary(change)}",
                         f"{source} / change:{change.id}",
                     )
                 )

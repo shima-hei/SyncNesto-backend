@@ -27,6 +27,7 @@ from app.repositories.requirement_target_comment import (
     RequirementTargetCommentRepository,
 )
 from app.schemas.requirement import RequirementDocumentExportCreate
+from app.services import requirement_export_labels as export_labels
 from app.services.requirement_change_log import (
     RequirementChangeLogAction,
     RequirementChangeLogService,
@@ -523,7 +524,7 @@ class RequirementExportService:
         )
 
     def _markdown_from_data(self, data: RequirementExportData) -> str:
-        """従来のMarkdown文字列を変更せず組み立てる。"""
+        """Markdown文字列を組み立てる。"""
         document = data.document
         sections = data.sections
         requirements_by_section = data.requirements_by_section
@@ -534,7 +535,7 @@ class RequirementExportService:
             "",
             f"- 文書コード: {document.document_code}",
             f"- バージョン: {document.version}",
-            f"- ステータス: {document.status}",
+            f"- ステータス: {export_labels.document_status(document.status)}",
             f"- 目的: {self._value(document.purpose)}",
             f"- 案件ゴール: {self._value(document.project_goal)}",
             f"- 案件スコープ: {self._value(document.project_scope)}",
@@ -677,8 +678,8 @@ class RequirementExportService:
         lines = [
             f"### {section.title}",
             "",
-            f"- 種別: {section.section_type}",
-            f"- ステータス: {section.status}",
+            f"- 種別: {export_labels.section_type(section.section_type)}",
+            f"- ステータス: {export_labels.document_status(section.status)}",
             "",
         ]
         if section.content:
@@ -700,10 +701,12 @@ class RequirementExportService:
                 [
                     f"#### {requirement.requirement_code} {requirement.title}",
                     "",
-                    f"- 種別: {requirement.requirement_type}",
+                    "- 種別: "
+                    f"{export_labels.requirement_type(requirement.requirement_type)}",
                     f"- カテゴリ: {self._value(requirement.category)}",
-                    f"- 優先度: {requirement.priority}",
-                    f"- ステータス: {requirement.status}",
+                    f"- 優先度: {export_labels.priority(requirement.priority)}",
+                    "- ステータス: "
+                    f"{export_labels.requirement_status(requirement.status)}",
                     f"- オーナーID: {self._format_value(requirement.owner_id)}",
                     "",
                     self._value(requirement.description),
@@ -775,11 +778,9 @@ class RequirementExportService:
             return [*lines, "コメントはありません。", ""]
 
         for comment in comments:
-            status = "resolved" if comment.is_resolved else "open"
             lines.extend(
                 [
-                    f"- [{status}] {comment.target_type}:{comment.target_id} "
-                    f"author={comment.author_id}",
+                    f"- {export_labels.comment_heading(comment)}",
                     f"  - {comment.body}",
                 ]
             )
@@ -798,8 +799,7 @@ class RequirementExportService:
         for change_log in change_logs:
             lines.append(
                 f"- {self._format_value(change_log.changed_at)} "
-                f"{change_log.action} "
-                f"{change_log.target_type}:{change_log.target_id}"
+                f"{export_labels.change_log_summary(change_log)}"
             )
         lines.append("")
         return lines
