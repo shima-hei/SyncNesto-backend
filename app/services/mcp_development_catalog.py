@@ -96,6 +96,20 @@ DEVELOPMENT_TOOLS = {
         "要件定義書のゴール・スコープ・完了条件だけをversionで更新。省略は保持、nullは解除。",
         True,
     ),
+    "update_requirement": McpTool(
+        s.RequirementUpdateInput,
+        ("requirement:read", "requirement:update"),
+        "既存要件の題名・説明・根拠・受け入れ条件・優先度のうち、指定した項目だけを取得版で更新し、履歴を残す。"
+        "省略は保持、説明・根拠・受け入れ条件のnullは消去。状態・承認・担当は変更しない。",
+        True,
+    ),
+    "update_requirement_section": McpTool(
+        s.RequirementSectionUpdateInput,
+        ("requirement:read", "requirement:update"),
+        "要件定義書の既存の章の題名・本文のうち、指定した項目だけを取得版で更新する。"
+        "contentは章の本文全体を置き換えるため、先に現在の全文を取得する。省略は保持、nullは消去。状態・並び順は変更しない。",
+        True,
+    ),
 }
 
 
