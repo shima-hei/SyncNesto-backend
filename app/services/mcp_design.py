@@ -19,6 +19,7 @@ from app.schemas.mcp_design import (
     DesignArtifactPatchBatch,
     DesignArtifactSummary,
     DesignItemsInput,
+    MockupReplacement,
 )
 from app.schemas.specification import (
     SpecificationListItem,
@@ -114,7 +115,8 @@ def read_items(db: Session, data: DesignItemsInput) -> dict:
         ids = {str(identifier) for identifier in data.item_ids}
         items = [item for item in items if item.get("id") in ids]
     page = _page(items, data)
-    page["items"] = [_compact_item(data.section, item) for item in page["items"]]
+    if not data.include_html:
+        page["items"] = [_compact_item(data.section, item) for item in page["items"]]
     return {
         "design_id": data.design_id,
         "version": version,
@@ -186,6 +188,22 @@ def _compact_item(section: str, item: dict) -> dict:
     return item
 
 
+def _replace_parts(item: dict, replacements: list[MockupReplacement]) -> dict:
+    """指定した文字列が一か所だけにあるときに置き換え、違う場所の変更を防ぐ。"""
+    item = dict(item)
+    for number, part in enumerate(replacements, 1):
+        source = item.get(part.field) or ""
+        count = source.count(part.old_text)
+        if count != 1:
+            reason = "見つかりません" if count == 0 else f"{count}か所にあります"
+            raise BadRequestError(
+                f"replacementsの{number}番目：{part.field}に置き換える前の文字列が{reason}。"
+                "一か所だけに一致するように指定してください"
+            )
+        item[part.field] = source.replace(part.old_text, part.new_text)
+    return item
+
+
 def _page(items: list, data) -> dict:
     start = (data.page - 1) * data.page_size
     return {
@@ -229,7 +247,9 @@ def patch_artifacts(db: Session, actor: User, data: DesignArtifactPatchBatch) ->
                 elif edit.mode == "remove":
                     items.pop(index)
                 else:
-                    items[index] = {**items[index], **edit.values}
+                    items[index] = _replace_parts(
+                        {**items[index], **edit.values}, edit.replacements
+                    )
             try:
                 command = SpecificationUpdate.model_validate(
                     {

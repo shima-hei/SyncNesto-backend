@@ -318,12 +318,14 @@ DESIGN_TOOLS = {
         ("document:read",),
         "項目・遷移・処理・レイヤー・カラムなどを構成と版で絞ってページ取得する。"
         "components・steps・api_use_itemsは、artboards・actions・stepsで取得した親のIDをparent_idに指定する。"
-        "HTML原本はget_design_artifactのmockupsを明示する。",
+        "HTML原本は、mockupsのitem_idsとinclude_html=trueで必要な見本だけ取得する。"
+        "全件はget_design_artifactのmockupsを明示する。",
     ),
     "patch_design_artifacts": McpTool(
         ds.DesignArtifactPatchBatch,
         ("document:update",),
         "利用者が確認した変更を指定の版と項目UUIDで一括保存する。いずれかに競合や不正な参照があれば全件を取り消す。"
+        "保存済みの見本のHTML・CSSは、replacementsで変える所だけ送れる。"
         + DESIGN_WRITE_LIMIT,
         True,
     ),

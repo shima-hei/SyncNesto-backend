@@ -278,11 +278,33 @@ class DesignItemsInput(PageInput):
     section: DesignItemSection
     parent_id: UUID | None = Field(default=None, description=PARENT_ID_DESCRIPTION)
     item_ids: set[UUID] | None = Field(default=None, max_length=50)
+    include_html: bool = Field(
+        default=False,
+        description="mockupsだけで使う。item_idsで選んだ3件までのhtmlとcssを含めて返す",
+    )
 
     @model_validator(mode="after")
     def validate_parent(self):
         validate_parent_id(self.section, self.parent_id)
+        if self.include_html and (
+            self.section != "mockups" or not 1 <= len(self.item_ids or ()) <= 3
+        ):
+            raise ValueError(
+                "include_htmlはmockupsで使い、item_idsに1〜3件を指定してください"
+            )
         return self
+
+
+class MockupReplacement(BaseModel):
+    """保存済みのHTMLまたはCSSの一か所だけを置き換える。"""
+
+    model_config = ConfigDict(extra="forbid")
+    field: Literal["html", "css"]
+    old_text: str = Field(
+        min_length=1,
+        description="置き換える前の文字列。一か所だけに一致する長さで指定する",
+    )
+    new_text: str = Field(description="置き換えた後の文字列。空にすると削除する")
 
 
 class DesignItemEdit(BaseModel):
@@ -294,10 +316,22 @@ class DesignItemEdit(BaseModel):
     item_id: UUID
     mode: Literal["add", "update", "remove"]
     values: dict = Field(default_factory=dict)
+    replacements: list[MockupReplacement] = Field(
+        default_factory=list,
+        max_length=50,
+        description="mockupsのupdateだけで使う。htmlとcssの一部を順に置き換え、全文を送り直さない",
+    )
 
     @model_validator(mode="after")
     def validate_edit(self):
         validate_parent_id(self.section, self.parent_id)
+        if self.replacements:
+            if self.section != "mockups" or self.mode != "update":
+                raise ValueError("replacementsはmockupsのupdateだけで使えます")
+            if self.values.keys() & {item.field for item in self.replacements}:
+                raise ValueError(
+                    "同じhtml・cssをvaluesとreplacementsで同時に指定できません"
+                )
         if "id" in self.values or (self.mode == "remove" and self.values):
             raise ValueError("項目IDは変更できません。削除には値を指定しないでください")
         return self

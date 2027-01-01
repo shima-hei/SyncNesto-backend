@@ -773,6 +773,76 @@ def test_parent_id_rule_is_in_input_schema():
         assert "artboards" in parent["description"]
 
 
+def test_mcp_reads_and_edits_part_of_one_mockup(design_mcp):
+    """見本を1件だけ読み、変える所だけを直せる。あいまいな指定は何も変えない。"""
+    target, other = str(uuid4()), str(uuid4())
+    design = design_mcp(
+        "create_design_artifact",
+        data={
+            "title": "画面",
+            "content": {
+                "type": "screen",
+                "mockups": [
+                    {
+                        "id": target,
+                        "html": "<p>旧</p><b>同じ</b><b>同じ</b>",
+                        "css": "p{color:red}",
+                    },
+                    {"id": other, "html": "<p>別の見本</p>"},
+                ],
+            },
+        },
+    ).json()["id"]
+
+    def read(**values):
+        return design_mcp(
+            "get_design_items",
+            key=False,
+            design_id=design,
+            section="mockups",
+            include_html=True,
+            **values,
+        )
+
+    def edit(replacements, **values):
+        item = {"section": "mockups", "item_id": target, "mode": "update", **values}
+        return design_mcp(
+            "patch_design_artifacts",
+            updates=[
+                {
+                    "design_id": design,
+                    "version": 1,
+                    "items": [{**item, "replacements": replacements}],
+                }
+            ],
+        )
+
+    def part(old, new, field="html"):
+        return {"field": field, "old_text": old, "new_text": new}
+
+    assert read().status_code == 400
+    assert edit([part("同じ", "違う")]).status_code == 400
+    missing = edit([part("旧", "新"), part("ない", "新")])
+    assert missing.status_code == 400 and "2番目" in missing.text
+    assert edit([part("旧", "新")], values={"html": "<p></p>"}).status_code == 400
+    assert edit([part("旧", "新")], section="fields").status_code == 400
+    before = read(item_ids=[target]).json()
+    assert before["version"] == 1 and before["total"] == 1
+    assert before["items"][0]["html"] == "<p>旧</p><b>同じ</b><b>同じ</b>"
+
+    saved = edit(
+        [part("旧", "新"), part("<p>新</p>", "<p>新しい</p>"), part("red", "", "css")],
+        values={"name": "改修後"},
+    )
+    assert saved.status_code == 200, saved.text
+    after = read(item_ids=[target, other]).json()
+    items = {item["id"]: item for item in after["items"]}
+    assert after["version"] == 2 and items[target]["name"] == "改修後"
+    assert items[target]["html"] == "<p>新しい</p><b>同じ</b><b>同じ</b>"
+    assert items[target]["css"] == "p{color:}"
+    assert items[other]["html"] == "<p>別の見本</p>"
+
+
 def test_mcp_sets_and_filters_status(design_mcp):
     """MCPからもまとめて変え、廃止を除いて一覧できる。"""
     ids = [
