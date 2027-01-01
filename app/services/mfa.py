@@ -31,6 +31,8 @@ from webauthn.helpers.structs import (
 from app.core import error_messages
 from app.core.config import settings
 from app.core.exceptions import (
+    AccountActionRateLimitedError,
+    BadRequestError,
     EmailUnavailableError,
     ForbiddenError,
     MfaInvalidError,
@@ -54,8 +56,11 @@ from app.schemas.mfa import MfaFactorRead, MfaFlowRead, MfaStatus, MfaTotpSetup
 from app.services.audit_log import AuditLogService
 from app.services.email import EmailService, OutgoingEmail
 from app.services.login_attempt import LoginAttemptService
+from app.services.request_limit import consume_daily_budget
 from app.services.review_account import ReviewAccountService
 from app.services.session import SessionService
+
+EMAIL_CHANGE_RECOVERY_WAIT = timedelta(hours=72)
 
 
 class MfaService:
@@ -170,13 +175,23 @@ class MfaService:
             expires_at=flow.expires_at,
         )
 
-    def fail(self, db: Session, flow: MfaFlow, user: User) -> None:
-        """失敗回数をrollbackさせず、秘密を記録せず保存する。"""
+    def fail(
+        self, db: Session, flow: MfaFlow, user: User, *, code: bool = False
+    ) -> None:
+        """失敗回数をrollbackさせず、秘密を記録せず保存する。
+
+        codeは、ログインや再認証での認証コードの不一致を表し、累積の上限に数える。
+        """
+        locked = code and LoginAttemptService().record_mfa_code_failure(db, user.id)
         flow.attempts += 1
         if flow.attempts >= 5:
             flow.payload = {}
         self.audit_event(db, user, "verification_failed")
+        if locked:
+            self.audit_event(db, user, "code_locked")
         db.commit()
+        if locked:
+            self.notify_code_locked(db, user)
         raise MfaInvalidError()
 
     def begin_totp(
@@ -280,6 +295,7 @@ class MfaService:
             item.used_at = datetime.now(UTC)
             method = "recovery_code"
         else:
+            LoginAttemptService().require_mfa_code_allowed(db, user.id)
             matched = False
             for factor in self.repository.factors(db, user.id):
                 if factor.kind != "totp" or not factor.secret:
@@ -293,7 +309,8 @@ class MfaService:
                     matched = True
                     break
             if not matched:
-                self.fail(db, flow, user)
+                self.fail(db, flow, user, code=True)
+            LoginAttemptService().reset_mfa_code(db, user.id)
         return self.verified(db, flow, user, method)
 
     def passkey_options(
@@ -433,6 +450,7 @@ class MfaService:
     ) -> tuple[MfaFlowRead, str | None]:
         """初回だけ復旧コードの保存画面を挟む。通常セッションはまだ発行しない。"""
         self.audit_event(db, user, "factor_added", metadata={"method": method})
+        LoginAttemptService().reset_mfa_code(db, user.id)
         if flow.purpose == "manage":
             flow.consumed_at = datetime.now(UTC)
             flow.payload = {}
@@ -606,6 +624,13 @@ class MfaService:
         user = self.repository.user(db, user_id)
         if user is None or not user.is_active or user.password_change_required:
             raise MfaInvalidError()
+        changed_at = user.email_changed_by_operator_at
+        if (
+            changed_at is not None
+            and datetime.now(UTC) < changed_at + EMAIL_CHANGE_RECOVERY_WAIT
+        ):
+            # 元の持ち主が、変更の通知を見て気づく時間を確保する。
+            raise BadRequestError(error_messages.MFA_RECOVERY_AFTER_EMAIL_CHANGE)
         email = EmailService()
         email.ensure_available()
         self.repository.invalidate(db, user, factors=True)
@@ -703,13 +728,36 @@ class MfaService:
         )
         return codes
 
-    def notify(self, db: Session, user: User, text: str) -> None:
+    def notify_code_locked(self, db: Session, user: User) -> None:
+        """認証コードの停止を本人へ知らせる。繰り返されても1日3通までにする。"""
+        try:
+            consume_daily_budget("mfa-lock-day", str(user.id), 3)
+        except AccountActionRateLimitedError:
+            return
+        self.notify(
+            db,
+            user,
+            "正しいパスワードの入力後に、認証コードの確認が続けて失敗したため、"
+            "コードの入力を一時的に停止しました。パスキーと復旧コードは利用できます。\n"
+            "ご自身の操作でなければ、パスワードを知られている可能性があります。"
+            "すぐにパスワードを変更してください。",
+            subject="認証コードの入力を停止しました",
+        )
+
+    def notify(
+        self,
+        db: Session,
+        user: User,
+        text: str,
+        *,
+        subject: str = "追加認証の変更",
+    ) -> None:
         """通知失敗で認証を巻き戻さず、秘密を出さず運営へ記録する。"""
         try:
             EmailService().send(
                 OutgoingEmail(
                     to=user.email,
-                    subject="Syncnesto: 追加認証の変更",
+                    subject=f"Syncnesto: {subject}",
                     text=text + "\n心当たりがない場合は運営者へご連絡ください。",
                     html="",
                     idempotency_key=secrets.token_hex(16),

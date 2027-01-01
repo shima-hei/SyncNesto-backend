@@ -21,6 +21,7 @@ from app.models.guest_fixed_approval import FixedApprovalGuestBinding
 from app.models.user import User
 from app.repositories.artifact_publication_access import PublicationAccessRepository
 from app.repositories.guest_fixed_approval import GuestFixedApprovalRepository
+from app.repositories.guest_name import guest_name, mark_guest_names
 from app.schemas.fixed_approval import FixedApprovalPreview
 from app.schemas.guest_fixed_approval import (
     GuestApprovalCandidate,
@@ -131,6 +132,7 @@ class GuestFixedApprovalService:
                 part.c.id.label("participation_id"),
                 User.id.label("user_id"),
                 User.name,
+                part.c.display_label,
                 func.least(g.c.expires_at, part.c.expires_at).label("expires_at"),
                 g.c.version.label("grant_version"),
                 part.c.version.label("participant_version"),
@@ -164,7 +166,7 @@ class GuestFixedApprovalService:
                     GuestApprovalCandidate(
                         grant_id=r["grant_id"],
                         participation_id=r["participation_id"],
-                        name=r["name"],
+                        name=guest_name(r["name"], r["display_label"]),
                         expires_at=r["expires_at"],
                     )
                     for r in rows[(page - 1) * page_size : page * page_size]
@@ -285,7 +287,9 @@ class GuestFixedApprovalService:
             target_node_id=data.target_node_id,
             target_kind=target.node_kind,
             title=target.payload["title"],
-            approver_name=recipient["name"],
+            approver_name=mark_guest_names(
+                db, project_id, {recipient["user_id"]: recipient["name"]}
+            )[recipient["user_id"]],
             requester_name=actor.name,
             request_note=context["request_note"],
             decision_expires_at=deadline,

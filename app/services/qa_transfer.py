@@ -21,6 +21,7 @@ from app.core.exceptions import BadRequestError, ForbiddenError
 from app.models.qa import QaCategory, QaItem, QaItemLink
 from app.models.user import User, UserType
 from app.repositories.comment_mention import CommentMentionRepository
+from app.repositories.guest_name import mark_guest_names
 from app.repositories.qa import QaListFilters, QaRepository
 from app.schemas.qa import (
     QaImportCommit,
@@ -238,6 +239,7 @@ class _Context:
     categories: dict[str, int]
     members: list[User]
     participants: list[User]
+    names: dict[int, str]
     can_manage: bool
 
 
@@ -350,6 +352,9 @@ class QaImportService:
             categories=categories,
             members=members,
             participants=participants,
+            names=mark_guest_names(
+                db, project_id, {u.id: u.name for u in [*members, *participants]}
+            ),
             can_manage=self.qa.can_manage(db, user, project_id),
         )
 
@@ -413,7 +418,7 @@ class QaImportService:
             title=title,
             question=question,
             category=category_name,
-            answerer=QaUserRead(id=answerer.id, name=answerer.name)
+            answerer=QaUserRead(id=answerer.id, name=context.names[answerer.id])
             if answerer
             else None,
             due_date=due_date,
@@ -458,7 +463,10 @@ class QaImportService:
 
         def find(users: list[User]) -> list[User]:
             by_email = [user for user in users if (user.email or "").lower() == lowered]
-            return by_email or [user for user in users if user.name == value]
+            # 書き出した一覧も取り込めるよう、ゲストの印が付いた氏名も受け付ける。
+            return by_email or [
+                user for user in users if value in (user.name, context.names[user.id])
+            ]
 
         matches = find(pool)
         if len(matches) == 1:

@@ -33,6 +33,8 @@ PUBLIC_ADDITIONS = {
     "get_project_brief",
     "list_task_comments",
     "create_task_comment",
+    "update_requirement",
+    "update_requirement_section",
 }
 
 
@@ -51,7 +53,7 @@ def test_catalog_rechecks_permissions_on_each_request(monkeypatch, enabled_domai
     connection = McpConnection(project_ids=[1], client_id=PLUGIN_CLIENT_ID)
     with Session() as db:
         first = service.catalog(db, connection, User())
-        assert len(first) == 41
+        assert len(first) == 43
         assert len(calls) == len(set(calls))
         permissions = False
         calls.clear()

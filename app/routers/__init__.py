@@ -55,6 +55,7 @@ from app.routers import (
     task_estimates,
     task_phases,
     tasks,
+    tenant_invitations,
     tenants,
     test_collaboration,
     test_designs,
@@ -133,6 +134,7 @@ def include_business_routers(api: APIRouter) -> None:
         api.include_router(router, dependencies=[Depends(get_current_tenant)])
     api.include_router(users.router)
     api.include_router(tenants.router)
+    api.include_router(tenant_invitations.router)
     api.include_router(system_management.router)
     api.include_router(audit_logs.router)
 

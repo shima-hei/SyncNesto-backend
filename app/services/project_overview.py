@@ -11,6 +11,7 @@ from app.models.task import Task
 from app.models.test_design import TestCase
 from app.models.user import User
 from app.repositories import project_overview_queries
+from app.repositories.guest_name import mark_guest_names
 from app.repositories.project_overview import (
     GROUP_ITEM_LIMIT,
     ProjectOverviewRepository,
@@ -196,6 +197,7 @@ class ProjectOverviewService:
             if actor_ids
             else {}
         )
+        names = mark_guest_names(db, project_id, names, show_label=not is_guest(user))
         for item in items:
             if item.actor_name:
                 item.actor_name = names.get(int(item.actor_name), "不明なユーザー")

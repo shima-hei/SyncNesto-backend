@@ -1003,70 +1003,90 @@ class DesignWorkspaceService:
         )
 
 
+# 縮小図の枠は横100・縦60。長い画面を潰さず、上端からこの比率の範囲だけを写す。
+THUMBNAIL_RATIO = 0.6
+THUMBNAIL_LAYERS = 80
+
+
 def _screen_thumbnail(row) -> list[dict]:
-    """代表ワイヤーフレームの配置、またはHTMLの要素を縮約する。"""
+    """代表ワイヤーフレームの上部を縮約する。HTMLは対応するワイヤーを優先する。"""
     boards = row["thumbnail_boards"] or []
-    reference = row["thumbnail_ref"]
-    if reference and reference.get("kind") == "html":
-        parser = MockupParser()
-        parser.feed(row["thumbnail_markup"] or "")
-        parser.close()
-        tags = re.findall(
-            r"<(h[1-6]|header|nav|p|img|table|button|input|select|textarea)\b",
-            "".join(parser.output),
-        )[:7]
-        return [
-            dict(
-                x=0.08,
-                y=0.07 + index * 0.13,
-                width=0.5 if tag in {"h1", "h2", "button"} else 0.84,
-                height=0.08,
-                kind="heading" if tag.startswith("h") else tag,
-            )
-            for index, tag in enumerate(tags)
+    reference = row["thumbnail_ref"] or {}
+    if reference.get("kind") == "html":
+        state = row["thumbnail_state"]
+        same = [board for board in boards if board.get("state_id") == state]
+        board = next(
+            (item for item in same if item.get("name") == row["thumbnail_name"]),
+            same[0] if same else None,
+        )
+        layers = _board_thumbnail(board) if board else []
+        return layers or _markup_thumbnail(row["thumbnail_markup"] or "")
+    if reference:
+        boards = [
+            board
+            for board in boards
+            if reference.get("kind") == "wireframe"
+            and board.get("id") == reference.get("target_id")
         ]
-    if (reference and reference.get("kind") != "wireframe") or not boards:
-        return []
-    board = (
-        next(
-            (
-                entry
-                for entry in boards
-                if entry.get("id") == reference.get("target_id")
-            ),
-            None,
+    return _board_thumbnail(boards[0]) if boards else []
+
+
+def _markup_thumbnail(markup: str) -> list[dict]:
+    """対応するワイヤーがないHTMLを、主な要素の並びとして示す。"""
+    parser = MockupParser()
+    parser.feed(markup)
+    parser.close()
+    tags = re.findall(
+        r"<(h[1-6]|header|nav|p|img|table|button|input|select|textarea)\b",
+        "".join(parser.output),
+    )[:7]
+    return [
+        dict(
+            x=0.08,
+            y=0.07 + index * 0.13,
+            width=0.5 if tag in {"h1", "h2", "button"} else 0.84,
+            height=0.08,
+            kind="heading" if tag.startswith("h") else tag,
         )
-        if reference
-        else boards[0]
-    )
-    if board is None:
-        return []
-    width = board.get("width", 1024)
-    height = board.get("height", 650)
-    items = [
-        item
-        for item in board.get("components", [])
-        if not item.get("hidden") and not item.get("parent_id")
-    ][:8]
+        for index, tag in enumerate(tags)
+    ]
+
+
+def _board_thumbnail(board: dict) -> list[dict]:
+    """自由配置の入れ子は親の位置を足す。自動配置の子は位置が決まらないため省く。"""
+    frame_width = board.get("width", 1024)
+    frame_height = frame_width * THUMBNAIL_RATIO
+    children: dict[str | None, list[dict]] = {}
+    for item in board.get("components", []):
+        if not item.get("hidden"):
+            children.setdefault(item.get("parent_id"), []).append(item)
     result = []
-    for index, item in enumerate(items):
-        x = item.get("x", 0) if board.get("layout", "free") == "free" else 10
-        y = (
-            item.get("y", 0)
-            if board.get("layout", "free") == "free"
-            else 10 + index * 60
-        )
-        if x >= width or y >= height:
-            continue
-        result.append(
-            dict(
-                x=x / width,
-                y=y / height,
-                width=min(item.get("width", 160), width - x) / width,
-                height=min(item.get("height", 40), height - y) / height,
-                kind=item.get("kind", "text"),
+
+    def place(parent: str | None, left: float, top: float, free: bool) -> None:
+        for index, item in enumerate(children.get(parent, [])):
+            if len(result) >= THUMBNAIL_LAYERS:
+                return
+            x = left + (item.get("x", 0) if free else 10)
+            y = top + (item.get("y", 0) if free else 10 + index * 60)
+            if x >= frame_width or y >= frame_height:
+                continue
+            result.append(
+                dict(
+                    x=round(x / frame_width, 3),
+                    y=round(y / frame_height, 3),
+                    width=round(
+                        min(item.get("width", 160), frame_width - x) / frame_width, 3
+                    ),
+                    height=round(
+                        min(item.get("height", 40), frame_height - y) / frame_height, 3
+                    ),
+                    kind=item.get("kind", "text"),
+                )
             )
-        )
+            if item.get("id") and item.get("layout", "free") == "free":
+                place(item["id"], x, y, True)
+
+    place(None, 0, 0, board.get("layout", "free") == "free")
     return result
 
 
@@ -1115,22 +1135,26 @@ def _diagram_projection(kind, project_id, group_id, screen_id, thumbnails):
         )
     if kind == "screen" and thumbnails:
         reference = Specification.content["representative_preview"]
+        mockup = func.jsonb_path_query_first(
+            Specification.content,
+            sql_cast("$.mockups[*] ? (@.id == $target)", JSONPATH),
+            func.jsonb_build_object("target", reference["target_id"]),
+        )
         projection = projection.add_columns(
             Specification.content["artboards"].label("thumbnail_boards"),
             reference.label("thumbnail_ref"),
+            func.jsonb_extract_path_text(mockup, "state_id").label("thumbnail_state"),
+            func.jsonb_extract_path_text(mockup, "name").label("thumbnail_name"),
             case(
                 (
                     reference["kind"].as_string() == "html",
+                    # 埋め込み画像だけで上限を使い切らないよう、中身を除いてから切る。
                     func.left(
-                        func.jsonb_extract_path_text(
-                            func.jsonb_path_query_first(
-                                Specification.content,
-                                sql_cast("$.mockups[*] ? (@.id == $target)", JSONPATH),
-                                func.jsonb_build_object(
-                                    "target", reference["target_id"]
-                                ),
-                            ),
-                            "html",
+                        func.regexp_replace(
+                            func.jsonb_extract_path_text(mockup, "html"),
+                            'src="data:[^"]*"',
+                            "",
+                            "g",
                         ),
                         2048,
                     ),

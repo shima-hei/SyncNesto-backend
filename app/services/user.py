@@ -349,6 +349,8 @@ class UserService:
             )
 
             pause_email_selection(db, user.id)
+            if actor_id != user.id:
+                user.email_changed_by_operator_at = datetime.now(UTC)
         user = self.repository.update(
             db,
             user=user,
@@ -645,7 +647,7 @@ class UserService:
         )
         if user is None:
             db.rollback()
-            self.login_attempt_service.record_failure(db, normalized_email)
+            self.login_attempt_service.record_login_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
                 db,
                 email=normalized_email,
@@ -656,7 +658,7 @@ class UserService:
 
         if not user.is_active:
             db.rollback()
-            self.login_attempt_service.record_failure(db, normalized_email)
+            self.login_attempt_service.record_login_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
                 db,
                 email=normalized_email,
@@ -672,7 +674,7 @@ class UserService:
 
         if not password_matches:
             db.rollback()
-            self.login_attempt_service.record_failure(db, normalized_email)
+            self.login_attempt_service.record_login_failure(db, normalized_email)
             self.audit_log_service.record_login_failure(
                 db,
                 email=normalized_email,

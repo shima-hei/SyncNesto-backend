@@ -35,6 +35,7 @@ from app.models.specification import Specification
 from app.models.test_design import TestDesign
 from app.models.user import User
 from app.repositories.fixed_approval import FixedApprovalRepository
+from app.repositories.guest_name import mark_guest_names
 from app.schemas.artifact_release import ArtifactPreviewRequest, ProjectionVersion
 from app.schemas.fixed_approval import (
     ApprovalBasisPage,
@@ -592,6 +593,7 @@ class FixedApprovalCore:
                 )
             )
         }
+        names = mark_guest_names(db, project_id, names)
         events = [
             event.model_copy(update={"actor_name": names.get(event.actor_id)})
             for event in events

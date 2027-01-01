@@ -205,7 +205,7 @@ def test_import_preview_then_commit_by_selected_method(qa, db):
             ",本文だけ,,,,,",
             "",
             "請求先,,存在しない分類,回答 太郎,,社内限定,",
-            "顧客向けの質問,,,guest@example.com,,顧客公開,",
+            "顧客向けの質問,,,顧客 一郎（ゲスト）,,顧客公開,",
             "社内の質問,,,GUEST@example.com,,,",
             "公開範囲の誤り,,,,,全員,",
         ]

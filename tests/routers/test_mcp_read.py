@@ -184,7 +184,7 @@ def test_read_catalog_is_opt_in_with_schemas_and_original_contract(monkeypatch):
         review = service.catalog(
             db, McpConnection(project_ids=[1], client_id=PLUGIN_CLIENT_ID), User()
         )
-    assert len(old) == 36 and len(new) == 39
+    assert len(old) == 38 and len(new) == 41
     assert old[:28] == new[:28] and review == new
     for tool in new:
         Tool.model_validate(tool)

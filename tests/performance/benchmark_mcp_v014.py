@@ -486,7 +486,7 @@ def test_public_mcp_v014(context, db, monkeypatch):
                     }
                     if label == "tools/list":
                         catalog = result["tools"]
-                        assert len(catalog) == 49
+                        assert len(catalog) == 51
             for label, (name, fields) in {
                 "invalid": ("search_project_items", {"query": ""}),
                 "outside_project": (

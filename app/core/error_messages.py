@@ -48,6 +48,13 @@ ACCOUNT_ACTION_SAME_EMAIL = "現在と異なるメールアドレスを入力し
 PASSWORD_CHECK_LOCKED = (
     "パスワードの確認に続けて失敗したため、しばらく待ってから再度お試しください"
 )
+MFA_CODE_LOCKED = (
+    "認証コードの確認に続けて失敗したため、コードの入力を15分ほど停止しています。"
+    "パスキーまたは復旧コードは利用できます"
+)
+MFA_RECOVERY_AFTER_EMAIL_CHANGE = (
+    "運営者がメールアドレスを変更してから72時間は、追加認証の復旧を承認できません"
+)
 ACCOUNT_ACTION_RATE_LIMITED = "申請が多すぎます。1分ほど待って再度お試しください"
 
 INVALID_SYSTEM_ROLE_KEY = "Invalid system role key: {role_key}"
@@ -76,6 +83,12 @@ USER_NOT_FOUND = "User not found"
 
 TENANT_ACCESS_DENIED = "この組織にはアクセスできません"
 TENANT_SELECTION_REQUIRED = "組織を選択してください（X-Tenant-ID）"
+TENANT_INVITATION_PENDING = "この宛先への招待は返答待ちです。招待の一覧から送り直せます"
+TENANT_INVITATION_UNAVAILABLE = (
+    "この招待は利用できません。期限や取り消しの有無を招待した人に確認してください"
+)
+TENANT_INVITATION_LOGIN = "登録済みのアカウントでログインし、招待を承諾してください"
+TENANT_MEMBER_EXISTS = "このユーザーは、すでにこの組織のメンバーです"
 TENANT_IDENTITY_NOT_FOUND = "指定された有効なユーザーが見つかりません"
 TENANT_STATUS_REQUIRED = "組織内の利用状態を選択してください"
 TENANT_DISPLAY_NAME_REQUIRED = "組織内の表示名を入力してください"
@@ -214,8 +227,8 @@ INITIAL_PASSWORD_EXPIRED = (
     "初回パスワードの有効期限が切れています。メールでパスワードを再設定してください"
 )
 INITIAL_PASSWORD_REUSE = "初回パスワードとは異なるパスワードを設定してください"
-DOCUMENT_NOT_FOUND = "ドキュメントが見つかりません"
-DOCUMENT_TARGET_NOT_FOUND = "このプロジェクトの有効な関連先が見つかりません"
+DOCUMENT_NOT_FOUND = "資料が見つかりません"
+DOCUMENT_TARGET_NOT_FOUND = "この案件の有効な関連先が見つかりません"
 DOCUMENT_LINK_LIMIT = "1文書の関連付けは50件までです"
 DOCUMENT_ATTACHMENT_LIMIT = "1文書の添付は20件までです"
 DOCUMENT_FILE_INVALID = (

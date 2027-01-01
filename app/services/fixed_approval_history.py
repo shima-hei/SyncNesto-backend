@@ -7,6 +7,7 @@ from app.models.fixed_approval import FixedApprovalRequest, LegacyApprovalImport
 from app.models.guest_fixed_approval import FixedApprovalGuestBinding
 from app.models.requirement import RequirementApproval, RequirementDocument
 from app.repositories import fixed_approval_history_queries as history_queries
+from app.repositories.guest_name import mark_guest_names
 from app.schemas.fixed_approval import (
     FixedApprovalHistoryItem,
     FixedApprovalHistoryPage,
@@ -164,7 +165,7 @@ class FixedApprovalHistoryService:
                 else self._archived_row(db, actor, project_id, target, native_visible)
                 for *_, target, origin in visible
             ]
-            return _history_page(visible_items, db, total, page, page_size)
+            return _history_page(visible_items, db, project_id, total, page, page_size)
 
     def _history_filters(
         self,
@@ -310,7 +311,7 @@ def _history_entries(
     return total, entries, fixed
 
 
-def _history_page(visible_items, db, total, page, page_size):
+def _history_page(visible_items, db, project_id, total, page, page_size):
     """表示する申請者と承認者の名前を解決する。"""
     user_ids = {
         identity
@@ -322,6 +323,7 @@ def _history_page(visible_items, db, total, page, page_size):
         if user_ids
         else {}
     )
+    names = mark_guest_names(db, project_id, names)
     return FixedApprovalHistoryPage(
         items=[
             item.model_copy(

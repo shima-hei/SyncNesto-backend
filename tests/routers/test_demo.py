@@ -231,7 +231,7 @@ def test_visitors_cannot_read_reference_or_modify_each_other(
     demo_client, db, create_test_user
 ):
     """ID・ヘッダー・Identity完全一致の経路でも境界を越えない。"""
-    real = create_test_user(email="real@example.com")
+    create_test_user(email="real@example.com")
     a = start(demo_client)
     with TestClient(demo_client.app) as other:
         b = start(other)
@@ -251,11 +251,6 @@ def test_visitors_cannot_read_reference_or_modify_each_other(
             ).status_code
             == 403
         )
-        response = demo_client.post(
-            "/tenants/current/members",
-            json={"email": real.email, "role_key": "tenant_member"},
-        )
-        assert response.status_code == 404, response.text
         assert demo_client.post(
             f"/projects/{project.id}/tasks", json={"title": "侵入"}
         ).status_code in {403, 404}
@@ -269,7 +264,7 @@ def test_new_demo_members_are_synthetic_and_are_removed(
     original_hash = real.hashed_password
     status = start(demo_client)
     response = demo_client.post(
-        "/tenants/current/users",
+        "/tenants/current/invitations",
         json={
             "email": real.email,
             "display_name": "デモのメンバー",
@@ -277,10 +272,16 @@ def test_new_demo_members_are_synthetic_and_are_removed(
         },
     )
     assert response.status_code == 201, response.text
-    member = response.json()["member"]
+    member = response.json()
+    assert member["status"] == "accepted"
     assert member["email"] != real.email
     assert member["email"].endswith("@demo.syncnesto.example.com")
-    assert response.json()["email_delivery"] == "skipped"
+    assert member["email_delivery"] == "skipped"
+    member = next(
+        item
+        for item in demo_client.get("/tenants/current/members").json()
+        if item["email"] == member["email"]
+    )
     assert "password" not in response.text
     reset = demo_client.post(
         f"/tenants/current/members/{member['user_id']}/password-reset"
@@ -498,7 +499,7 @@ def test_project_user_row_and_file_budgets_cannot_be_bypassed(demo_client, db):
     )
     for i in range(9):
         response = demo_client.post(
-            "/tenants/current/users",
+            "/tenants/current/invitations",
             json={
                 "email": f"fake{i}@example.com",
                 "display_name": f"メンバー{i}",
@@ -508,7 +509,7 @@ def test_project_user_row_and_file_budgets_cannot_be_bypassed(demo_client, db):
         assert response.status_code == 201, response.text
     assert (
         demo_client.post(
-            "/tenants/current/users",
+            "/tenants/current/invitations",
             json={
                 "email": "more@example.com",
                 "display_name": "11人目",
