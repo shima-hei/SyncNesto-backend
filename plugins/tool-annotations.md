@@ -1,5 +1,9 @@
 # MCPツールのannotation根拠
 
+## 0.1.4 公開後の追加2操作（2027-01-01、公開プラグインの再スキャン未実施）
+
+`update_requirement`、`update_requirement_section` は既存の要件・章の文面を取得版と照合して上書きする。readOnlyHint=false、destructiveHint=true、idempotentHint=true、openWorldHint=false。状態・承認・担当は受け付けない。権限と案件同意に応じた操作数は最大103になる。
+
 ## 0.1.4 追加分（2026-12-26、未公開）
 
 公開49操作に設計27操作と作業管理・関連25操作を加える。権限と案件同意に応じて最大101操作を返す。

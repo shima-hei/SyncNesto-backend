@@ -79,7 +79,7 @@ def work(client, context, db, monkeypatch):
 def test_public_work_flags_and_permissions(work, monkeypatch, context, db):
     """切戻し・未同意・権限降格は既存接続にも反映する。"""
     tools = work("catalog")
-    assert len(tools) == 101
+    assert len(tools) == 103
     for tool in tools.values():
         assert "link_id" not in tool["inputSchema"]["properties"]
     for name in ("remove_qa_link", "unlink_requirement_from_design"):
@@ -89,7 +89,7 @@ def test_public_work_flags_and_permissions(work, monkeypatch, context, db):
     assert tools["delete_qa_item"]["annotations"]["destructiveHint"]
     assert tools["get_task_phase"]["annotations"]["readOnlyHint"]
     monkeypatch.setattr(settings, "mcp_work_tools_enabled", False)
-    assert len(work("catalog")) == 76
+    assert len(work("catalog")) == 78
     work("create_todo", data={"title": "hidden"}, status=404)
     monkeypatch.setattr(settings, "mcp_work_tools_enabled", True)
     monkeypatch.setattr(settings, "mcp_design_tools_enabled", False)

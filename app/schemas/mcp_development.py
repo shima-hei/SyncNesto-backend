@@ -190,3 +190,63 @@ class RequirementObjectivesInput(WriteInput):
     document_id: int = Field(gt=0)
     version: int = Field(ge=1)
     data: DevelopmentObjectiveUpdate
+
+
+class DevelopmentRequirementUpdate(BaseModel):
+    """本文と優先度だけを扱う。状態・承認・担当・所属は受け付けない。"""
+
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    description: str | None = Field(default=None, max_length=100_000)
+    rationale: str | None = Field(default=None, max_length=100_000)
+    acceptance_criteria: str | None = Field(default=None, max_length=100_000)
+    priority: Literal["must", "should", "could", "won't"] | None = None
+
+    @model_validator(mode="after")
+    def validate_change(self) -> "DevelopmentRequirementUpdate":
+        """空の変更と、必須項目の解除を拒否する。"""
+        require_text_change(self, ("title", "priority"))
+        return self
+
+
+class RequirementUpdateInput(WriteInput):
+    """取得した版を照合し、指定した要件の項目だけを更新する。"""
+
+    requirement_id: int = Field(gt=0)
+    version: int = Field(ge=1)
+    data: DevelopmentRequirementUpdate
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+class DevelopmentSectionUpdate(BaseModel):
+    """章の題名と本文だけを扱う。状態・種別・並び順は受け付けない。"""
+
+    model_config = ConfigDict(extra="forbid")
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    content: str | None = Field(default=None, max_length=100_000)
+
+    @model_validator(mode="after")
+    def validate_change(self) -> "DevelopmentSectionUpdate":
+        """空の変更と、題名の解除を拒否する。"""
+        require_text_change(self, ("title",))
+        return self
+
+
+class RequirementSectionUpdateInput(WriteInput):
+    """取得した版を照合し、指定した章の項目だけを更新する。"""
+
+    section_id: int = Field(gt=0)
+    version: int = Field(ge=1)
+    data: DevelopmentSectionUpdate
+
+
+def require_text_change(data: BaseModel, required: tuple[str, ...]) -> None:
+    """省略は維持。必須項目のnull・空白とDB非対応文字を保存前に拒否する。"""
+    if not data.model_fields_set:
+        raise ValueError("更新する項目を指定してください")
+    for name in data.model_fields_set:
+        value = getattr(data, name)
+        if name in required and (value is None or not value.strip()):
+            raise ValueError(f"{name}は空にできません")
+        if value is not None and "\x00" in value:
+            raise ValueError("使用できない文字が含まれています")
