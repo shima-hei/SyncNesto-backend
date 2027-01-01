@@ -295,7 +295,7 @@ def test_review_public_mcp_can_use_documents_context_and_comments(
     headers = api_headers(direct, tokens["access_token"])
     catalog = direct.get("/integrations/mcp/catalog", headers=headers)
     assert catalog.status_code == 200, catalog.text
-    assert len(catalog.json()["tools"]) == 41
+    assert len(catalog.json()["tools"]) == 43
     created = operate(
         direct,
         headers,
@@ -424,7 +424,7 @@ def test_review_work_public_sample_only(client, db, review, monkeypatch):
         return resp.json()
 
     names = catalog()
-    assert len(names) == 101 and set(WORK_TOOLS) <= names
+    assert len(names) == 103 and set(WORK_TOOLS) <= names
     item = call("create_todo", data={"title": "Sample"})
     call("update_todo", todo_id=item["id"], data={"version": 1, "title": "Pickup"})
     assert call("get_todo", todo_id=item["id"], key=False)["title"] == "Pickup"
