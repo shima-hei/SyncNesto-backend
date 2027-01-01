@@ -226,7 +226,8 @@ DESIGN_TOOLS = {
     "update_design_artifact": McpTool(
         ds.DesignArtifactUpdate,
         ("document:update",),
-        "版付きで設計内容を下書きに保存する。" + DESIGN_WRITE_LIMIT,
+        "版付きで設計内容を下書きに保存する。実装済みの設計は既定で改修案になり、今の実装は残る。"
+        + DESIGN_WRITE_LIMIT,
         True,
     ),
     "list_design_collections": McpTool(
@@ -255,7 +256,15 @@ DESIGN_TOOLS = {
         ds.DesignImplementationStatusInput,
         ("document:update",),
         "利用者が確認した設計（最大100件）の実装状態を、未実装・実装済み・廃止・未設定のどれかにそろえる。"
-        "本文・版・レビュー状態は変えない。一件でも対象外なら全件を変更しない。",
+        "本文・版・レビュー状態は変えない。一件でも対象外なら全件を変更しない。"
+        "実装済みにすると、現在の版を今の実装として記録し、改修予定を消す。",
+        True,
+    ),
+    "withdraw_design_revision": McpTool(
+        ds.DesignWithdrawInput,
+        ("document:update",),
+        "利用者が確認した改修案をすべて取りやめ、今の実装と同じ内容を新しい版として保存する。"
+        "途中の版は版履歴に残る。",
         True,
     ),
     "create_design_review_request": McpTool(
@@ -356,6 +365,11 @@ DESIGN_TOOLS = {
         ds.DesignImpactInput,
         ("document:read",),
         "元の版と現在の版を比較し、権限のある影響先と確認状況をページ取得する。",
+    ),
+    "get_design_changes": McpTool(
+        ds.DesignChangesInput,
+        ("document:read",),
+        "実装済みの版（または指定した版）から現在の設計への変更点を、項目の単位でページ取得する。",
     ),
     "save_design_impact_decision": McpTool(
         ds.DesignImpactWrite,

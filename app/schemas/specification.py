@@ -9,6 +9,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    JsonValue,
     StringConstraints,
     model_validator,
 )
@@ -280,9 +281,19 @@ SpecificationContent = Annotated[
 SpecificationStatus = Literal["draft", "in_review", "changes_requested", "approved"]
 ImplementationStatus = Literal["not_implemented", "implemented", "deprecated"]
 # activeは廃止以外（未設定を含む）、unsetは未設定だけを表す。
+# plannedは改修予定、neededは実装が必要なもの（未実装と改修予定）を表す。
 ImplementationFilter = Literal[
-    "active", "not_implemented", "implemented", "deprecated", "unset"
+    "active",
+    "not_implemented",
+    "implemented",
+    "deprecated",
+    "unset",
+    "planned",
+    "needed",
 ]
+# 改修案、記載の編集、改修の取りやめ。
+SpecificationChangeKind = Literal["revision", "wording", "withdrawn"]
+DesignChangeKind = Literal["added", "changed", "removed"]
 SpecificationTarget = Literal[
     "requirement", "task", "test_item", "specification", "document"
 ]
@@ -310,9 +321,59 @@ class SpecificationUpdate(SpecificationCreate):
     """読み込んだ版で本文を更新する。"""
 
     version: int = Field(ge=1)
+    change_kind: Literal["revision", "wording"] = Field(
+        default="revision",
+        description="実装済みの設計だけで使う。revisionは改修案として保存し、今の実装を残す。"
+        "wordingは実装を変えない記載の直しで、保存した版を今の実装とする",
+    )
 
 
-class SpecificationRead(SpecificationCreate):
+class SpecificationWithdraw(BaseModel):
+    """確認した版から、改修案をすべて取りやめる。"""
+
+    model_config = ConfigDict(extra="forbid")
+    version: int = Field(ge=1)
+
+
+class DesignChangeDetail(BaseModel):
+    """項目の中で値が違う場所。見本は原本を返さず、種類だけを示す。"""
+
+    path: str
+    kind: DesignChangeKind = "changed"
+    before: JsonValue = None
+    after: JsonValue = None
+
+
+class DesignChange(BaseModel):
+    """利用者が1件として読む変更点。追加・削除では項目全体を持つ。"""
+
+    section: str
+    item_id: str | None = None
+    name: str = ""
+    kind: DesignChangeKind
+    before: JsonValue = None
+    after: JsonValue = None
+    details: list[DesignChangeDetail] = Field(default_factory=list)
+
+
+class DesignChangesRead(BaseModel):
+    """2つの版の違い。"""
+
+    base_version: int
+    version: int
+    changes: list[DesignChange]
+
+
+class ImplementedVersionFields(BaseModel):
+    """今動いている内容の版と、そこから変わった項目の数。"""
+
+    implemented_version: int | None = None
+    change_count: int = Field(
+        default=0, description="実装済みの版から変わった項目の数。1以上が改修予定"
+    )
+
+
+class SpecificationRead(ImplementedVersionFields, SpecificationCreate):
     """現在の設計書。"""
 
     model_config = ConfigDict(from_attributes=True)
@@ -321,6 +382,7 @@ class SpecificationRead(SpecificationCreate):
     kind: ArtifactKind
     status: SpecificationStatus
     implementation_status: ImplementationStatus | None = None
+    implemented_at: datetime | None = None
     version: int
     created_by: int
     updated_by: int
@@ -328,7 +390,7 @@ class SpecificationRead(SpecificationCreate):
     updated_at: datetime
 
 
-class SpecificationListItem(BaseModel):
+class SpecificationListItem(ImplementedVersionFields):
     """本文をロードしない一覧項目。"""
 
     model_config = ConfigDict(from_attributes=True)
@@ -369,6 +431,30 @@ class SpecificationImplementationUpdate(BaseModel):
         min_length=1, max_length=100
     )
     implementation_status: ImplementationStatus | None
+    versions: dict[int, int] | None = Field(
+        default=None,
+        max_length=100,
+        description="設計IDごとの、利用者が確認した最新版。1件でも違えば全件を変えない",
+    )
+    implemented_version: int | None = Field(
+        default=None,
+        ge=1,
+        description="1件を実装済みにするとき、最新より前の版を今の実装として記録する場合に指定する",
+    )
+
+    @model_validator(mode="after")
+    def validate_versions(self):
+        """版の指定漏れと、対象のない版の指定を区別する。"""
+        if self.versions is not None and set(self.versions) != set(
+            self.specification_ids
+        ):
+            raise ValueError("確認した版は、選んだ設計のすべてに指定してください")
+        if self.implemented_version is not None and (
+            self.implementation_status != "implemented"
+            or len(set(self.specification_ids)) != 1
+        ):
+            raise ValueError("実装済みの版は、1件を実装済みにするときだけ指定できます")
+        return self
 
 
 class SpecificationApprovalRequestRead(BaseModel):
@@ -433,6 +519,7 @@ class SpecificationCommentRead(CommentImageReadFields):
 class SpecificationRevisionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     number: int
+    change_kind: SpecificationChangeKind | None = None
     snapshot: dict
     created_by: int
     created_at: datetime
@@ -444,6 +531,7 @@ class SpecificationRevisionSummary(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
     number: int
+    change_kind: SpecificationChangeKind | None = None
     created_by: int
     created_at: datetime
 

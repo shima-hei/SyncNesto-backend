@@ -1,5 +1,6 @@
 """画面・API・DBの設計を扱うMCP入力。"""
 
+from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -29,6 +30,7 @@ from app.schemas.specification import (
     SpecificationCommentCreate,
     SpecificationCommentUpdate,
     SpecificationCreate,
+    SpecificationImplementationUpdate,
     SpecificationListItem,
     SpecificationUpdate,
 )
@@ -41,7 +43,8 @@ class DesignListInput(PageInput):
     q: str = Field(default="", max_length=200)
     implementation: ImplementationFilter | None = Field(
         default=None,
-        description="実装状態。activeは廃止以外（未設定を含む）、unsetは未設定",
+        description="実装状態。activeは廃止以外（未設定を含む）、unsetは未設定、"
+        "plannedは改修予定、neededは実装が必要なもの（未実装と改修予定）",
     )
 
 
@@ -112,6 +115,45 @@ class DesignImplementationStatusInput(WriteInput):
         min_length=1, max_length=100
     )
     implementation_status: ImplementationStatus | None
+    versions: dict[int, int] | None = Field(
+        default=None,
+        max_length=100,
+        description="設計IDごとの、利用者が確認した最新版。1件でも違えば全件を変えない",
+    )
+    implemented_version: int | None = Field(
+        default=None,
+        ge=1,
+        description="1件を実装済みにするとき、最新より前の版を今の実装とする場合に指定する",
+    )
+
+    @model_validator(mode="after")
+    def validate_versions(self):
+        """画面のAPIと同じ条件で、版の指定を検証する。"""
+        self.command()
+        return self
+
+    def command(self) -> SpecificationImplementationUpdate:
+        """画面と共通の入力へ変換する。"""
+        return SpecificationImplementationUpdate(
+            specification_ids=self.design_ids,
+            implementation_status=self.implementation_status,
+            versions=self.versions,
+            implemented_version=self.implemented_version,
+        )
+
+
+class DesignChangesInput(PageInput):
+    """今の実装（または指定した版）と、現在の設計を比べる。"""
+
+    design_id: int = Field(ge=1)
+    base_version: int | None = Field(default=None, ge=1)
+
+
+class DesignWithdrawInput(WriteInput):
+    """確認した版から、改修案をすべて取りやめる。"""
+
+    design_id: int = Field(ge=1)
+    version: int = Field(ge=1)
 
 
 class DesignReviewCreateInput(WriteInput):
@@ -160,6 +202,7 @@ class DesignArtifactSummary(SpecificationListItem):
 
     model_config = ConfigDict(str_strip_whitespace=True)
     project_id: int
+    implemented_at: datetime | None = None
     created_by: int
     updated_by: int
     assignee_id: int | None = None
@@ -268,6 +311,11 @@ class DesignArtifactPatch(BaseModel):
     version: int = Field(gt=0)
     title: str | None = Field(default=None, min_length=1, max_length=200)
     summary: str | None = Field(default=None, max_length=10000)
+    change_kind: Literal["revision", "wording"] = Field(
+        default="revision",
+        description="実装済みの設計だけで使う。revisionは改修案として保存し、今の実装を残す。"
+        "wordingは利用者が実装は変わらないと確認した記載の直しだけに使う",
+    )
     settings: dict = Field(default_factory=dict)
     items: list[DesignItemEdit] = Field(default_factory=list, max_length=40)
 

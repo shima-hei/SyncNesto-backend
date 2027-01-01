@@ -791,3 +791,38 @@ def test_mcp_sets_and_filters_status(design_mcp):
     assert saved.json()["items"][0]["implementation_status"] == "deprecated"
     listed = design_mcp("list_design_artifacts", key=False, implementation="active")
     assert [item["id"] for item in listed.json()["items"]] == [ids[0]]
+
+
+def test_mcp_revision_plan_can_be_read_recorded_and_withdrawn(design_mcp):
+    """MCPの更新は改修案になり、変更点の確認、取りやめ、記載の直しができる。"""
+    design = design_mcp(
+        "create_design_artifact",
+        data={"title": "在庫", "content": {"type": "api", "path": "/stocks"}},
+    ).json()["id"]
+
+    def patch(version: int, **values):
+        return design_mcp(
+            "patch_design_artifacts",
+            updates=[{"design_id": design, "version": version, **values}],
+        )
+
+    def record(**values):
+        return design_mcp(
+            "set_design_implementation_status",
+            design_ids=[design],
+            implementation_status="implemented",
+            **values,
+        )
+
+    assert record(versions={design: 1}).is_success
+    planned = patch(1, title="在庫検索").json()["items"][0]
+    assert (planned["implemented_version"], planned["change_count"]) == (1, 1)
+    changes = design_mcp("get_design_changes", key=False, design_id=design).json()
+    assert changes["base_version"] == 1 and changes["total"] == 1
+    assert changes["items"][0]["details"][0]["after"] == "在庫検索"
+    assert record(versions={design: 1}).status_code == 409
+    withdrawn = design_mcp("withdraw_design_revision", design_id=design, version=2)
+    assert withdrawn.is_success, withdrawn.text
+    assert withdrawn.json()["title"] == "在庫"
+    worded = patch(3, summary="説明を補った", change_kind="wording").json()["items"][0]
+    assert (worded["implemented_version"], worded["change_count"]) == (4, 0)
