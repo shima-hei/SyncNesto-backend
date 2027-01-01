@@ -221,8 +221,8 @@ def export(service, export_format="html", **options):
 
 # 実装前の6f4b7f0から、上の同一入力/同一選択条件で取得した値。
 LEGACY_SHA256 = {
-    # OI-003：未決事項の章はQ&Aから作るため、コードと状態の表示だけが変わる。
-    "markdown": "0eee765665b3f90a2ac0c44c41843f6e6d3a6eeaf77016bea8a9a82fc5dc4ca3",
+    # OI-003：未決事項の章はQ&Aから作る。種別・状態・優先度は日本語の表示名で出す。
+    "markdown": "d921dff83ce57e0d7efe08fd133d72d2495200a75739cc4b7aad29f6af04a5e8",
     "html": "c553b0f560b2de5193c28b7f1778e0da5d58b25b4a5f2d6b040ee14e21ba9453",
     "pdf": "3d0810b54bdb2f7ce2c95b6bef7df94e7ea77c0f61508e4adbc624e9d00a8a9c",
 }
@@ -281,7 +281,7 @@ def test_rich_markup_keeps_structural_boundaries_and_metadata(monkeypatch):
         "解決本文",
         "選択章のコメント",
         "対象外コメント",
-        "created document:1",
+        "作成 要件定義書:1",
     ]:
         assert value in visible
     assert "break-inside:avoid-page" in content and "@page{size:A4" in content
@@ -345,7 +345,7 @@ def test_selection_and_optional_sections_are_shared(monkeypatch, comments, histo
     assert "未所属本文" not in content and "対象外コメント" not in content
     assert "章B" not in content
     assert ("選択章のコメント" in content) == comments
-    assert ("created document:1" in content) == history
+    assert ("作成 要件定義書:1" in content) == history
 
 
 def test_render_failure_does_not_record_success_or_hide_failure(monkeypatch):

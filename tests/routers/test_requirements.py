@@ -944,8 +944,8 @@ def test_requirement_change_logs_normalize_action_and_values(
     items = response.json()["items"]
     priority_log = next(item for item in items if item["field_name"] == "priority")
     assert priority_log["target_type"] == "requirement"
-    assert priority_log["old_value"] == {"code": "should", "label": "Should"}
-    assert priority_log["new_value"] == {"code": "must", "label": "Must"}
+    assert priority_log["old_value"] == {"code": "should", "label": "推奨"}
+    assert priority_log["new_value"] == {"code": "must", "label": "必須"}
     comment_log = next(
         item for item in items if item["target_type"] == "requirement_comment"
     )
