@@ -15,6 +15,7 @@ from app.services.change_log_formatter import (
     ChangeLogFormatConfig,
     ChangeLogFormatter,
 )
+from app.services.requirement_export_labels import PRIORITY_LABELS
 
 REQUIREMENT_CHANGE_LOG_ACTION_MAP = {
     "comment.created": "comment_created",
@@ -47,12 +48,6 @@ REQUIREMENT_STATUS_LABELS = {
     "closed": "クローズ",
     "requested": "申請中",
     "pending": "保留中",
-}
-REQUIREMENT_PRIORITY_LABELS = {
-    "must": "Must",
-    "should": "Should",
-    "could": "Could",
-    "wont": "Won't",
 }
 REQUIREMENT_TYPE_LABELS = {
     "functional": "機能要件",
@@ -94,7 +89,7 @@ REQUIREMENT_CHANGE_LOG_FORMATTER = ChangeLogFormatter(
         },
         field_value_labels={
             "status": REQUIREMENT_STATUS_LABELS,
-            "priority": REQUIREMENT_PRIORITY_LABELS,
+            "priority": PRIORITY_LABELS,
             "requirement_type": REQUIREMENT_TYPE_LABELS,
         },
         user_id_fields={

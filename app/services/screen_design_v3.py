@@ -73,7 +73,13 @@ def create_related_draft(
         item = receipt.result[0]
         revision = SERVICE.revision(db, project_id, source.id, item["source_version"])
         return RelatedDraftRead(
-            source=SpecificationRead.model_validate(revision.snapshot),
+            # 実装状態は版に含めないため、現在の値を返す。
+            source=SpecificationRead.model_validate(
+                {
+                    **revision.snapshot,
+                    "implementation_status": source.implementation_status,
+                }
+            ),
             created=SpecificationListItem.model_validate(item["created"]),
         )
     SERVICE.check_version(source, command.source.version)

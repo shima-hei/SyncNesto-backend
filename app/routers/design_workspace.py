@@ -65,7 +65,11 @@ from app.schemas.screen_list import (
     ScreenListRow,
     ScreenListSaved,
 )
-from app.schemas.specification import SpecificationCommentUpdate, SpecificationRead
+from app.schemas.specification import (
+    ImplementationFilter,
+    SpecificationCommentUpdate,
+    SpecificationRead,
+)
 from app.schemas.wireframe_part import (
     WireframePartCreate,
     WireframePartRead,
@@ -344,6 +348,7 @@ def design_diagram(
     dictionary_columns: bool = False,
     unclassified: bool = False,
     state: Literal["draft", "in_review", "changes_requested", "approved"] | None = None,
+    implementation: ImplementationFilter | None = None,
     namespace: str = Query(default="", max_length=63),
     q: str = Query(default="", max_length=200),
     page: int = Query(default=1, ge=1),
@@ -362,6 +367,7 @@ def design_diagram(
         include_references=include_references,
         namespace=namespace,
         state=state,
+        implementation=implementation,
         screen_id=screen_id,
         screen_kind=screen_kind,
         thumbnails=thumbnails,

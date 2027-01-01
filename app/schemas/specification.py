@@ -278,6 +278,11 @@ SpecificationContent = Annotated[
     Field(discriminator="type"),
 ]
 SpecificationStatus = Literal["draft", "in_review", "changes_requested", "approved"]
+ImplementationStatus = Literal["not_implemented", "implemented", "deprecated"]
+# activeは廃止以外（未設定を含む）、unsetは未設定だけを表す。
+ImplementationFilter = Literal[
+    "active", "not_implemented", "implemented", "deprecated", "unset"
+]
 SpecificationTarget = Literal[
     "requirement", "task", "test_item", "specification", "document"
 ]
@@ -315,6 +320,7 @@ class SpecificationRead(SpecificationCreate):
     project_id: int
     kind: ArtifactKind
     status: SpecificationStatus
+    implementation_status: ImplementationStatus | None = None
     version: int
     created_by: int
     updated_by: int
@@ -331,6 +337,7 @@ class SpecificationListItem(BaseModel):
     title: str
     summary: str
     status: SpecificationStatus
+    implementation_status: ImplementationStatus | None = None
     version: int
     updated_at: datetime
 
@@ -352,6 +359,16 @@ class SpecificationStatusUpdate(BaseModel):
         default=None,
         description="承認依頼の依頼先以外が承認を記録する場合に必須。それ以外では使わない",
     )
+
+
+class SpecificationImplementationUpdate(BaseModel):
+    """選んだ設計の実装状態をまとめて変える。nullは未設定に戻す。"""
+
+    model_config = ConfigDict(extra="forbid")
+    specification_ids: list[Annotated[int, Field(ge=1, le=2_147_483_647)]] = Field(
+        min_length=1, max_length=100
+    )
+    implementation_status: ImplementationStatus | None
 
 
 class SpecificationApprovalRequestRead(BaseModel):

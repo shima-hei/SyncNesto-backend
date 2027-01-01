@@ -193,7 +193,7 @@ DESIGN_TOOLS = {
     "list_design_artifacts": McpTool(
         ds.DesignListInput,
         ("document:read",),
-        "画面・API・DBの設計を検索・ページ取得。本文は含まない。",
+        "画面・API・DBの設計を検索・ページ取得。実装状態でも絞れる。本文は含まない。",
     ),
     "get_design_artifact": McpTool(
         ds.DesignArtifactInput,
@@ -249,6 +249,13 @@ DESIGN_TOOLS = {
         ds.DesignMembershipsInput,
         ("document:update",),
         "利用者が確認した設計の機能グループ所属を版付きで保存する。",
+        True,
+    ),
+    "set_design_implementation_status": McpTool(
+        ds.DesignImplementationStatusInput,
+        ("document:update",),
+        "利用者が確認した設計（最大100件）の実装状態を、未実装・実装済み・廃止・未設定のどれかにそろえる。"
+        "本文・版・レビュー状態は変えない。一件でも対象外なら全件を変更しない。",
         True,
     ),
     "create_design_review_request": McpTool(

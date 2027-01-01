@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import Select, String, Text, cast, func, or_, select
+from sqlalchemy import ColumnElement, Select, String, Text, cast, func, or_, select
 from sqlalchemy.orm import Session, defer, load_only
 
 from app.core.exceptions import BadRequestError
@@ -58,9 +58,18 @@ SUMMARY_COLUMNS = (
     Specification.title,
     Specification.summary,
     Specification.status,
+    Specification.implementation_status,
     Specification.version,
     Specification.updated_at,
 )
+
+
+def implementation_condition(value: str) -> ColumnElement[bool]:
+    """実装状態の絞り込み条件。activeは未設定を含む廃止以外とする。"""
+    column = Specification.implementation_status
+    if value == "active":
+        return column.is_distinct_from("deprecated")
+    return column.is_(None) if value == "unset" else column == value
 
 
 def check_content_load(db: Session, identifiers: Select[tuple[int]]) -> None:
@@ -128,10 +137,13 @@ class SpecificationRepository:
         q: str,
         page: int,
         page_size: int,
+        implementation: str | None = None,
     ):
         query = select(Specification).where(
             Specification.project_id == project_id, Specification.deleted_at.is_(None)
         )
+        if implementation:
+            query = query.where(implementation_condition(implementation))
         if kind:
             query = query.where(Specification.kind == kind)
         if q:
@@ -151,6 +163,24 @@ class SpecificationRepository:
         ).all()
         return rows, total
 
+    def lock_many(
+        self, db: Session, project_id: int, specification_ids: set[int]
+    ) -> dict[int, Specification]:
+        """ID順にロックし、同時の一括変更が互いを待ち続けないようにする。"""
+        rows = db.scalars(
+            select(Specification)
+            .options(load_only(*SUMMARY_COLUMNS, Specification.project_id))
+            .where(
+                Specification.project_id == project_id,
+                Specification.id.in_(specification_ids),
+                Specification.deleted_at.is_(None),
+            )
+            .order_by(Specification.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).all()
+        return {row.id: row for row in rows}
+
     def revision(
         self,
         db: Session,
@@ -162,7 +192,9 @@ class SpecificationRepository:
     ):
         """本文の版を追加し、承認ではレビュー版の参照を固定する。"""
         db.flush()
-        snapshot = SpecificationRead.model_validate(row).model_dump(mode="json")
+        snapshot = SpecificationRead.model_validate(row).model_dump(
+            mode="json", exclude={"implementation_status"}
+        )
         if (
             pending_api_acknowledged
             and reviewed is not None

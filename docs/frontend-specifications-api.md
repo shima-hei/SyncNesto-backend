@@ -100,6 +100,8 @@ Migration `e5a9c2f7b103`（親 `d4f8b1e6a902`）は4表と索引・FKを追加�
 | GET | `/openapi`, `/ddl` | 仕様セット・DBモデルの出力、または設計IDと版を指定した出力 |
 | GET / PUT | `/impact/{specification_id}` | 過去版との比較と、確認結果の保存 |
 
+実装状態 `implementation_status` は、レビュー状態 `status` とは別に設計ごとに持つ。`not_implemented`（未実装）、`implemented`（実装済み）、`deprecated`（廃止）と、未設定の `null`。画面・MCPで新規作成した設計は未実装、OpenAPI取込で作った設計と列の追加前からある設計は未設定とする。`PUT /projects/{project_id}/specifications/implementation-status` に `specification_ids`（最大100件）と `implementation_status` を渡すと、全件をまとめて変える。権限は `document:update`。本文・版・レビュー状態・更新日時は変えず、変わった設計ごとに監査ログ `specification.implementation_changed` を残す。一覧・図・画面一覧の `implementation` で絞り込める。`active` は未設定を含む廃止以外、`unset` は未設定。
+
 既存設計は従来の下書きと版履歴を維持する。新しい画面遷移・カラム・制約・要素はUUIDを持つ。図の座標は本文とは別に保存し、設計書とグループに案件ID込みの外部キーを持つ。保存は明示操作、テキストは下書き復元時にも元の版を保持する。固定版作成時にグループ、配置、API仕様セット設定をスナップショットする。共有コメントは従来の固定公開基盤を使用する。
 
 OpenAPI GUIと出力は操作オブジェクトを共有する。旧項目は原文を残し、旧データから定義を起こす操作を提供する。3.1系を対象とし、Path Itemの説明、サーバー、共通パラメータ、拡張を仕様セット設定に保存する。共通パラメータは操作の検証時に継承し、出力時にPath Itemへ戻す。外部参照、Path Item自体の参照、対応外のバージョンは取り込み時に明示する。JSONとYAMLは同じバックエンド検証に通す。DDLはPostgreSQL 17向けにスキーマ、テーブル、制約、インデックスを生成し、外部キーをテーブル定義の後に並べる。

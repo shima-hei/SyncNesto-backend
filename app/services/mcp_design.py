@@ -21,6 +21,7 @@ from app.schemas.mcp_design import (
     DesignItemsInput,
 )
 from app.schemas.specification import (
+    SpecificationImplementationUpdate,
     SpecificationListItem,
     SpecificationRead,
     SpecificationUpdate,
@@ -285,7 +286,13 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
         return read_artifact(db, data)
     if name == "list_design_artifacts":
         return SERVICE.list(
-            db, data.project_id, data.kind, data.q, data.page, data.page_size
+            db,
+            data.project_id,
+            data.kind,
+            data.q,
+            data.page,
+            data.page_size,
+            data.implementation,
         ).model_dump(mode="json")
     if name == "list_design_collections":
         return {
@@ -413,6 +420,18 @@ def write_design(db: Session, actor: User, name: str, data) -> dict:
         return WORKSPACE.place_screen_edge(
             db, data.project_id, data.data, commit=False
         ).model_dump(mode="json")
+    if name == "set_design_implementation_status":
+        items = SERVICE.set_implementation(
+            db,
+            data.project_id,
+            SpecificationImplementationUpdate(
+                specification_ids=data.design_ids,
+                implementation_status=data.implementation_status,
+            ),
+            actor,
+            commit=False,
+        )
+        return {"items": [item.model_dump(mode="json") for item in items]}
     if name == "set_design_memberships":
         row = WORKSPACE.save_memberships(
             db, data.project_id, data.design_id, data.data, actor, commit=False
