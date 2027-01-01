@@ -1,7 +1,7 @@
 """API・画面の項目型と設計レビュー契約。"""
 
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import (
@@ -9,7 +9,6 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
-    JsonValue,
     StringConstraints,
     model_validator,
 )
@@ -340,8 +339,8 @@ class DesignChangeDetail(BaseModel):
 
     path: str
     kind: DesignChangeKind = "changed"
-    before: JsonValue = None
-    after: JsonValue = None
+    before: Any = None
+    after: Any = None
 
 
 class DesignChange(BaseModel):
@@ -351,8 +350,8 @@ class DesignChange(BaseModel):
     item_id: str | None = None
     name: str = ""
     kind: DesignChangeKind
-    before: JsonValue = None
-    after: JsonValue = None
+    before: Any = None
+    after: Any = None
     details: list[DesignChangeDetail] = Field(default_factory=list)
 
 
