@@ -100,7 +100,17 @@ Migration `e5a9c2f7b103`（親 `d4f8b1e6a902`）は4表と索引・FKを追加�
 | GET | `/openapi`, `/ddl` | 仕様セット・DBモデルの出力、または設計IDと版を指定した出力 |
 | GET / PUT | `/impact/{specification_id}` | 過去版との比較と、確認結果の保存 |
 
-実装状態 `implementation_status` は、レビュー状態 `status` とは別に設計ごとに持つ。`not_implemented`（未実装）、`implemented`（実装済み）、`deprecated`（廃止）と、未設定の `null`。画面・MCPで新規作成した設計は未実装、OpenAPI取込で作った設計と列の追加前からある設計は未設定とする。`PUT /projects/{project_id}/specifications/implementation-status` に `specification_ids`（最大100件）と `implementation_status` を渡すと、全件をまとめて変える。権限は `document:update`。本文・版・レビュー状態・更新日時は変えず、変わった設計ごとに監査ログ `specification.implementation_changed` を残す。一覧・図・画面一覧の `implementation` で絞り込める。`active` は未設定を含む廃止以外、`unset` は未設定。
+実装状態 `implementation_status` は、レビュー状態 `status` とは別に設計ごとに持つ。`not_implemented`（未実装）、`implemented`（実装済み）、`deprecated`（廃止）と、未設定の `null`。画面・MCPで新規作成した設計は未実装、OpenAPI取込で作った設計と列の追加前からある設計は未設定とする。`PUT /projects/{project_id}/specifications/implementation-status` に `specification_ids`（最大100件）と `implementation_status` を渡すと、全件をまとめて変える。権限は `document:update`。本文・版・レビュー状態・更新日時は変えず、変わった設計ごとに監査ログ `specification.implementation_changed` を残す。一覧・図・画面一覧の `implementation` で絞り込める。`active` は未設定を含む廃止以外、`unset` は未設定、`planned` は改修予定、`needed` は実装が必要なもの（未実装と改修予定）。
+
+### 実装済みの版と改修予定
+
+実装済みの設計は、今動いている内容の版 `implemented_version` と、そこから変わった項目の数 `change_count` を持つ。`implementation_status` が `implemented` で `change_count` が1以上なら「改修予定」と表示する。人が選ぶ状態ではなく、保存のたびにBackendが数え直す。`change_count` が0のまま版だけが進んだとき（承認、グループの変更、同じ内容へ戻した保存）は、`implemented_version` も最新版へ進む。
+
+- **保存**：`PATCH /{id}` の `change_kind` で、`revision`（改修案。既定）と `wording`（実装を変えない記載の直し）を区別する。`wording` は保存した版を今の実装とし、`change_count` を0のまま保つ。改修予定がある間は `wording` を400で拒否する。実装済み以外では区別しない。
+- **実装済みにする**：`PUT /implementation-status` は現在の版を今の実装として記録する。`versions`（設計IDごとの確認した版）を渡すと、1件でも違えば409 `VERSION_CONFLICT` とし、全件を変えない。`implemented_version` は1件だけのとき、最新より前の版を記録する場合に使う。未実装・未設定に戻すと記録を消し、廃止では最後に動いていた版として残す。
+- **変更点**：`GET /{id}/changes` は `base`（省略時は `implemented_version`）から現在までの違いを、利用者が読む項目の単位で返す。`section` は `basic`・`layouts`・`operation`・本文の一覧名。項目の追加・削除は `before` / `after` に項目全体、変更は `details` に値の違う場所を持つ。`@order` は並び順の変更。同じ状態のHTML・ワイヤーフレーム・参考画像は `layouts` の1件にまとめ、原本は返さない。図の配置、所属、代表プレビュー、番号の印の位置は数えない。
+- **取りやめる**：`POST /{id}/withdraw-revision` に確認した `version` を渡すと、今の実装の名前・概要・本文を新しい版として保存する。途中の版は残る。改修案がなければ400。
+- **版履歴**：`change_kind` に `revision`・`wording`・`withdrawn`、それ以外は `null` を返す。
 
 既存設計は従来の下書きと版履歴を維持する。新しい画面遷移・カラム・制約・要素はUUIDを持つ。図の座標は本文とは別に保存し、設計書とグループに案件ID込みの外部キーを持つ。保存は明示操作、テキストは下書き復元時にも元の版を保持する。固定版作成時にグループ、配置、API仕様セット設定をスナップショットする。共有コメントは従来の固定公開基盤を使用する。
 

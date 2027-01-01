@@ -328,7 +328,7 @@ class DesignWorkspaceService:
             row.status = "draft"
         row.version += 1
         row.updated_by = user.id
-        self.specifications.repository.revision(db, row, user.id)
+        self.specifications.record_revision(db, row, user.id, content_changed=False)
         db.flush()
         self.specifications.audit(
             db, row, user.id, "memberships_updated", commit=commit
@@ -490,6 +490,16 @@ class DesignWorkspaceService:
             DesignCount(kind=cast(ArtifactKind, kind), status=status, count=count)
             for kind, status, count in records
         ]
+        state = case(
+            (implementation_condition("planned"), "planned"),
+            else_=func.coalesce(Specification.implementation_status, "unset"),
+        )
+        implementation = db.execute(
+            select(Specification.kind, state, func.count())
+            .where(*active)
+            .group_by(Specification.kind, state)
+        )
+        needed = self.specifications.list(db, project_id, None, "", 1, 8, "needed")
         recent = self.specifications.list(db, project_id, None, "", 1, 8).items
         pending = db.scalars(
             select(Specification)
@@ -608,6 +618,11 @@ class DesignWorkspaceService:
 
         return DesignOverview(
             counts=counts,
+            implementation_counts=[
+                DesignCount(kind=cast(ArtifactKind, kind), status=status, count=count)
+                for kind, status, count in implementation
+            ],
+            implementation_needed=needed.items,
             recent=recent,
             pending=[SpecificationListItem.model_validate(row) for row in pending],
             unresolved_reviews=[
@@ -1103,6 +1118,8 @@ def _diagram_projection(kind, project_id, group_id, screen_id, thumbnails):
         Specification.summary,
         Specification.status,
         Specification.implementation_status,
+        Specification.implemented_version,
+        Specification.change_count,
         Specification.version,
         Specification.updated_at,
         Specification.content["collection_id"].as_string().label("collection_id"),

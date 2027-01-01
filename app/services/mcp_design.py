@@ -21,7 +21,6 @@ from app.schemas.mcp_design import (
     DesignItemsInput,
 )
 from app.schemas.specification import (
-    SpecificationImplementationUpdate,
     SpecificationListItem,
     SpecificationRead,
     SpecificationUpdate,
@@ -240,6 +239,7 @@ def patch_artifacts(db: Session, actor: User, data: DesignArtifactPatchBatch) ->
                         else patch.summary,
                         "content": content,
                         "version": patch.version,
+                        "change_kind": patch.change_kind,
                     }
                 )
             except ValidationError as exc:
@@ -330,6 +330,12 @@ def read_design(db: Session, actor: User, name: str, data) -> dict:
         page = _page(SERVICE.links(db, data.project_id, data.design_id, actor), data)
         page["items"] = [item.model_dump(mode="json") for item in page["items"]]
         return page
+    if name == "get_design_changes":
+        result = SERVICE.changes(
+            db, data.project_id, data.design_id, data.base_version
+        ).model_dump(mode="json")
+        changes = result.pop("changes")
+        return {**result, **_page(changes, data)}
     if name == "get_design_impact":
         row = SERVICE.get(db, data.project_id, data.design_id)
         result = analyze_impact(
@@ -424,14 +430,16 @@ def write_design(db: Session, actor: User, name: str, data) -> dict:
         items = SERVICE.set_implementation(
             db,
             data.project_id,
-            SpecificationImplementationUpdate(
-                specification_ids=data.design_ids,
-                implementation_status=data.implementation_status,
-            ),
+            data.command(),
             actor,
             commit=False,
         )
         return {"items": [item.model_dump(mode="json") for item in items]}
+    if name == "withdraw_design_revision":
+        row = SERVICE.withdraw(
+            db, data.project_id, data.design_id, data.version, actor, commit=False
+        )
+        return SpecificationListItem.model_validate(row).model_dump(mode="json")
     if name == "set_design_memberships":
         row = WORKSPACE.save_memberships(
             db, data.project_id, data.design_id, data.data, actor, commit=False

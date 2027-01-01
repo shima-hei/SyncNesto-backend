@@ -20,7 +20,7 @@ Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-pl
 | ToDo・Q&A・タスク所属工程 | 7 + 15 + 1 | `MCP_WORK_TOOLS_ENABLED` |
 | 要件と設計の関連付け・解除 | 2 | `MCP_WORK_TOOLS_ENABLED` と `MCP_DESIGN_TOOLS_ENABLED` の両方 |
 
-新しい作業管理flagは既定OFF。旧読取りと開発系がすべて有効な場合、設計OFF・作業管理OFFで51、設計ONのみで79、作業管理ONのみで74、両方ONで最大104操作。本人の案件権限と同意により減る。
+新しい作業管理flagは既定OFF。旧読取りと開発系がすべて有効な場合、設計OFF・作業管理OFFで51、設計ONのみで81、作業管理ONのみで74、両方ONで最大106操作。本人の案件権限と同意により減る。
 
 ### 作業管理の呼び出し
 

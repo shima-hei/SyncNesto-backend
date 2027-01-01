@@ -101,4 +101,6 @@ annotationはホスト向けのヒントであり、実行時の権限・version
 最新scanのFindingsはNo findings。比較結果と画面証跡はGit外の審査準備用ディレクトリに保存した。
 この照合はホスト上の8ケースの実行結果や、認証・認可全体の安全性を保証するものではない。
 
-`set_design_implementation_status` は選んだ設計（最大100件）の実装状態を上書きする。readOnlyHint=false、destructiveHint=true、idempotentHint=true、openWorldHint=false。本文・版・レビュー状態は変えず、一件でも対象外なら全件を変更しない。権限と案件同意に応じた操作数は最大104になる。
+`set_design_implementation_status` は選んだ設計（最大100件）の実装状態を上書きする。readOnlyHint=false、destructiveHint=true、idempotentHint=true、openWorldHint=false。本文・版・レビュー状態は変えず、一件でも対象外なら全件を変更しない。実装済みにすると現在の版を今の実装として記録し、改修予定を消す。
+
+`withdraw_design_revision` は確認した版の改修案をすべて取りやめ、今の実装と同じ内容を新しい版として保存する。readOnlyHint=false、destructiveHint=true、idempotentHint=true、openWorldHint=false。途中の版は残る。`get_design_changes` は今の実装と現在の設計の違いを返す読取りで、readOnlyHint=true、destructiveHint=false、idempotentHint=true、openWorldHint=false。権限と案件同意に応じた操作数は最大106になる。

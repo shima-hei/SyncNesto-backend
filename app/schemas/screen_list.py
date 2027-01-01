@@ -69,6 +69,8 @@ class ScreenListRow(BaseModel):
     screen_kind: ScreenKind
     status: SpecificationStatus
     implementation_status: ImplementationStatus | None = None
+    implemented_version: int | None = None
+    change_count: int = 0
     version: int
     updated_at: datetime
     groups: list[ScreenListGroup]
