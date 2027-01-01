@@ -265,6 +265,12 @@ class DesignOverview(BaseModel):
     """最近の変更と対応対象を返す。"""
 
     counts: list[DesignCount]
+    implementation_counts: list[DesignCount] = Field(
+        default_factory=list,
+        description="実装状態ごとの件数。改修予定はplanned、未設定はunsetで、"
+        "implementedは改修予定を含まない",
+    )
+    implementation_needed: list[SpecificationListItem] = Field(default_factory=list)
     recent: list[SpecificationListItem]
     pending: list[SpecificationListItem]
     unresolved_reviews: list[SpecificationListItem] = Field(default_factory=list)

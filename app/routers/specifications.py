@@ -10,6 +10,7 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.design_content import ArtifactKind
 from app.schemas.specification import (
+    DesignChangesRead,
     ImplementationFilter,
     SpecificationApprovalRequestRead,
     SpecificationCommentCreate,
@@ -27,6 +28,7 @@ from app.schemas.specification import (
     SpecificationStatusUpdate,
     SpecificationTarget,
     SpecificationUpdate,
+    SpecificationWithdraw,
 )
 from app.services.specification import SpecificationService
 
@@ -134,6 +136,30 @@ def update_specification_status(
         pending_api_acknowledged=data.pending_api_acknowledged,
         proxy_reason=data.proxy_reason,
     )
+
+
+@router.get("/{specification_id}/changes", response_model=DesignChangesRead)
+def read_specification_changes(
+    project_id: int,
+    specification_id: int,
+    db: Db,
+    user: Reader,
+    base: int | None = Query(default=None, ge=1, description="省略時は実装済みの版"),
+):
+    """今の実装と現在の設計の違いを、項目の単位で取得する。"""
+    return service.changes(db, project_id, specification_id, base)
+
+
+@router.post("/{specification_id}/withdraw-revision", response_model=SpecificationRead)
+def withdraw_specification_revision(
+    project_id: int,
+    specification_id: int,
+    data: SpecificationWithdraw,
+    db: Db,
+    user: Editor,
+):
+    """改修案をすべて取りやめる。途中の版は版履歴に残す。"""
+    return service.withdraw(db, project_id, specification_id, data.version, user)
 
 
 @router.get(

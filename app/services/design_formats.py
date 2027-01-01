@@ -191,7 +191,7 @@ def import_specification(
             row.version += 1
             row.status = "draft"
             row.updated_by = user.id
-        service.repository.revision(db, row, user.id)
+        service.record_revision(db, row, user.id, change_kind="revision")
         updated.append(row)
     input_operation_paths = {path for _, path, _ in parsed}
     selected_paths = {candidates[key][1] for key in data.selections}

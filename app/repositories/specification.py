@@ -59,6 +59,8 @@ SUMMARY_COLUMNS = (
     Specification.summary,
     Specification.status,
     Specification.implementation_status,
+    Specification.implemented_version,
+    Specification.change_count,
     Specification.version,
     Specification.updated_at,
 )
@@ -67,8 +69,13 @@ SUMMARY_COLUMNS = (
 def implementation_condition(value: str) -> ColumnElement[bool]:
     """実装状態の絞り込み条件。activeは未設定を含む廃止以外とする。"""
     column = Specification.implementation_status
+    planned = (column == "implemented") & (Specification.change_count > 0)
     if value == "active":
         return column.is_distinct_from("deprecated")
+    if value == "planned":
+        return planned
+    if value == "needed":
+        return or_(column == "not_implemented", planned)
     return column.is_(None) if value == "unset" else column == value
 
 
@@ -189,11 +196,18 @@ class SpecificationRepository:
         *,
         reviewed: dict | None = None,
         pending_api_acknowledged: bool = False,
+        change_kind: str | None = None,
     ):
         """本文の版を追加し、承認ではレビュー版の参照を固定する。"""
         db.flush()
         snapshot = SpecificationRead.model_validate(row).model_dump(
-            mode="json", exclude={"implementation_status"}
+            mode="json",
+            exclude={
+                "implementation_status",
+                "implemented_version",
+                "implemented_at",
+                "change_count",
+            },
         )
         if (
             pending_api_acknowledged
@@ -289,6 +303,7 @@ class SpecificationRepository:
             SpecificationRevision(
                 specification_id=row.id,
                 number=row.version,
+                change_kind=change_kind,
                 snapshot=snapshot,
                 created_by=actor_id,
             )
@@ -404,6 +419,7 @@ class SpecificationRepository:
             .options(
                 load_only(
                     SpecificationRevision.number,
+                    SpecificationRevision.change_kind,
                     SpecificationRevision.created_by,
                     SpecificationRevision.created_at,
                 )
@@ -472,6 +488,20 @@ class SpecificationRepository:
                 SpecificationRevision.number == number,
             )
         )
+
+    def latest_revision_numbers(
+        self, db: Session, specification_ids: set[int]
+    ) -> dict[int, int]:
+        """ごみ箱からの復元では版だけが進むため、本文を持つ最新の版を調べる。"""
+        rows = db.execute(
+            select(
+                SpecificationRevision.specification_id,
+                func.max(SpecificationRevision.number),
+            )
+            .where(SpecificationRevision.specification_id.in_(specification_ids))
+            .group_by(SpecificationRevision.specification_id)
+        )
+        return {identifier: number for identifier, number in rows}
 
     def target_query(self, project_id: int, kind: str):
         model, _, title, parent, parent_key = TARGETS[kind]

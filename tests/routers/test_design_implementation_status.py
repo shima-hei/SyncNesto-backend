@@ -29,7 +29,12 @@ def test_change_keeps_version_approval_and_update_time(client, context, db):
     changed = put(client, base, [row["id"]], "implemented")
     assert changed.status_code == 200, changed.text
     after = client.get(f"{base}/{row['id']}").json()
-    assert after == {**row, "implementation_status": "implemented"}
+    assert after.pop("implemented_at") and row.pop("implemented_at") is None
+    assert after == {
+        **row,
+        "implementation_status": "implemented",
+        "implemented_version": row["version"],
+    }
     # 同じ値の再送では記録を増やさない。
     assert put(client, base, [row["id"]], "implemented").status_code == 200
     events = db.scalars(

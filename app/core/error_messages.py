@@ -262,6 +262,14 @@ DESIGN_APPROVAL_REQUEST_CHANGED = (
 )
 SPECIFICATION_NOT_FOUND = "設計書が見つかりません。"
 SPECIFICATION_REVISION_NOT_FOUND = "版が見つかりません。"
+SPECIFICATION_NOT_IMPLEMENTED = "実装済みの版がありません。比べる版を指定してください。"
+SPECIFICATION_NO_REVISION_PLAN = "取りやめる改修案がありません。"
+SPECIFICATION_WITHDRAW_INVALID = (
+    "今の実装の内容を、そのまま保存できません。編集画面で項目ごとに戻してください。"
+)
+SPECIFICATION_WORDING_WITH_PLAN = (
+    "改修予定がある設計は、記載の直しも改修案として保存してください。"
+)
 SPECIFICATION_KIND_IMMUTABLE = "設計書の種類は変更できません。"
 SPECIFICATION_UNRESOLVED_COMMENTS = (
     "未解決の指摘があります。修正内容を確認してから解決してください。"

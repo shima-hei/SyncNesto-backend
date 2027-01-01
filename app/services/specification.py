@@ -4,6 +4,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import cast
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -30,8 +31,10 @@ from app.presenters.user import (
 from app.repositories.specification import TARGETS, SpecificationRepository
 from app.schemas.specification import (
     ApiSpecification,
+    DesignChangesRead,
     ScreenSpecification,
     SpecificationApprovalRequestRead,
+    SpecificationChangeKind,
     SpecificationCommentCreate,
     SpecificationCommentRead,
     SpecificationContent,
@@ -52,6 +55,7 @@ from app.services.authorization import AuthorizationService
 from app.services.body_image import MAX_MOCKUP_IMAGES, retain_body_images
 from app.services.comment_image import bind_comment_images
 from app.services.conflict import raise_if_version_conflict
+from app.services.design_changes import design_changes, design_document
 from app.services.design_direct_approval import DesignDirectApprovalService
 from app.services.design_mockup import mockup_image_references
 from app.services.design_paths import review_snapshot
@@ -293,6 +297,68 @@ class SpecificationService:
         self.repository.revision(db, row, user.id)
         return row
 
+    def changes_from(self, db: Session, row: Specification, number: int):
+        """指定した版から、現在の内容までの変更点を返す。"""
+        base = self.repository.revision_number(db, row.id, number)
+        if base is None:
+            raise NotFoundError(error_messages.SPECIFICATION_REVISION_NOT_FOUND)
+        past = base.snapshot
+        return design_changes(
+            row.kind,
+            design_document(past["title"], past["summary"], past["content"]),
+            design_document(row.title, row.summary, row.content),
+        )
+
+    def changes(
+        self, db: Session, project_id: int, specification_id: int, base: int | None
+    ) -> DesignChangesRead:
+        """今の実装（または指定した版）と、現在の設計の違いを返す。"""
+        row = self.get(db, project_id, specification_id)
+        number = base or row.implemented_version
+        if number is None:
+            raise BadRequestError(error_messages.SPECIFICATION_NOT_IMPLEMENTED)
+        return DesignChangesRead(
+            base_version=number,
+            version=row.version,
+            changes=self.changes_from(db, row, number),
+        )
+
+    def record_revision(
+        self,
+        db: Session,
+        row: Specification,
+        user_id: int,
+        *,
+        change_kind: SpecificationChangeKind | None = None,
+        content_changed: bool = True,
+        reviewed: dict | None = None,
+        pending_api_acknowledged: bool = False,
+    ) -> None:
+        """版を追加し、実装済みの設計では今の実装との違いを数え直す。"""
+        tracked = (
+            row.implementation_status == "implemented"
+            and row.implemented_version is not None
+        )
+        if tracked:
+            if change_kind == "wording":
+                row.change_count = 0
+            elif content_changed:
+                row.change_count = len(
+                    self.changes_from(db, row, cast(int, row.implemented_version))
+                )
+            if row.change_count == 0:
+                row.implemented_version = row.version
+                if change_kind == "revision":
+                    change_kind = None
+        self.repository.revision(
+            db,
+            row,
+            user_id,
+            reviewed=reviewed,
+            pending_api_acknowledged=pending_api_acknowledged,
+            change_kind=change_kind if tracked and content_changed else None,
+        )
+
     def update(
         self,
         db: Session,
@@ -307,10 +373,50 @@ class SpecificationService:
         self.audit(db, row, user.id, "updated")
         return row
 
+    def withdraw(
+        self,
+        db: Session,
+        project_id: int,
+        specification_id: int,
+        version: int,
+        user: User,
+        *,
+        commit: bool = True,
+    ):
+        """改修案をすべて取りやめ、今の実装と同じ内容を新しい版として保存する。"""
+        row = self.lock_for_change(db, project_id, specification_id, user)
+        self.check_version(row, version)
+        if row.implementation_status != "implemented" or not row.change_count:
+            raise BadRequestError(error_messages.SPECIFICATION_NO_REVISION_PLAN)
+        snapshot = self.revision(
+            db, project_id, specification_id, cast(int, row.implemented_version)
+        ).snapshot
+        try:
+            data = SpecificationCreate.model_validate(
+                {key: snapshot[key] for key in ("title", "summary", "content")}
+            )
+        except ValidationError as exc:
+            raise BadRequestError(
+                error_messages.SPECIFICATION_WITHDRAW_INVALID
+            ) from exc
+        self._replace_content(db, row, data, data.content, user, "withdrawn")
+        self.audit(db, row, user.id, "revision_withdrawn", commit=commit)
+        return row
+
     def stage_update(
-        self, db: Session, row: Specification, data: SpecificationUpdate, user: User
+        self,
+        db: Session,
+        row: Specification,
+        data: SpecificationUpdate,
+        user: User,
     ) -> None:
         """版を照合済みの設計に、共通ルールで本文の変更を適用する。"""
+        if (
+            data.change_kind == "wording"
+            and row.implementation_status == "implemented"
+            and row.change_count
+        ):
+            raise BadRequestError(error_messages.SPECIFICATION_WORDING_WITH_PLAN)
         if row.kind != data.content.type:
             raise BadRequestError(error_messages.SPECIFICATION_KIND_IMMUTABLE)
         # 旧クライアントが送信を省いた追加項目を保存済み本文から補う。
@@ -335,6 +441,18 @@ class SpecificationService:
             ):
                 merged["representative_preview"] = None
         content = type(data.content).model_validate(merged)
+        self._replace_content(db, row, data, content, user, data.change_kind)
+
+    def _replace_content(
+        self,
+        db: Session,
+        row: Specification,
+        data: SpecificationCreate,
+        content: SpecificationContent,
+        user: User,
+        change_kind: SpecificationChangeKind,
+    ) -> None:
+        """参照先と画像を照合し、本文を次の版として保存する。"""
         check_design_references(db, row.project_id, content, row.id)
         retain_specification_images(db, row.project_id, user.id, data.summary, content)
         row.title, row.summary, row.content = (
@@ -346,7 +464,7 @@ class SpecificationService:
             row.status = "draft"
         row.version += 1
         row.updated_by = user.id
-        self.repository.revision(db, row, user.id)
+        self.record_revision(db, row, user.id, change_kind=change_kind)
 
     def status(
         self,
@@ -394,16 +512,51 @@ class SpecificationService:
         *,
         commit: bool = True,
     ) -> SpecificationItems:
-        """実装状態だけを変える。本文ではないため、版とレビュー状態は変えない。"""
+        """実装状態だけを変える。本文ではないため、版とレビュー状態は変えない。
+
+        実装済みにすると、現在の版（または指定した版）を今の実装として記録する。
+        """
         ids = set(data.specification_ids)
         rows = self.repository.lock_many(db, project_id, ids)
         if rows.keys() != ids:
             raise NotFoundError(error_messages.SPECIFICATION_NOT_FOUND)
         self.check_locked_permissions(db, project_id, user, "document:update")
+        # 1件でも確認後に更新されていれば、読んでいない内容を実装済みにしない。
+        for identifier, version in (data.versions or {}).items():
+            if rows[identifier].version != version:
+                self.check_version(rows[identifier], version)
+        latest = (
+            self.repository.latest_revision_numbers(db, ids)
+            if data.implementation_status == "implemented"
+            else {}
+        )
         for row in rows.values():
-            previous = row.implementation_status
-            if previous == data.implementation_status:
+            previous, previous_version = (
+                row.implementation_status,
+                row.implemented_version,
+            )
+            if data.implementation_status == "implemented":
+                number = data.implemented_version or latest[row.id]
+                count = (
+                    len(self.changes_from(db, row, number))
+                    if number != latest[row.id]
+                    else 0
+                )
+                if (previous, previous_version, row.change_count) == (
+                    "implemented",
+                    number,
+                    count,
+                ):
+                    continue
+                row.implemented_version, row.change_count = number, count
+                row.implemented_at = datetime.now(UTC)
+            elif previous == data.implementation_status:
                 continue
+            else:
+                row.change_count = 0
+                # 廃止では、最後に動いていた版として残す。
+                if data.implementation_status != "deprecated":
+                    row.implemented_version = row.implemented_at = None
             row.implementation_status = data.implementation_status
             # 本文の更新ではないため、更新日時と「最近の変更」の順序を保つ。
             flag_modified(row, "updated_at")
@@ -416,6 +569,8 @@ class SpecificationService:
                 metadata={
                     "old_status": previous or "unset",
                     "new_status": data.implementation_status or "unset",
+                    "old_implemented_version": previous_version,
+                    "new_implemented_version": row.implemented_version,
                 },
             )
         db.flush()
@@ -481,10 +636,11 @@ class SpecificationService:
             else None
         )
         row.status, row.version, row.updated_by = status, row.version + 1, user.id
-        self.repository.revision(
+        self.record_revision(
             db,
             row,
             user.id,
+            content_changed=False,
             reviewed=reviewed.snapshot if reviewed is not None else None,
             pending_api_acknowledged=pending_api_acknowledged
             and row.kind == "screen"

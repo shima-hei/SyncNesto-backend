@@ -218,6 +218,8 @@ def apply_merge(
                     "summary": row.summary,
                     "version": row.version,
                     "content": content,
+                    # 参照先の付け替えだけで、実装する内容は変わらない。
+                    "change_kind": "revision" if row.change_count else "wording",
                 }
             ),
             actor,
@@ -225,7 +227,7 @@ def apply_merge(
     source.content = {**source.content, "superseded_by_id": target.id}
     source.version += 1
     source.updated_by = actor.id
-    SERVICE.repository.revision(db, source, actor.id)
+    SERVICE.record_revision(db, source, actor.id, content_changed=False)
     db.add(
         ScreenListEditReceipt(
             project_id=project_id,

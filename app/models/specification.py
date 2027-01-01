@@ -40,6 +40,11 @@ class Specification(Base):
     status: Mapped[str] = mapped_column(String(30), default="draft")
     # 本文の版には含めない。NULLは未設定（実装の有無を確かめていない）。
     implementation_status: Mapped[str | None] = mapped_column(String(20))
+    # 今動いている内容の版。同じ内容のまま版だけが進んだときは追従する。
+    implemented_version: Mapped[int | None]
+    implemented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 実装済みの版から変わった項目の数。1以上が「改修予定」。
+    change_count: Mapped[int] = mapped_column(default=0, server_default="0")
     content: Mapped[dict] = mapped_column(JSONB)
     version: Mapped[int] = mapped_column(default=1)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
@@ -62,6 +67,10 @@ class SpecificationRevision(Base):
     __tablename__ = "specification_revisions"
     __table_args__ = (
         UniqueConstraint("specification_id", "number"),
+        CheckConstraint(
+            "change_kind IN ('revision', 'wording', 'withdrawn')",
+            name="ck_specification_revisions_change_kind",
+        ),
         {"comment": db_comment("設計書版", "本文・状態のスナップショット")},
     )
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -69,6 +78,8 @@ class SpecificationRevision(Base):
         ForeignKey("specifications.id"), index=True
     )
     number: Mapped[int]
+    # 実装済みの設計で、改修案・記載の編集・改修の取りやめのどれで作った版か。
+    change_kind: Mapped[str | None] = mapped_column(String(20))
     snapshot: Mapped[dict] = mapped_column(JSONB)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(
