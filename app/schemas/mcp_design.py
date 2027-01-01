@@ -24,6 +24,8 @@ from app.schemas.screen_design_v3 import ApiMergeApply, RelatedDraftCreate
 from app.schemas.screen_diagram_review import ScreenDiagramCommentCreate
 from app.schemas.screen_list import ScreenListBatch, ScreenListQuery
 from app.schemas.specification import (
+    ImplementationFilter,
+    ImplementationStatus,
     SpecificationCommentCreate,
     SpecificationCommentUpdate,
     SpecificationCreate,
@@ -37,6 +39,10 @@ class DesignListInput(PageInput):
 
     kind: ArtifactKind | None = None
     q: str = Field(default="", max_length=200)
+    implementation: ImplementationFilter | None = Field(
+        default=None,
+        description="実装状態。activeは廃止以外（未設定を含む）、unsetは未設定",
+    )
 
 
 class DesignDiagramInput(PageInput):
@@ -97,6 +103,15 @@ class DesignEdgePlacementInput(WriteInput):
 class DesignMembershipsInput(WriteInput):
     design_id: int = Field(ge=1)
     data: MembershipUpdate
+
+
+class DesignImplementationStatusInput(WriteInput):
+    """選んだ設計の実装状態。nullは未設定に戻す。"""
+
+    design_ids: list[Annotated[int, Field(ge=1, le=2_147_483_647)]] = Field(
+        min_length=1, max_length=100
+    )
+    implementation_status: ImplementationStatus | None
 
 
 class DesignReviewCreateInput(WriteInput):

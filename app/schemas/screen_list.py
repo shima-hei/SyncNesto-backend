@@ -7,10 +7,22 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.schemas.design_content import ScreenKind
-from app.schemas.specification import ScreenSpecification, SpecificationStatus
+from app.schemas.specification import (
+    ImplementationFilter,
+    ImplementationStatus,
+    ScreenSpecification,
+    SpecificationStatus,
+)
 
 ScreenListSort = Literal[
-    "id", "title", "route", "screen_kind", "status", "updated_at", "assignee"
+    "id",
+    "title",
+    "route",
+    "screen_kind",
+    "status",
+    "implementation_status",
+    "updated_at",
+    "assignee",
 ]
 
 
@@ -21,6 +33,7 @@ class ScreenListQuery(BaseModel):
     unclassified: bool = False
     screen_kind: ScreenKind | None = None
     status: SpecificationStatus | None = None
+    implementation: ImplementationFilter | None = None
     assignee_id: int | None = Field(default=None, ge=0)
     sort: ScreenListSort = "id"
     direction: Literal["asc", "desc"] = "asc"
@@ -55,6 +68,7 @@ class ScreenListRow(BaseModel):
     route: str
     screen_kind: ScreenKind
     status: SpecificationStatus
+    implementation_status: ImplementationStatus | None = None
     version: int
     updated_at: datetime
     groups: list[ScreenListGroup]

@@ -771,3 +771,23 @@ def test_parent_id_rule_is_in_input_schema():
     for schema in (DesignItemsInput, DesignItemEdit):
         parent = model_json_schema(schema)["properties"]["parent_id"]
         assert "artboards" in parent["description"]
+
+
+def test_mcp_sets_and_filters_status(design_mcp):
+    """MCPからもまとめて変え、廃止を除いて一覧できる。"""
+    ids = [
+        design_mcp(
+            "create_design_artifact",
+            data={"title": title, "content": {"type": "api", "path": "/x"}},
+        ).json()["id"]
+        for title in ("現行", "旧版")
+    ]
+    saved = design_mcp(
+        "set_design_implementation_status",
+        design_ids=[ids[1]],
+        implementation_status="deprecated",
+    )
+    assert saved.is_success, saved.text
+    assert saved.json()["items"][0]["implementation_status"] == "deprecated"
+    listed = design_mcp("list_design_artifacts", key=False, implementation="active")
+    assert [item["id"] for item in listed.json()["items"]] == [ids[0]]

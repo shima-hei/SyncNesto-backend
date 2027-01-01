@@ -33,14 +33,14 @@ def test_public_design_annotations_and_roll_back(monkeypatch):
 
         baseline = catalog(False)
         expanded = catalog(True)
-        assert len(baseline) == 51 and len(expanded) == 78
+        assert len(baseline) == 51 and len(expanded) == 79
         assert catalog(False) == baseline
     assert all(expanded[name] == tool for name, tool in baseline.items())
     additions = expanded.keys() - baseline.keys()
     writes = {
         name for name in additions if not expanded[name]["annotations"]["readOnlyHint"]
     }
-    assert len(writes) == 18
+    assert len(writes) == 19
     assert {
         "decide_design_review_request",
         "remove_design_group",
