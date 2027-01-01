@@ -28,7 +28,7 @@ from app.models.specification import (
 )
 from app.models.user import User
 from app.repositories import design_workspace_queries
-from app.repositories.specification import SUMMARY_COLUMNS
+from app.repositories.specification import SUMMARY_COLUMNS, implementation_condition
 from app.schemas.design_content import ArtifactKind, ScreenKind
 from app.schemas.design_workspace import (
     CollectionInput,
@@ -496,6 +496,8 @@ class DesignWorkspaceService:
             .options(load_only(*SUMMARY_COLUMNS))
             .where(
                 *active,
+                # 廃止した設計は、対応が必要な作業に含めない。
+                implementation_condition("active"),
                 Specification.status.in_(["in_review", "changes_requested"]),
             )
             .order_by(Specification.updated_at.desc())
@@ -504,7 +506,7 @@ class DesignWorkspaceService:
         attention = (
             select(Specification)
             .options(load_only(*SUMMARY_COLUMNS))
-            .where(*active)
+            .where(*active, implementation_condition("active"))
             .order_by(Specification.updated_at.desc(), Specification.id.desc())
             .limit(8)
         )
@@ -725,6 +727,7 @@ class DesignWorkspaceService:
         include_references: bool = False,
         namespace: str = "",
         state: str | None = None,
+        implementation: str | None = None,
         screen_id: int | None = None,
         screen_kind: ScreenKind | None = None,
         thumbnails: bool = False,
@@ -771,6 +774,7 @@ class DesignWorkspaceService:
             collection_id,
             namespace,
             state,
+            implementation,
             q,
             db,
             page,
@@ -1098,6 +1102,7 @@ def _diagram_projection(kind, project_id, group_id, screen_id, thumbnails):
         Specification.title,
         Specification.summary,
         Specification.status,
+        Specification.implementation_status,
         Specification.version,
         Specification.updated_at,
         Specification.content["collection_id"].as_string().label("collection_id"),
@@ -1176,6 +1181,7 @@ def _diagram_page(
     collection_id,
     namespace,
     state,
+    implementation,
     q,
     db,
     page,
@@ -1222,6 +1228,8 @@ def _diagram_page(
         )
     if state is not None:
         requested = requested.where(Specification.status == state)
+    if implementation is not None:
+        requested = requested.where(implementation_condition(implementation))
     if q:
         escaped = escape_like(q)
         pattern = f"%{escaped}%"

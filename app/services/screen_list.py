@@ -25,7 +25,7 @@ from app.models.requirement import Requirement, RequirementDocument
 from app.models.specification import Specification, SpecificationLink
 from app.models.tenant import TenantMember
 from app.models.user import User
-from app.repositories.specification import TARGETS
+from app.repositories.specification import TARGETS, implementation_condition
 from app.schemas.design_workspace import CollectionInput, CollectionRead
 from app.schemas.screen_list import (
     ScreenListBatch,
@@ -249,6 +249,7 @@ class ScreenListService:
                 spec.id,
                 spec.title,
                 spec.status,
+                spec.implementation_status,
                 spec.version,
                 spec.updated_at,
                 route.label("route"),
@@ -317,6 +318,8 @@ class ScreenListService:
             query = query.where(or_(*matches))
         if filters.status is not None:
             query = query.where(spec.status == filters.status)
+        if filters.implementation is not None:
+            query = query.where(implementation_condition(filters.implementation))
         if filters.screen_kind is not None:
             query = query.where(subtype == filters.screen_kind)
         if filters.assignee_id is not None:
@@ -326,6 +329,7 @@ class ScreenListService:
             "id": spec.id,
             "title": func.lower(spec.title),
             "status": spec.status,
+            "implementation_status": spec.implementation_status,
             "route": route,
             "screen_kind": subtype,
             "assignee": name,
@@ -368,6 +372,7 @@ class ScreenListService:
                         id=row.id,
                         title=row.title,
                         status=row.status,
+                        implementation_status=row.implementation_status,
                         version=row.version,
                         updated_at=row.updated_at,
                         route=row.route,

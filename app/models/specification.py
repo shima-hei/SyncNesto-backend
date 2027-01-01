@@ -26,6 +26,10 @@ class Specification(Base):
     __tablename__ = "specifications"
     __table_args__ = (
         UniqueConstraint("project_id", "id", name="uq_specifications_project_id_id"),
+        CheckConstraint(
+            "implementation_status IN ('not_implemented', 'implemented', 'deprecated')",
+            name="ck_specifications_implementation_status",
+        ),
         {"comment": db_comment("設計書", "Projectで共有するAPI・画面の仕様")},
     )
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -34,6 +38,8 @@ class Specification(Base):
     title: Mapped[str] = mapped_column(String(200))
     summary: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(30), default="draft")
+    # 本文の版には含めない。NULLは未設定（実装の有無を確かめていない）。
+    implementation_status: Mapped[str | None] = mapped_column(String(20))
     content: Mapped[dict] = mapped_column(JSONB)
     version: Mapped[int] = mapped_column(default=1)
     created_by: Mapped[int] = mapped_column(ForeignKey("users.id"))

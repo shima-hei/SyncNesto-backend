@@ -10,11 +10,13 @@ from app.db.session import get_db
 from app.models.user import User
 from app.schemas.design_content import ArtifactKind
 from app.schemas.specification import (
+    ImplementationFilter,
     SpecificationApprovalRequestRead,
     SpecificationCommentCreate,
     SpecificationCommentRead,
     SpecificationCommentUpdate,
     SpecificationCreate,
+    SpecificationImplementationUpdate,
     SpecificationLinkCreate,
     SpecificationLinkRead,
     SpecificationList,
@@ -48,9 +50,10 @@ def list_specifications(
     q: str = Query(default="", max_length=200),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    implementation: ImplementationFilter | None = None,
 ):
-    """一覧を種類・名前・目的で絞り込む。"""
-    return service.list(db, project_id, kind, q, page, page_size)
+    """一覧を種類・名前・目的・実装状態で絞り込む。"""
+    return service.list(db, project_id, kind, q, page, page_size, implementation)
 
 
 @router.post("", response_model=SpecificationRead, status_code=201)
@@ -59,6 +62,14 @@ def create_specification(
 ):
     """最小の入力から下書きを作成する。"""
     return service.create(db, project_id, data, user)
+
+
+@router.put("/implementation-status", response_model=list[SpecificationListItem])
+def update_implementation_status(
+    project_id: int, data: SpecificationImplementationUpdate, db: Db, user: Editor
+):
+    """選んだ設計の実装状態をまとめて変える。一件でも対象外なら何も変えない。"""
+    return service.set_implementation(db, project_id, data, user)
 
 
 @router.get("/link-candidates", response_model=list[SpecificationLinkRead])

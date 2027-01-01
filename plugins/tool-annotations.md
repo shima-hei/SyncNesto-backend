@@ -100,3 +100,5 @@ annotationはホスト向けのヒントであり、実行時の権限・version
 `idempotentHint=true`、`openWorldHint=false` として検出された。
 最新scanのFindingsはNo findings。比較結果と画面証跡はGit外の審査準備用ディレクトリに保存した。
 この照合はホスト上の8ケースの実行結果や、認証・認可全体の安全性を保証するものではない。
+
+`set_design_implementation_status` は選んだ設計（最大100件）の実装状態を上書きする。readOnlyHint=false、destructiveHint=true、idempotentHint=true、openWorldHint=false。本文・版・レビュー状態は変えず、一件でも対象外なら全件を変更しない。権限と案件同意に応じた操作数は最大104になる。

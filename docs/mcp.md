@@ -11,7 +11,7 @@ Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-pl
 | --- | --- | --- |
 | 基本（要件・テスト設計・タスク・日程） | 28 | `MCP_ENABLED` |
 | 文書・情報取得・作業コメント・要件の更新 | 最大15 | `MCP_DEVELOPMENT_TOOLS_ENABLED` |
-| 設計（読取り・書込み） | 35 | `MCP_DESIGN_TOOLS_ENABLED` |
+| 設計（読取り・書込み） | 36 | `MCP_DESIGN_TOOLS_ENABLED` |
 | 設計（読取りのみ、下表の8操作） | 8 | `MCP_DESIGN_TOOLS_ENABLED` がOFFで `MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` がON |
 
 文書・情報取得・作業コメントは、さらに `MCP_READ_CONTEXT_ENABLED`・`MCP_TASK_COMMENTS_ENABLED` で絞る。
@@ -20,7 +20,7 @@ Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-pl
 | ToDo・Q&A・タスク所属工程 | 7 + 15 + 1 | `MCP_WORK_TOOLS_ENABLED` |
 | 要件と設計の関連付け・解除 | 2 | `MCP_WORK_TOOLS_ENABLED` と `MCP_DESIGN_TOOLS_ENABLED` の両方 |
 
-新しい作業管理flagは既定OFF。旧読取りと開発系がすべて有効な場合、設計OFF・作業管理OFFで51、設計ONのみで78、作業管理ONのみで74、両方ONで最大103操作。本人の案件権限と同意により減る。
+新しい作業管理flagは既定OFF。旧読取りと開発系がすべて有効な場合、設計OFF・作業管理OFFで51、設計ONのみで79、作業管理ONのみで74、両方ONで最大104操作。本人の案件権限と同意により減る。
 
 ### 作業管理の呼び出し
 
@@ -45,7 +45,7 @@ Project #5 文書14と [再審査・復旧手順](../plugins/review-plan.ja.md) 
 0.1.4では既存49操作のうち `get_design_items`、`search_project_items`、
 `update_project_document`、`update_task` の定義が変わる。タスクコード指定で更新する場合は、
 完全一致を確認した変更前のコードを任意の `expected_task_code` に渡す。不一致は409で更新しない。
-設計ONで増える27操作は参照9・書込み18。設計全35操作の内訳は参照17・書込み18。
+設計ONで増える28操作は参照9・書込み19。設計全36操作の内訳は参照17・書込み19。
 
 ## 設計の読取り8操作
 

@@ -6,6 +6,7 @@ from typing import cast
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core import error_messages
 from app.core.exceptions import (
@@ -35,6 +36,7 @@ from app.schemas.specification import (
     SpecificationCommentRead,
     SpecificationContent,
     SpecificationCreate,
+    SpecificationImplementationUpdate,
     SpecificationLinkCreate,
     SpecificationLinkRead,
     SpecificationList,
@@ -105,6 +107,10 @@ def retain_specification_images(
     )
 
 
+# クラス内のlistメソッドと名前が重ならないよう、型はここで定義する。
+SpecificationItems = list[SpecificationListItem]
+
+
 class SpecificationService:
     """Project認可はRouter、関連先ごとの認可は本Serviceで判定する。"""
 
@@ -168,6 +174,7 @@ class SpecificationService:
         action: str,
         *,
         commit: bool = True,
+        metadata: dict | None = None,
     ):
         """MCPからの操作も画面と同じ種別で残す。commitしない場合は失敗も伝える。"""
         AuditLogService().record(
@@ -177,7 +184,7 @@ class SpecificationService:
             project_id=row.project_id,
             resource_type="specification",
             resource_id=row.id,
-            metadata={"version": row.version, "kind": row.kind},
+            metadata={"version": row.version, "kind": row.kind, **(metadata or {})},
             commit=False,
         )
         if commit:
@@ -238,8 +245,11 @@ class SpecificationService:
         q: str,
         page: int,
         page_size: int,
+        implementation: str | None = None,
     ):
-        rows, total = self.repository.list(db, project_id, kind, q, page, page_size)
+        rows, total = self.repository.list(
+            db, project_id, kind, q, page, page_size, implementation
+        )
         return SpecificationList(
             items=[SpecificationListItem.model_validate(row) for row in rows],
             total=total,
@@ -276,6 +286,7 @@ class SpecificationService:
             updated_by=user.id,
             assignee_id=assignee_id,
             status="draft",
+            implementation_status="not_implemented",
             version=1,
         )
         db.add(row)
@@ -373,6 +384,47 @@ class SpecificationService:
             self.approvals.settle(db, batch, row, user, reason)
         self.audit(db, row, user.id, "status_changed")
         return row
+
+    def set_implementation(
+        self,
+        db: Session,
+        project_id: int,
+        data: SpecificationImplementationUpdate,
+        user: User,
+        *,
+        commit: bool = True,
+    ) -> SpecificationItems:
+        """実装状態だけを変える。本文ではないため、版とレビュー状態は変えない。"""
+        ids = set(data.specification_ids)
+        rows = self.repository.lock_many(db, project_id, ids)
+        if rows.keys() != ids:
+            raise NotFoundError(error_messages.SPECIFICATION_NOT_FOUND)
+        self.check_locked_permissions(db, project_id, user, "document:update")
+        for row in rows.values():
+            previous = row.implementation_status
+            if previous == data.implementation_status:
+                continue
+            row.implementation_status = data.implementation_status
+            # 本文の更新ではないため、更新日時と「最近の変更」の順序を保つ。
+            flag_modified(row, "updated_at")
+            self.audit(
+                db,
+                row,
+                user.id,
+                "implementation_changed",
+                commit=False,
+                metadata={
+                    "old_status": previous or "unset",
+                    "new_status": data.implementation_status or "unset",
+                },
+            )
+        db.flush()
+        if commit:
+            db.commit()
+        return [
+            SpecificationListItem.model_validate(rows[identifier])
+            for identifier in dict.fromkeys(data.specification_ids)
+        ]
 
     def stage_status(
         self,

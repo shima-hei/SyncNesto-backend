@@ -424,7 +424,7 @@ def test_review_work_public_sample_only(client, db, review, monkeypatch):
         return resp.json()
 
     names = catalog()
-    assert len(names) == 103 and set(WORK_TOOLS) <= names
+    assert len(names) == 104 and set(WORK_TOOLS) <= names
     item = call("create_todo", data={"title": "Sample"})
     call("update_todo", todo_id=item["id"], data={"version": 1, "title": "Pickup"})
     assert call("get_todo", todo_id=item["id"], key=False)["title"] == "Pickup"
