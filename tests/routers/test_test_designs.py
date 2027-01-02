@@ -61,6 +61,23 @@ def design_context(client, create_test_user, create_test_project, assign_project
     return root, f"{root}/{design['id']}", design, user, project
 
 
+def test_saved_response_matches_stored_order_and_content(client, design_context):
+    """保存の応答は、送信順や同じ表示順に左右されず取得し直した内容と一致する。"""
+    _, url, design, _, _ = design_context
+    data = graph(design)
+    data["items"][0]["position"] = 5
+    data["columns"] = [{"id": str(uuid4()), "key": "custom_a", "label": "列"}]
+    data["items"][1]["custom_values"] = {"custom_a": "値"}
+    data["layout"]["cells"] = {"a:b": {"bold": True}}
+    saved = client.put(url, json=data)
+    assert saved.status_code == 200, saved.text
+    assert saved.json() == client.get(url).json()
+    data.update(version=saved.json()["version"], name="名称だけ変更")
+    renamed = client.put(url, json=data)
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json() == client.get(url).json()
+
+
 def test_rename_preserves_graph_and_syncs_missing_cases(
     client, design_context, db, monkeypatch
 ):
