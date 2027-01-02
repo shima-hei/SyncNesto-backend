@@ -35,13 +35,17 @@ class McpDevelopmentService:
             return McpTaskCommentService().read(db, user, data)
         service = DocumentService()
         if name == "list_project_documents":
-            return service.list(
+            found = service.list(
                 db, data.project_id, data.page, data.page_size, data.q
             ).model_dump(mode="json")
+            for item in found["items"]:
+                item["classification"] = "unclassified"
+            return found
         if name == "get_project_document":
             row = service.get(db, data.project_id, data.document_id)
             return {
                 **summary(row),
+                "classification": "unclassified",
                 "body": row.body,
                 "links": self.links(service, db, data.project_id, row.id, user),
             }

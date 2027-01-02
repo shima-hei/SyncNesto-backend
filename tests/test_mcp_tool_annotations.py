@@ -13,7 +13,7 @@ pytestmark = pytest.mark.no_db
 
 
 def test_public_design_annotations_and_roll_back(monkeypatch):
-    """公開51操作を保ち、追加専用の作成と上書き・判断・削除を区別する。"""
+    """公開54操作を保ち、追加専用の作成と上書き・判断・削除を区別する。"""
     service = McpOperationsService()
     monkeypatch.setattr(service, "allowed", lambda *args: True)
     for flag in (
@@ -33,7 +33,7 @@ def test_public_design_annotations_and_roll_back(monkeypatch):
 
         baseline = catalog(False)
         expanded = catalog(True)
-        assert len(baseline) == 51 and len(expanded) == 81
+        assert len(baseline) == 54 and len(expanded) == 84
         assert catalog(False) == baseline
     assert all(expanded[name] == tool for name, tool in baseline.items())
     additions = expanded.keys() - baseline.keys()

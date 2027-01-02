@@ -19,8 +19,10 @@ from app.core.exception_handlers import get_status_code
 from app.core.exceptions import (
     AppError,
     BadRequestError,
+    ConflictError,
     McpInvalidInputError,
     NotFoundError,
+    VersionConflictError,
 )
 from app.core.mcp import (
     MCP_PATH,
@@ -33,7 +35,7 @@ from app.db.tenant_scope import reuse_tenant_scope_options
 from app.schemas.mcp_tools import McpOperation
 from app.services.mcp_auth import McpAuthService
 from app.services.mcp_operations import McpOperationsService
-from syncnesto_mcp.server import SyncnestoMCP, operation_error
+from syncnesto_mcp.server import SyncnestoMCP, error_code, operation_error
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +101,17 @@ class EmbeddedMCP(SyncnestoMCP):
             if status == 400 and isinstance(exc, BadRequestError):
                 # 画面にも表示する業務メッセージと、入力値を含まない項目の理由だけ返す。
                 details = exc.details if isinstance(exc, McpInvalidInputError) else ()
-                raise operation_error(status, exc.message, details) from None
+                raise operation_error(
+                    status, exc.message, details, code=error_code(status, exc.code)
+                ) from None
+            if isinstance(exc, ConflictError) and not isinstance(
+                exc, VersionConflictError
+            ):
+                # キーの使い回しや重複登録を、版の競合と取り違えさせない。
+                reason = None if exc.message == ConflictError.message else exc.message
+                raise operation_error(
+                    status, reason, code=error_code(status, exc.code)
+                ) from None
             raise operation_error(status) from None
         except ValidationError:
             raise operation_error(422) from None

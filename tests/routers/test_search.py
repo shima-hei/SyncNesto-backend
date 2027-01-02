@@ -258,6 +258,56 @@ def test_smart_links_resolve_only_readable_exact_references(client, db, context)
     assert client.get("/search/smart-links", params={"q": "タスク"}).json() == []
 
 
+def test_smart_links_name_questions_and_todos_for_internal_members_only(
+    client, db, context
+):
+    """Q&AとToDoを件名と状態で示し、所属外とゲストには存在も伝えない。"""
+    own, _, hidden = context["projects"]
+    actor = context["user"]
+    rows, secret = context["seed"](own), context["seed"](hidden)
+    rows["qa_item"].answerer_id = actor.id
+    rows["todo"].is_done = True
+    rows["todo"].completed_at = datetime.now(UTC)
+    db.commit()
+
+    def resolve(preview=False):
+        references = [
+            {"kind": kind, "id": str(seed[kind].id), "project_id": project.id}
+            for project, seed in ((own, rows), (hidden, secret))
+            for kind in ("qa_item", "todo")
+        ]
+        response = client.post(
+            "/search/smart-links/resolve",
+            json={"references": references, "preview": preview},
+        )
+        assert response.status_code == 200, response.text
+        return {(row["kind"], row["project_id"]): row for row in response.json()}
+
+    found = resolve(preview=True)
+    assert set(found) == {("qa_item", own.id), ("todo", own.id)}
+    question, todo = found["qa_item", own.id], found["todo", own.id]
+    assert (question["code"], question["title"]) == ("QA-1", "質問")
+    assert question["preview"]["status"] == "awaiting_answer"
+    assert question["preview"]["assignee"]["name"] == actor.name
+    assert (todo["code"], todo["title"]) == ("", "作業")
+    assert todo["preview"]["status"] == "done"
+
+    def find(q, group):
+        result = client.get("/search/smart-links", params={"q": q, "group": group})
+        return [(row["kind"], row["id"]) for row in result.json()]
+
+    assert find("QA-1", "qa") == [("qa_item", str(rows["qa_item"].id))]
+    assert find("作業", "todo") == [("todo", str(rows["todo"].id))]
+
+    rows["todo"].deleted_at = datetime.now(UTC)
+    db.commit()
+    assert set(resolve()) == {("qa_item", own.id)}
+    actor.user_type = UserType.GUEST
+    rows["qa_item"].visibility = "customer"
+    db.commit()
+    assert resolve() == {}
+
+
 def test_smart_link_picker_prioritizes_current_project_without_body_matches(
     client, context
 ):

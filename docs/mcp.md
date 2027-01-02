@@ -10,7 +10,7 @@ Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-pl
 | 範囲 | 操作数 | 開くflag |
 | --- | --- | --- |
 | 基本（要件・テスト設計・タスク・日程） | 28 | `MCP_ENABLED` |
-| 文書・情報取得・作業コメント・要件の更新 | 最大15 | `MCP_DEVELOPMENT_TOOLS_ENABLED` |
+| 文書・情報取得・作業コメント・要件の更新 | 最大18 | `MCP_DEVELOPMENT_TOOLS_ENABLED` |
 | 設計（読取り・書込み） | 36 | `MCP_DESIGN_TOOLS_ENABLED` |
 | 設計（読取りのみ、下表の8操作） | 8 | `MCP_DESIGN_TOOLS_ENABLED` がOFFで `MCP_PLUGIN_DESIGN_READ_TOOLS_ENABLED` がON |
 
@@ -20,7 +20,20 @@ Claude Code `syncnesto-claude-code`、公開プラグイン `syncnesto-openai-pl
 | ToDo・Q&A・タスク所属工程 | 7 + 15 + 1 | `MCP_WORK_TOOLS_ENABLED` |
 | 要件と設計の関連付け・解除 | 2 | `MCP_WORK_TOOLS_ENABLED` と `MCP_DESIGN_TOOLS_ENABLED` の両方 |
 
-新しい作業管理flagは既定OFF。旧読取りと開発系がすべて有効な場合、設計OFF・作業管理OFFで51、設計ONのみで81、作業管理ONのみで74、両方ONで最大106操作。本人の案件権限と同意により減る。
+新しい作業管理flagは既定OFF。旧読取りと開発系がすべて有効な場合、設計OFF・作業管理OFFで54、設計ONのみで84、作業管理ONのみで77、両方ONで最大109操作。本人の案件権限と同意により減る。
+
+### 失敗の返し方
+
+失敗は全操作で、従来の表示文に加えて `structuredContent.error` の `code` / `status` / `next_action` / `message` を返す。値の補完や自動の再試行はしない。
+
+| code | 意味 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 引数の形・範囲の誤り。`message` に項目の位置と理由を示す |
+| `STATE_CONSTRAINT` | 引数の形は正しいが、業務上の制約に合わない（完了と進捗の不一致など） |
+| `VERSION_CONFLICT` | 版が古い。再取得して見直す |
+| `CONFLICT` | 版以外の競合（再送キーの使い回し、重複など） |
+| `ACCESS_DENIED` / `NOT_FOUND_OR_UNAVAILABLE` | 権限・同意の範囲外、または対象がない |
+| `AUTHENTICATION_REQUIRED` / `RATE_LIMITED` / `TRANSPORT_ERROR` / `INTERNAL_ERROR` | 再接続、待機、通信、障害 |
 
 ### 作業管理の呼び出し
 
