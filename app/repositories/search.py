@@ -239,7 +239,7 @@ class SearchRepository:
                             String,
                         ).label("specification_kind")
                     ]
-                    if smart_link
+                    if smart_link or include_metadata
                     else []
                 ),
                 *(self.preview_columns(model) if preview else []),
@@ -313,7 +313,7 @@ class SearchRepository:
             )
         )
         queries = _resource_queries(source, include_objectives, texts)
-        if include_work:
+        if include_work or smart_link:
             queries.extend(_work_queries(source, guest))
         _link_queries(smart_link, queries, source)
         return union_all(*(query for query in queries if query is not None)).subquery()
@@ -325,7 +325,14 @@ class SearchRepository:
             Task: Task.assignee_id,
             Requirement: Requirement.owner_id,
             TestCase: TestCase.executed_by,
+            QaItem: QaItem.answerer_id,
+            Todo: Todo.assignee_id,
         }.get(model, literal(None))
+        status = (
+            case((Todo.is_done, "done"), else_="open")
+            if model is Todo
+            else getattr(model, "status", literal(None))
+        )
         count = (
             select(func.count(TestItem.id))
             .where(
@@ -339,7 +346,7 @@ class SearchRepository:
             else literal(None)
         )
         return [
-            cast(getattr(model, "status", literal(None)), String).label("status"),
+            cast(status, String).label("status"),
             cast(getattr(model, "priority", literal(None)), String).label("priority"),
             cast(getattr(model, "requirement_type", literal(None)), String).label(
                 "requirement_type"
@@ -638,7 +645,7 @@ def _resource_queries(source, include_objectives, texts):
 
 
 def _work_queries(source, guest):
-    """画面の横断検索にだけ加えるQ&AとToDo。
+    """画面の横断検索とリンクにだけ加えるQ&AとToDo。
 
     ゲストにはToDoと社内限定のQ&Aを件数にも含めない。
     """

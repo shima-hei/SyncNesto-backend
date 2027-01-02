@@ -90,7 +90,10 @@ class SyncnestoMCP(MCPServer):
             )
         if response.status_code != 200:
             # 入力本文・サーバーの内部例外・資格情報をSDKの例外ログへ載せない。
-            raise operation_error(response.status_code)
+            raise operation_error(
+                response.status_code,
+                code=error_code(response.status_code, response_code(response)),
+            )
         return response.json()
 
     async def list_tools(self) -> list[Tool]:
@@ -120,60 +123,100 @@ class SyncnestoMCP(MCPServer):
                 structured_content=result,
             )
         except (httpx.HTTPError, ValueError) as exc:
-            if name in READ_CONTEXT_TOOLS:
-                status = exc.status_code if isinstance(exc, McpOperationError) else None
-                code, action = {
-                    400: ("INVALID_ARGUMENT", "check_tool_input_schema"),
-                    401: ("AUTHENTICATION_REQUIRED", "reconnect"),
-                    403: ("ACCESS_DENIED", "check_consent_and_current_permissions"),
-                    404: ("NOT_FOUND_OR_UNAVAILABLE", "check_scope_and_identifier"),
-                    409: ("VERSION_CONFLICT", "read_current_version"),
-                    429: ("RATE_LIMITED", "wait_before_retrying_read"),
-                }.get(
-                    status or 0,
-                    ("TRANSPORT_ERROR", "check_connection")
-                    if status is None
-                    else ("INTERNAL_ERROR", "report_failure"),
-                )
-                error = {
-                    "error": {"code": code, "status": status, "next_action": action}
-                }
-                return CallToolResult(
-                    content=[TextContent(type="text", text=json.dumps(error))],
-                    structured_content=error,
-                    is_error=True,
-                )
+            message = (
+                str(exc)
+                if isinstance(exc, ValueError)
+                else "通信に失敗しました。"
+                "再送時は同じidempotency_keyを使用してください。"
+            )
+            error = {"error": error_payload(exc, message)}
+            # 追加読取は構造化した内容、従来の操作は元の表示文をテキストに残す。
+            text = json.dumps(error) if name in READ_CONTEXT_TOOLS else message
             return CallToolResult(
-                content=[
-                    TextContent(
-                        type="text",
-                        text=(
-                            str(exc)
-                            if isinstance(exc, ValueError)
-                            else "通信に失敗しました。"
-                            "再送時は同じidempotency_keyを使用してください。"
-                        ),
-                    )
-                ],
+                content=[TextContent(type="text", text=text)],
+                structured_content=error,
                 is_error=True,
             )
 
 
-class McpOperationError(ValueError):
-    """既存の表示文を保ち、新読取だけへ安全な状態コードを渡す。"""
+ERROR_ACTIONS = {
+    "INVALID_ARGUMENT": "check_tool_input_schema",
+    "STATE_CONSTRAINT": "adjust_values_as_message_says",
+    "AUTHENTICATION_REQUIRED": "reconnect",
+    "ACCESS_DENIED": "check_consent_and_current_permissions",
+    "NOT_FOUND_OR_UNAVAILABLE": "check_scope_and_identifier",
+    "VERSION_CONFLICT": "read_current_version",
+    "CONFLICT": "check_current_state_before_retrying",
+    "RATE_LIMITED": "wait_before_retrying_read",
+    "TRANSPORT_ERROR": "check_connection",
+    "INTERNAL_ERROR": "report_failure",
+}
+STATUS_CODES = {
+    400: "INVALID_ARGUMENT",
+    401: "AUTHENTICATION_REQUIRED",
+    403: "ACCESS_DENIED",
+    404: "NOT_FOUND_OR_UNAVAILABLE",
+    409: "VERSION_CONFLICT",
+    422: "INVALID_ARGUMENT",
+    429: "RATE_LIMITED",
+}
 
-    def __init__(self, status_code: int, message: str):
+
+def error_code(status: int, api_code: str | None) -> str | None:
+    """同じ状態コードに含まれる別の原因を、APIの例外コードで分ける。"""
+    if status == 400 and api_code not in {None, "MCP_INVALID_INPUT"}:
+        return "STATE_CONSTRAINT"
+    if status == 409 and api_code not in {None, "VERSION_CONFLICT"}:
+        return "CONFLICT"
+    return None
+
+
+def response_code(response: httpx.Response) -> str | None:
+    """HTTP応答からは例外コードだけを取り出し、本文は使わない。"""
+    try:
+        code = response.json().get("code")
+    except (ValueError, AttributeError):
+        return None
+    return code if isinstance(code, str) else None
+
+
+def error_payload(exc: Exception, message: str) -> dict[str, Any]:
+    """引数の誤り・状態の制約・版の競合・権限・通信を機械で判別できる形にする。"""
+    status = None
+    if isinstance(exc, McpOperationError):
+        status = exc.status_code
+        code = exc.code or STATUS_CODES.get(status, "INTERNAL_ERROR")
+    else:
+        # 送信前に見つけた入力の大きさなど。状態コードのない通信失敗と分ける。
+        code = "INVALID_ARGUMENT" if isinstance(exc, ValueError) else "TRANSPORT_ERROR"
+    return {
+        "code": code,
+        "status": status,
+        "next_action": ERROR_ACTIONS[code],
+        "message": message,
+    }
+
+
+class McpOperationError(ValueError):
+    """既存の表示文と、原因を区別する安全なコードを渡す。"""
+
+    def __init__(self, status_code: int, message: str, code: str | None = None):
         """本文や内部例外は保持しない。"""
         super().__init__(message)
         self.status_code = status_code
+        self.code = code
 
 
 def operation_error(
-    status_code: int, reason: str | None = None, details: Sequence[str] = ()
+    status_code: int,
+    reason: str | None = None,
+    details: Sequence[str] = (),
+    *,
+    code: str | None = None,
 ) -> McpOperationError:
     """接続方式によらず、本文や内部例外を含まない操作エラーを返す。
 
-    入力誤り（400）だけは、AIが引数を直せるよう業務メッセージと項目の理由を添える。
+    入力誤り（400）と、版以外の競合（409）だけは、AIが直せるよう業務メッセージを添える。
     """
     if status_code == 400 and reason:
         return McpOperationError(
@@ -182,6 +225,11 @@ def operation_error(
                 [f"Syncnestoの操作に失敗しました (400)：{reason}"]
                 + [f"- {detail}" for detail in details]
             ),
+            code,
+        )
+    if status_code == 409 and reason:
+        return McpOperationError(
+            status_code, f"Syncnestoの操作に失敗しました (409)：{reason}", code
         )
     if status_code == 409:
         return McpOperationError(

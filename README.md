@@ -656,16 +656,11 @@ def get_password_hash(password: str) -> str:
 
 ## 今後の主なTODO
 
-- セキュリティヘッダーを追加する
-  - `X-Content-Type-Options`
-  - `X-Frame-Options`
-  - `Content-Security-Policy`
-  - `Referrer-Policy`
-  - 本番HTTPS前提での `Strict-Transport-Security`
-- 本番CORS設定を明示的なフロントエンドURLに固定する
-- パスワードポリシーを実装する
-  - 12文字以上
-  - emailやユーザー名と同一のpassword禁止
-  - 推測されやすいpassword禁止
-- ファイルアップロード時の画像再エンコードや追加検証を検討する
-- 依存ライブラリの脆弱性チェックをCIへ追加する
+- パスワードに、emailや氏名と同じ文字列、推測されやすい文字列を設定できないようにする。長さ（12〜128文字）は確認済み
+- アップロード画像の再エンコードを検討する。本文画像は形式・解像度・展開の可否を確認しているが、元のファイルをそのまま保存している
+
+対応済みの項目は次の場所で確認できます。
+
+- セキュリティヘッダー：ブラウザへの応答はフロントエンドの `next.config.ts` と `proxy.ts`、`Strict-Transport-Security` は配信基盤が付ける。APIが直接ファイルを返す応答には個別に付けている
+- CORS：ブラウザはフロントエンドと同じURLの `/api` を使う。APIへの直接接続を許可するのは `app/core/config.py` のローカル開発用URLだけ
+- 依存ライブラリの脆弱性チェック：`.github/workflows/ci-deploy.yml` と、定期実行の `dependency-audit.yml`

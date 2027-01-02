@@ -8,9 +8,18 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.schemas.search import SearchKind
 
-SmartLinkKind = SearchKind | Literal["project", "document_attachment"]
+SmartLinkKind = (
+    SearchKind | Literal["project", "document_attachment", "qa_item", "todo"]
+)
 SmartLinkGroup = Literal[
-    "project", "requirement", "task", "specification", "test", "document"
+    "project",
+    "requirement",
+    "task",
+    "specification",
+    "test",
+    "document",
+    "qa",
+    "todo",
 ]
 UUID_KINDS = {"test_item", "test_case", "document_attachment"}
 CONTAINER_KINDS = UUID_KINDS | {"requirement"}

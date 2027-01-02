@@ -31,6 +31,9 @@ PUBLIC_ADDITIONS = {
     "search_project_items",
     "get_requirement_context",
     "get_project_brief",
+    "get_test_case",
+    "get_work_queue",
+    "get_project_changes",
     "list_task_comments",
     "create_task_comment",
     "update_requirement",
@@ -53,7 +56,7 @@ def test_catalog_rechecks_permissions_on_each_request(monkeypatch, enabled_domai
     connection = McpConnection(project_ids=[1], client_id=PLUGIN_CLIENT_ID)
     with Session() as db:
         first = service.catalog(db, connection, User())
-        assert len(first) == 43
+        assert len(first) == 46
         assert len(calls) == len(set(calls))
         permissions = False
         calls.clear()
@@ -114,7 +117,14 @@ def test_registered_clients_share_flags_and_unknown_clients_stay_closed(
     [
         (
             "mcp_read_context_enabled",
-            {"search_project_items", "get_requirement_context", "get_project_brief"},
+            {
+                "search_project_items",
+                "get_requirement_context",
+                "get_project_brief",
+                "get_test_case",
+                "get_work_queue",
+                "get_project_changes",
+            },
         ),
         ("mcp_task_comments_enabled", {"list_task_comments", "create_task_comment"}),
     ],

@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import get_args
+from typing import Any, get_args
 from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
@@ -22,7 +22,11 @@ from app.models.test_design import TestCase, TestDesign, TestExecution
 from app.models.user import User
 from app.repositories.project import ProjectRepository
 from app.repositories.test_collaboration import TestCollaborationRepository
-from app.repositories.test_design import SelectionChanges, TestDesignRepository
+from app.repositories.test_design import (
+    ENTITY_MODELS,
+    SelectionChanges,
+    TestDesignRepository,
+)
 from app.schemas.test_design import (
     EntityInput,
     ExpectedSelectionPatch,
@@ -103,6 +107,18 @@ class TestDesignService:
         return TestDesignRead(
             **TestDesignSummary.model_validate(design).model_dump(),
             **self.repository.graph(db, design.id),
+        )
+
+    def _saved(self, design: TestDesign, data: TestDesignUpdate) -> TestDesignRead:
+        """検証済みの保存内容を取得時と同じ順序に並べ、DBからの再読込を省く。"""
+        graph: dict[str, Any] = {
+            name: sorted(getattr(data, name), key=lambda row: (row.position, row.id))
+            for name in ENTITY_MODELS
+        }
+        return TestDesignRead.model_construct(
+            **TestDesignSummary.model_validate(design).model_dump(),
+            **graph,
+            layout=data.layout,
         )
 
     def _locked_case_design(self, db: Session, design: TestDesign) -> TestDesignRead:
@@ -389,17 +405,15 @@ class TestDesignService:
             design.version += 1
             design.updated_by = actor_id
             db.flush()
-            # 名称変更でも未生成ケースは補完する。構造はロック後の取得結果を使う。
-            self._sync_cases(
-                db, old if rename_only else self._locked_case_design(db, design)
-            )
+            # 名称変更でも未生成ケースは補完する。
+            self._sync_cases(db, self._saved(design, data))
             db.commit()
         except IntegrityError as exc:
             raise_duplicate_after_rollback(
                 db, error_messages.TEST_DESIGN_INVALID_ID, exc
             )
         self.audit(db, design, actor_id, "updated")
-        return self.read(db, design)
+        return self._saved(design, data)
 
     def _sync_selection_cases(
         self, db: Session, design: TestDesign, changed_patterns: set[UUID]
@@ -484,6 +498,13 @@ class TestDesignService:
         design.version += 1
         db.commit()
         self.audit(db, design, actor_id, "deleted")
+
+    def present_saved_case(
+        self, db: Session, design: TestDesign, case: TestCase
+    ) -> TestCaseRead:
+        """1件だけを、現在の設計からの変更影響とともに返す。"""
+        sources = case_sources(self.read(db, design), only_key=case_key(case))
+        return self._present_cases(db, [case], sources)[0]
 
     def list_cases(
         self, db: Session, project_id: int, design_id: int

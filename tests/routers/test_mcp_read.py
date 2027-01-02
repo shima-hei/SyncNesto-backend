@@ -184,7 +184,7 @@ def test_read_catalog_is_opt_in_with_schemas_and_original_contract(monkeypatch):
         review = service.catalog(
             db, McpConnection(project_ids=[1], client_id=PLUGIN_CLIENT_ID), User()
         )
-    assert len(old) == 38 and len(new) == 41
+    assert len(old) == 38 and len(new) == 44
     assert old[:28] == new[:28] and review == new
     for tool in new:
         Tool.model_validate(tool)
@@ -227,7 +227,14 @@ def test_read_error_codes_and_legacy_error_text(monkeypatch):
     assert isinstance(new.content[0], TextContent)
     assert json.loads(new.content[0].text) == new.structured_content
     old = asyncio.run(server.call_tool("get_task", {"project_id": 1, "task_id": 1}))
-    assert old.is_error and old.structured_content is None
+    assert old.is_error and old.structured_content == {
+        "error": {
+            "code": "NOT_FOUND_OR_UNAVAILABLE",
+            "status": 404,
+            "next_action": "check_scope_and_identifier",
+            "message": "Syncnestoの操作に失敗しました (404)",
+        }
+    }
     assert isinstance(old.content[0], TextContent)
     assert old.content[0].text == "Syncnestoの操作に失敗しました (404)"
     oversized = asyncio.run(
